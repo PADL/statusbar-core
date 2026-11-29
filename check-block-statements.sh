@@ -40,8 +40,14 @@
 # Exits 0 without checking anything when the tools are not available (no
 # plugin, no compile_commands.json, a clang-tidy that cannot load the plugin,
 # a file that does not parse): a gate that cannot run must not block a commit,
-# but it always says so. Say STATUSBAR_BLOCK_STATEMENTS_STRICT=1 to make that
-# a failure instead.
+# but it always says so, in a line that begins NOT CHECKED. Say
+# STATUSBAR_BLOCK_STATEMENTS_STRICT=1 to make that a failure instead.
+#
+# A gate that runs and cannot count is another matter, and always fails. The
+# plugin is tried on a block that is over the limit before any file is
+# looked at: a plugin built against one LLVM and loaded into the clang-tidy
+# of another can list its check and then report nothing, which would pass
+# every block there is.
 
 set -e
 
@@ -72,7 +78,8 @@ unavailable() {
         echo "check-block-statements: $1" >&2
         exit 1
     fi
-    echo "check-block-statements: $1 — skipping" >&2
+    echo "check-block-statements: NOT CHECKED: $1" >&2
+    echo "check-block-statements: no block of this change was counted (STATUSBAR_BLOCK_STATEMENTS_STRICT=1 makes that a failure)" >&2
     exit 0
 }
 
@@ -162,6 +169,33 @@ fi
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
+
+# Prove the check fires before trusting an empty report: a block of two
+# statements more than the limit has to be reported. Listing the check, above,
+# shows the plugin loaded; it does not show that it sees anything.
+probe="$TMP/statusbar-block-statements-probe.cpp"
+{
+    echo 'int statusbar_block_statements_probe()'
+    echo '{'
+    echo '    int n = 0;'
+    i=0
+    while [ "$i" -lt "$MAX" ]; do
+        echo '    ++n;'
+        i=$((i + 1))
+    done
+    echo '    return n;'
+    echo '}'
+} > "$probe"
+fired=$("$CLANG_TIDY" -load="$PLUGIN" --checks='-*,statusbar-block-statements' \
+    --config="{CheckOptions: {statusbar-block-statements.MaxStatements: $MAX}}" \
+    --quiet "$probe" -- -std=c++17 2>&1 || true)
+if ! printf '%s\n' "$fired" | grep -q '\[statusbar-block-statements\]'; then
+    echo "check-block-statements: $CLANG_TIDY lists the check of $PLUGIN and does not report a block of $((MAX + 2)) statements" >&2
+    echo "check-block-statements: it would pass every block. The plugin was most likely built against another LLVM than this clang-tidy:" >&2
+    echo "check-block-statements:   $("$CLANG_TIDY" --version 2>&1 | grep -i 'version' | head -n 1 | sed 's/^[[:space:]]*//')" >&2
+    echo "check-block-statements: build the statusbar-tidy-block-statements target again, or name the clang-tidy it was built for in CLANG_TIDY_EXE" >&2
+    exit 1
+fi
 
 # The compile command for a source file, from compile_commands.json: prints the
 # directory to run in, then the flags shell-quoted on one line -- without the
@@ -256,7 +290,7 @@ content_of() {
 
 # A file the gate could not check: says so, and fails only when strict.
 skipped() {
-    echo "check-block-statements: $1" >&2
+    echo "check-block-statements: NOT CHECKED: $1" >&2
     if [ "$STRICT" = "1" ]; then
         unchecked=1
     fi

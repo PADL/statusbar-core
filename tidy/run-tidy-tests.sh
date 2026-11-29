@@ -96,6 +96,49 @@ gate_findings() {
 expect "the gate reports a block in a header" "15" "$(gate_findings "$FIXTURE_HEADER")"
 expect "the gate reports the main file as before" "17" "$(gate_findings "$FIXTURE")"
 
+# A gate that cannot run says NOT CHECKED and passes, unless told to be
+# strict; a gate that runs and cannot count fails whatever it is told.
+# @p 1 the name, @p 2 the exit status wanted, @p 3 a text its output must hold,
+# the rest the environment the gate is run in.
+expect_gate() {
+    name="$1"
+    want_rc="$2"
+    want_text="$3"
+    shift 3
+    rc=0
+    out=$(cd "$DIR/.." && env STATUSBAR_BUILD_DIR="$TMP" STATUSBAR_BLOCK_STATEMENTS_MAX=4 "$@" "$GATE" "$FIXTURE" 2>&1) || rc=$?
+    if [ "$rc" = "$want_rc" ] && printf '%s\n' "$out" | grep -q "$want_text"; then
+        echo "PASS: $name"
+    else
+        echo "FAIL: $name — expected exit $want_rc and '$want_text', got exit $rc and: $out" >&2
+        fail=1
+    fi
+}
+expect_gate "a missing plugin is said and passes" 0 "NOT CHECKED: no statusbar-tidy-block-statements.so" \
+    STATUSBAR_TIDY_PLUGIN="$TMP/no-such-plugin.so" CLANG_TIDY_EXE="$CLANG_TIDY" STATUSBAR_BLOCK_STATEMENTS_STRICT=0
+expect_gate "a missing plugin fails a strict gate" 1 "no statusbar-tidy-block-statements.so" \
+    STATUSBAR_TIDY_PLUGIN="$TMP/no-such-plugin.so" CLANG_TIDY_EXE="$CLANG_TIDY" STATUSBAR_BLOCK_STATEMENTS_STRICT=1
+
+# A clang-tidy that loads the plugin, lists its check and reports nothing: what
+# a plugin built against another LLVM major does. The gate has to fail, strict
+# or not, since it would otherwise pass every block.
+cat > "$TMP/silent-tidy" <<'SILENT'
+#! /bin/sh
+case " $* " in
+    *" --list-checks "*)
+        echo "Enabled checks:"
+        echo "    statusbar-block-statements"
+        ;;
+    *" --version "*) echo "silent-tidy version 0.0" ;;
+esac
+exit 0
+SILENT
+chmod +x "$TMP/silent-tidy"
+expect_gate "a check that lists and does not fire fails the gate" 1 "does not report a block of 6 statements" \
+    STATUSBAR_TIDY_PLUGIN="$PLUGIN" CLANG_TIDY_EXE="$TMP/silent-tidy" STATUSBAR_BLOCK_STATEMENTS_STRICT=0
+expect_gate "and names the clang-tidy it was run with" 1 "silent-tidy version 0.0" \
+    STATUSBAR_TIDY_PLUGIN="$PLUGIN" CLANG_TIDY_EXE="$TMP/silent-tidy" STATUSBAR_BLOCK_STATEMENTS_STRICT=1
+
 if [ "$fail" -ne 0 ]; then
     echo "" >&2
     echo "run-tidy-tests: FAILED" >&2
