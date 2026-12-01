@@ -142,6 +142,20 @@ TEST(xdp_error, category_name)
     EXPECT_EQ(name, std::string("statusbar.net.xdp"));
 }
 
+// A kick refused, transient or not, is not a kick the kernel accepted; a skipped one is no kick at all.
+TEST(xdp_socket_stats, tx_kicks_are_the_kicks_the_kernel_accepted)
+{
+    XdpSocketStats stats{};
+    stats.tx_flush_count = 5;
+    stats.tx_flush_transient = 1;
+    stats.tx_flush_failed = 1;
+    stats.tx_flush_skipped = 4;
+    EXPECT_EQ(stats.tx_kicks(), uint64_t{3});
+    ++stats.tx_flush_count;
+    ++stats.tx_flush_transient;  // a sendto refused with EAGAIN
+    EXPECT_EQ(stats.tx_kicks(), uint64_t{3});
+}
+
 //
 // XdpConfig defaults tests
 //

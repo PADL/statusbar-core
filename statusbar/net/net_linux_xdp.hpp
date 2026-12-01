@@ -230,6 +230,10 @@ struct XdpSocketStats
     /// and nothing consumed or completed since the last flush - and kicked it
     /// (see XdpContext::set_napi_busy_poll).
     uint64_t tx_flush_stalled{0};
+
+    /// Kicks the kernel accepted (a sendto that succeeded): the frames pending were handed to it.
+    /// A caller that compares it across one tx_flush() tells a kick from one refused or skipped.
+    [[nodiscard]] auto tx_kicks() const noexcept -> uint64_t { return tx_flush_count - tx_flush_transient - tx_flush_failed; }
 };
 
 // A caller keeping a published copy in an itc::SeqlockValue needs this: a
