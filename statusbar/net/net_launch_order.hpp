@@ -27,9 +27,9 @@
 ///     late: it keeps its time (the NIC sends it at once) and is counted, so
 ///     a talker that runs behind its own departures is visible as such.
 ///
-/// `next()` runs on the real-time thread and does no allocation, no syscall
-/// and no locking. The counters are atomic because a soak test reads them from
-/// another thread while it runs.
+/// `next()` and `withdraw()` run on the real-time thread and do no allocation,
+/// no syscall and no locking. The counters are atomic because a soak test
+/// reads them from another thread while it runs.
 
 #include <atomic>
 #include <cstdint>
@@ -120,15 +120,21 @@ class LaunchOrder
     ///        both answer 0 then), not a time: see unclocked().
     [[nodiscard]] auto next(std::uint64_t const wanted_ns, std::uint64_t const now_ns) noexcept -> std::uint64_t
     {
+        before_ns_ = last_ns_;
         if (now_ns == 0) {
             return unclocked(wanted_ns);
         }
         note_lateness(wanted_ns, now_ns);
-        std::uint64_t const asked = wanted_ns == 0 ? now_ns : wanted_ns;
-        std::uint64_t const given = ordered(asked, now_ns);
-        last_ns_ = given;
-        return given;
+        last_ns_ = ordered(wanted_ns == 0 ? now_ns : wanted_ns, now_ns);
+        return last_ns_;
     }
+
+    /// The frame the last next() timed was never committed (the talker's ring
+    /// refused it): the ordering goes back to where it stood before that call,
+    /// so the refused time holds back no later frame. The counters keep what
+    /// that call counted. Real-time thread, before the next next(); safe to
+    /// call twice.
+    auto withdraw() noexcept -> void { last_ns_ = before_ns_; }
 
     /// next(wanted_ns, now()) for a caller that holds a clock rather than a
     /// time, e.g. `tai_now_ns`; the clock is read once per call.
@@ -195,8 +201,10 @@ class LaunchOrder
             return asked;
         }
         if (last_ns_ >= now_ns + STEP_NS) {
-            // The clock, not the frame, went back: follow it.
+            // The clock, not the frame, went back: follow it. Withdrawn, the
+            // frame leaves no time on the new timescale to hold the next one at.
             steps_.fetch_add(1, std::memory_order_relaxed);
+            before_ns_ = 0;
             return asked;
         }
         std::uint64_t const behind = last_ns_ - asked;
@@ -235,8 +243,9 @@ class LaunchOrder
         }
     }
 
-    /// Only next() touches this, and only from the real-time thread.
+    /// Only next() and withdraw() touch these, and only from the real-time thread.
     std::uint64_t last_ns_{0};
+    std::uint64_t before_ns_{0};  ///< last_ns_ before the last next(): what withdraw() restores
 
     std::atomic<std::uint64_t> clamped_{0};
     std::atomic<std::uint64_t> max_clamp_ns_{0};

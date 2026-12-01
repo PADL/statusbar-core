@@ -315,4 +315,46 @@ TEST(launch_order, no_phc_at_all_is_a_failed_read)
     EXPECT_EQ(phc_now_ns(some), std::uint64_t{42});
 }
 
+// A frame the talker's ring refused is withdrawn: the next frame is ordered as
+// though it had never been timed, and what its next() counted stays counted.
+TEST(launch_order, a_withdrawn_time_holds_back_no_later_frame)
+{
+    LaunchOrder order;
+    EXPECT_EQ(order.next(T + 100'000, T), T + 100'000);
+    EXPECT_EQ(order.next(T + 500'000, T), T + 500'000);
+    order.withdraw();
+    EXPECT_EQ(order.next(T + 150'000, T), T + 150'000);  // not held at the refused T + 500 us
+    EXPECT_EQ(order.clamped(), std::uint64_t{0});
+    (void)order.next(T + 140'000, T + 145'000);  // held, and late at its commit
+    order.withdraw();
+    EXPECT_EQ(order.launched_late(), std::uint64_t{1});
+    EXPECT_EQ(order.clamped(), std::uint64_t{0});  // held by under a packet
+}
+
+// withdraw() undoes the last next() only, and twice is once: an untimed frame
+// with no clock reading never moved the ordering, so nothing goes back.
+TEST(launch_order, a_withdrawn_untimed_unclocked_frame_leaves_the_order_alone)
+{
+    LaunchOrder order;
+    EXPECT_EQ(order.next(T + 100'000, T), T + 100'000);
+    EXPECT_EQ(order.next(0, 0), std::uint64_t{0});
+    order.withdraw();
+    order.withdraw();
+    EXPECT_EQ(order.next(T + 50'000, T), T + 100'000);  // still held at the committed frame's time
+}
+
+// A frame that followed a clock step back and was then withdrawn leaves no time
+// on the old timescale behind: the next frame is not counted as another step.
+TEST(launch_order, a_withdrawn_frame_after_a_step_counts_no_second_step)
+{
+    LaunchOrder order;
+    std::uint64_t const back = T - (2 * LaunchOrder::STEP_NS);
+    EXPECT_EQ(order.next(T, T), T);
+    EXPECT_EQ(order.next(back + 50'000, back), back + 50'000);
+    EXPECT_EQ(order.steps(), std::uint64_t{1});
+    order.withdraw();
+    EXPECT_EQ(order.next(back + 10'000, back), back + 10'000);
+    EXPECT_EQ(order.steps(), std::uint64_t{1});
+}
+
 TEST_MAIN(statusbar_net, net_launch_order_test)
