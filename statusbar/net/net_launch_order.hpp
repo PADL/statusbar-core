@@ -27,14 +27,23 @@
 ///     late: it keeps its time (the NIC sends it at once) and is counted, so
 ///     a talker that runs behind its own departures is visible as such.
 ///
+/// A talker that commits a tick's frames and hands them to the NIC in one kick
+/// after them also has a frame leave untimed when the kick, not the commit, is
+/// after its time: `LaunchKickCheck`, beside the order, counts those.
+///
 /// `next()` and `withdraw()` run on the real-time thread and do no allocation,
 /// no syscall and no locking. The counters are atomic because a soak test
 /// reads them from another thread while it runs.
 
+#include <algorithm>
+#include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <ctime>
+#include <span>
 #include <type_traits>
+#include <utility>
 
 namespace statusbar::net {
 
@@ -252,6 +261,177 @@ class LaunchOrder
     std::atomic<std::uint64_t> steps_{0};
     std::atomic<std::uint64_t> late_{0};
     std::atomic<std::uint64_t> max_late_ns_{0};
+};
+
+/// Counts the frames committed before their launch time but kicked to the NIC
+/// after it (they leave untimed), for a talker that kicks once after a tick's
+/// commits. Beside its LaunchOrder: record() after each next(), withdraw() with
+/// it, kicked() after a kick that went through. Real-time thread; counters any.
+class LaunchKickCheck
+{
+  public:
+    /// Frames held between two kicks: a tick's on one socket. Past it a frame is
+    /// counted by the first and last overflowing times alone (kicked()).
+    static constexpr std::size_t CAPACITY = 64;
+
+    /// A frame given @p given_ns by LaunchOrder::next(@p wanted_ns, @p now_ns) and
+    /// committed: held for kicked() when it is timed, clocked and was on time at the
+    /// commit (a frame late there is the order's to count, an unclocked one nobody's).
+    auto record(std::uint64_t const given_ns, std::uint64_t const wanted_ns, std::uint64_t const now_ns) noexcept -> void
+    {
+        last_ = Held::none;
+        if (wanted_ns != 0 && now_ns != 0 && wanted_ns >= now_ns) {
+            hold(given_ns);
+        }
+    }
+
+    /// The frame last record()ed was never committed (the talker's ring refused it):
+    /// forgotten if it was held. Real-time thread, before the next record(); safe to call twice.
+    auto withdraw() noexcept -> void
+    {
+        if (last_ == Held::in_array) {
+            --count_;
+        } else if (last_ == Held::overflow) {
+            --overflow_count_;
+            overflow_last_ns_ = overflow_before_ns_;
+        }
+        last_ = Held::none;
+    }
+
+    /// Whether a frame is held for kicked(); without one a caller need not read its clock.
+    [[nodiscard]] auto holding() const noexcept -> bool { return count_ != 0 || overflow_count_ != 0; }
+
+    /// The frames held were handed to the NIC by a kick, the launch clock read after it giving
+    /// @p now_ns: a lower bound of when a zero-copy NIC has them (the driver posts them later,
+    /// from NAPI); in copy mode the kick itself sent them, at most its own length earlier. Each
+    /// whose time is before @p now_ns, by less than LaunchOrder::STEP_NS (more is a clock step,
+    /// as at the commit), counts late; then all are forgotten. 0 (a failed read) forgets them
+    /// uncounted. Not for a kick refused or skipped: its frames wait for the next.
+    auto kicked(std::uint64_t const now_ns) noexcept -> void
+    {
+        if (now_ns != 0 && holding()) {
+            count_late(now_ns);
+        }
+        forget();
+    }
+
+    /// Forget the frames held, uncounted: for frames handed over by no kick this talker
+    /// made (a busy-polled queue sends them itself, another thread kicks). Real-time thread.
+    auto forget() noexcept -> void
+    {
+        overflowed_.fetch_add(overflow_count_, std::memory_order_relaxed);
+        count_ = 0;
+        overflow_count_ = 0;
+        last_ = Held::none;
+    }
+
+    /// Frames counted late at a kick (none of them counted by the order at the commit).
+    [[nodiscard]] auto kicked_late() const noexcept -> std::uint64_t { return late_.load(std::memory_order_relaxed); }
+
+    /// The most a frame late at a kick was behind it, in nanoseconds.
+    [[nodiscard]] auto max_kicked_late_ns() const noexcept -> std::uint64_t { return max_late_ns_.load(std::memory_order_relaxed); }
+
+    /// Frames recorded past CAPACITY between two kicks, counted by their first and last times.
+    [[nodiscard]] auto overflowed() const noexcept -> std::uint64_t { return overflowed_.load(std::memory_order_relaxed); }
+
+    /// Zero the counters, keeping the frames held. Any thread.
+    auto reset() noexcept -> void
+    {
+        late_.store(0, std::memory_order_relaxed);
+        max_late_ns_.store(0, std::memory_order_relaxed);
+        overflowed_.store(0, std::memory_order_relaxed);
+    }
+
+  private:
+    /// What the last record() did with its frame, for withdraw().
+    enum class Held : std::uint8_t
+    {
+        none,
+        in_array,
+        overflow,
+    };
+
+    auto hold(std::uint64_t const given_ns) noexcept -> void
+    {
+        if (count_ == held_.size()) {
+            hold_overflow(given_ns);
+            return;
+        }
+        held_[count_++] = given_ns;
+        last_ = Held::in_array;
+    }
+
+    /// Past CAPACITY: only the first and last times are kept, with the last's predecessor.
+    auto hold_overflow(std::uint64_t const given_ns) noexcept -> void
+    {
+        overflow_first_ns_ = overflow_count_++ == 0 ? given_ns : overflow_first_ns_;
+        overflow_before_ns_ = std::exchange(overflow_last_ns_, given_ns);
+        last_ = Held::overflow;
+    }
+
+    /// How far @p time_ns is behind @p now_ns when that is late: 0 for on time (at or
+    /// after now) and for a second or more behind (a clock step forward).
+    [[nodiscard]] static auto late_by(std::uint64_t const time_ns, std::uint64_t const now_ns) noexcept -> std::uint64_t
+    {
+        std::uint64_t const behind = time_ns < now_ns ? now_ns - time_ns : 0;
+        return behind < LaunchOrder::STEP_NS ? behind : 0;
+    }
+
+    /// kicked()'s count: each held time on its own, so a clock step between the commit and
+    /// the kick counts nothing (back: the times are ahead of now; forward: a second behind).
+    auto count_late(std::uint64_t const now_ns) noexcept -> void
+    {
+        std::uint64_t late = 0;
+        std::uint64_t most = 0;
+        for (std::uint64_t const time_ns : std::span{held_}.first(count_)) {
+            std::uint64_t const behind = late_by(time_ns, now_ns);
+            late += behind != 0 ? 1U : 0U;
+            most = std::max(most, behind);
+        }
+        late += overflow_late(now_ns, most);
+        add_late(late, most);
+    }
+
+    /// The overflow's late frames: all when its first and last times are both late, none
+    /// when neither is, and one when only one is (a lower bound: the times between are not
+    /// kept). @p most rises to the larger lateness of the two.
+    [[nodiscard]] auto overflow_late(std::uint64_t const now_ns, std::uint64_t& most) const noexcept -> std::uint64_t
+    {
+        if (overflow_count_ == 0) {
+            return 0;
+        }
+        std::uint64_t const first = late_by(overflow_first_ns_, now_ns);
+        std::uint64_t const last = late_by(overflow_last_ns_, now_ns);
+        most = std::max({most, first, last});
+        if (first != 0 && last != 0) {
+            return overflow_count_;
+        }
+        return first != 0 || last != 0 ? 1 : 0;
+    }
+
+    auto add_late(std::uint64_t const late, std::uint64_t const most) noexcept -> void
+    {
+        if (late == 0) {
+            return;
+        }
+        late_.fetch_add(late, std::memory_order_relaxed);
+        if (most > max_late_ns_.load(std::memory_order_relaxed)) {
+            max_late_ns_.store(most, std::memory_order_relaxed);
+        }
+    }
+
+    /// Real-time thread only: the frames held since the last kick, and the overflow's range.
+    std::array<std::uint64_t, CAPACITY> held_{};
+    std::size_t count_{0};
+    std::uint64_t overflow_count_{0};
+    std::uint64_t overflow_first_ns_{0};
+    std::uint64_t overflow_last_ns_{0};
+    std::uint64_t overflow_before_ns_{0};  ///< overflow_last_ns_ before the last overflow, for withdraw()
+    Held last_{Held::none};
+
+    std::atomic<std::uint64_t> late_{0};
+    std::atomic<std::uint64_t> max_late_ns_{0};
+    std::atomic<std::uint64_t> overflowed_{0};
 };
 
 }  // namespace statusbar::net
