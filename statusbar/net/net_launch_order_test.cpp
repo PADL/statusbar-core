@@ -17,6 +17,14 @@ namespace {
 /// seconds from it cannot underflow, so a test reads as it would in service.
 constexpr std::uint64_t T = 1'800'000'000ULL * 1'000'000'000ULL;
 
+/// A talker's commit with a kick check beside its order: the time next() gives, recorded.
+auto commit(LaunchOrder& order, LaunchKickCheck& check, std::uint64_t const wanted_ns, std::uint64_t const now_ns) -> std::uint64_t
+{
+    std::uint64_t const given = order.next(wanted_ns, now_ns);
+    check.record(given, wanted_ns, now_ns);
+    return given;
+}
+
 }  // namespace
 
 // A time that is already in the future of everything handed out goes through
@@ -355,6 +363,179 @@ TEST(launch_order, a_withdrawn_frame_after_a_step_counts_no_second_step)
     order.withdraw();
     EXPECT_EQ(order.next(back + 10'000, back), back + 10'000);
     EXPECT_EQ(order.steps(), std::uint64_t{1});
+}
+
+// A frame committed before its time but kicked after it is late at the kick; one
+// kicked before its time is not, and the frames are forgotten once kicked.
+TEST(launch_kick_check, a_frame_kicked_after_its_time_is_late)
+{
+    LaunchOrder order;
+    LaunchKickCheck check;
+    EXPECT_FALSE(check.holding());
+    EXPECT_EQ(commit(order, check, T + 50'000, T), T + 50'000);
+    EXPECT_EQ(commit(order, check, T + 70'833, T), T + 70'833);
+    EXPECT_TRUE(check.holding());
+    check.kicked(T + 60'000);  // the first one's time passed, the second's not
+    EXPECT_EQ(check.kicked_late(), std::uint64_t{1});
+    EXPECT_EQ(check.max_kicked_late_ns(), std::uint64_t{10'000});
+    EXPECT_FALSE(check.holding());
+    (void)commit(order, check, T + 175'000, T + 125'000);
+    check.kicked(T + 160'000);
+    EXPECT_EQ(check.kicked_late(), std::uint64_t{1});
+    EXPECT_EQ(order.launched_late(), std::uint64_t{0});
+}
+
+// A frame late at its commit is the order's to count and is not held, so it is
+// counted once; an untimed frame has no time to be late for.
+TEST(launch_kick_check, a_frame_late_at_its_commit_is_counted_by_the_order_alone)
+{
+    LaunchOrder order;
+    LaunchKickCheck check;
+    (void)commit(order, check, T, T + 10'000);
+    (void)commit(order, check, 0, T + 10'000);
+    EXPECT_FALSE(check.holding());
+    check.kicked(T + 20'000);
+    EXPECT_EQ(order.launched_late(), std::uint64_t{1});
+    EXPECT_EQ(check.kicked_late(), std::uint64_t{0});
+}
+
+// The boundary is the commit's: a time equal to now is on time, at the commit
+// (held) and at the kick (not late); a nanosecond before it is late.
+TEST(launch_kick_check, a_time_equal_to_the_kick_is_on_time)
+{
+    LaunchOrder order;
+    LaunchKickCheck check;
+    (void)commit(order, check, T, T);
+    EXPECT_TRUE(check.holding());
+    EXPECT_EQ(order.launched_late(), std::uint64_t{0});
+    check.kicked(T);
+    EXPECT_EQ(check.kicked_late(), std::uint64_t{0});
+    (void)commit(order, check, T + 1'000, T + 500);
+    check.kicked(T + 1'001);
+    EXPECT_EQ(check.kicked_late(), std::uint64_t{1});
+    EXPECT_EQ(check.max_kicked_late_ns(), std::uint64_t{1});
+}
+
+// A kick refused or skipped is not reported: its frames wait for the next kick,
+// which counts them; a failed clock read after a kick forgets them uncounted.
+TEST(launch_kick_check, a_refused_kick_s_frames_wait_for_the_next)
+{
+    LaunchOrder order;
+    LaunchKickCheck check;
+    (void)commit(order, check, T + 50'000, T);
+    (void)commit(order, check, T + 175'000, T + 125'000);  // the first tick's kick was refused
+    check.kicked(T + 200'000);
+    EXPECT_EQ(check.kicked_late(), std::uint64_t{2});
+    EXPECT_EQ(check.max_kicked_late_ns(), std::uint64_t{150'000});
+    (void)commit(order, check, T + 300'000, T + 250'000);
+    check.kicked(0);
+    EXPECT_FALSE(check.holding());
+    check.kicked(T + 400'000);
+    EXPECT_EQ(check.kicked_late(), std::uint64_t{2});
+}
+
+// withdraw() forgets only a frame the last record() held: after an untimed or an
+// unclocked frame (never held) it leaves the timed one before; twice is once.
+TEST(launch_kick_check, a_withdrawn_frame_that_was_never_held_forgets_nothing)
+{
+    LaunchOrder order;
+    LaunchKickCheck check;
+    (void)commit(order, check, T + 50'000, T);
+    (void)commit(order, check, 0, T);  // untimed
+    check.withdraw();
+    (void)commit(order, check, T + 60'000, 0);  // unclocked
+    check.withdraw();
+    check.withdraw();
+    check.kicked(T + 100'000);
+    EXPECT_EQ(check.kicked_late(), std::uint64_t{1});
+    (void)commit(order, check, T + 150'000, T + 125'000);
+    (void)commit(order, check, T + 160'000, T + 125'000);
+    check.withdraw();
+    check.withdraw();
+    check.kicked(T + 200'000);
+    EXPECT_EQ(check.kicked_late(), std::uint64_t{2});  // the withdrawn one alone left
+}
+
+// Frames past CAPACITY are counted by the first and last overflowing times: all when
+// both are late, none when neither, one (a lower bound) when only the first is.
+TEST(launch_kick_check, the_overflow_counts_all_none_or_one_by_its_range)
+{
+    auto const fill = [](LaunchOrder& order, LaunchKickCheck& check) {
+        for (std::uint64_t i = 0; i < LaunchKickCheck::CAPACITY + 10; ++i) {
+            (void)commit(order, check, T + 100'000 + (i * 1'000), T);
+        }
+    };
+    std::uint64_t const first_overflow = T + 100'000 + (LaunchKickCheck::CAPACITY * 1'000);
+    LaunchOrder order;
+    LaunchKickCheck all;
+    fill(order, all);
+    all.kicked(first_overflow + 20'000);
+    EXPECT_EQ(all.kicked_late(), std::uint64_t{LaunchKickCheck::CAPACITY + 10});
+    EXPECT_EQ(all.overflowed(), std::uint64_t{10});
+    LaunchOrder again;
+    LaunchKickCheck one;
+    fill(again, one);
+    one.kicked(first_overflow + 5'000);  // the first overflowing time late, the last (9 us on) not
+    EXPECT_EQ(one.kicked_late(), std::uint64_t{LaunchKickCheck::CAPACITY + 1});
+    LaunchOrder third;
+    LaunchKickCheck none;
+    fill(third, none);
+    none.kicked(first_overflow);
+    EXPECT_EQ(none.kicked_late(), std::uint64_t{LaunchKickCheck::CAPACITY});
+}
+
+// A withdrawn overflowing frame is never counted, and the overflow counter only
+// rises: added at the kick, it cannot wrap below a reset() in between.
+TEST(launch_kick_check, a_withdrawn_overflow_frame_and_a_reset_keep_the_counters_monotonic)
+{
+    LaunchOrder order;
+    LaunchKickCheck check;
+    for (std::uint64_t i = 0; i < LaunchKickCheck::CAPACITY + 2; ++i) {
+        (void)commit(order, check, T + 100'000 + i, T);
+    }
+    check.withdraw();  // the second overflowing frame never reached the ring
+    check.reset();
+    EXPECT_EQ(check.overflowed(), std::uint64_t{0});
+    check.kicked(T + 200'000);
+    EXPECT_EQ(check.overflowed(), std::uint64_t{1});
+    EXPECT_EQ(check.kicked_late(), std::uint64_t{LaunchKickCheck::CAPACITY + 1});
+    EXPECT_EQ(check.max_kicked_late_ns(), std::uint64_t{100'000});
+    check.reset();
+    EXPECT_EQ(check.kicked_late(), std::uint64_t{0});
+    EXPECT_EQ(check.overflowed(), std::uint64_t{0});
+}
+
+// A clock step between the commit and the kick is not a late frame. Back: the times
+// held are ahead of the kick. Forward a second or more: not counted, while a frame
+// behind it by less still is.
+TEST(launch_kick_check, a_clock_step_either_way_is_not_a_late_frame)
+{
+    LaunchOrder order;
+    LaunchKickCheck check;
+    (void)commit(order, check, T + 50'000, T);
+    check.kicked(T - (2 * LaunchOrder::STEP_NS));  // the clock went back two seconds
+    EXPECT_EQ(check.kicked_late(), std::uint64_t{0});
+    (void)commit(order, check, T + 100'000, T + 60'000);
+    (void)commit(order, check, T + (2 * LaunchOrder::STEP_NS), T + 60'000);
+    check.kicked(T + (2 * LaunchOrder::STEP_NS) + 5'000);  // the first 2 s behind: a step; the second 5 us late
+    EXPECT_EQ(check.kicked_late(), std::uint64_t{1});
+    EXPECT_EQ(check.max_kicked_late_ns(), std::uint64_t{5'000});
+}
+
+// forget() drops the frames held, uncounted, and adds their overflow to its counter.
+TEST(launch_kick_check, forgotten_frames_are_not_counted_late)
+{
+    LaunchOrder order;
+    LaunchKickCheck check;
+    for (std::uint64_t i = 0; i < LaunchKickCheck::CAPACITY + 3; ++i) {
+        (void)commit(order, check, T + 100'000 + i, T);
+    }
+    check.forget();
+    EXPECT_FALSE(check.holding());
+    EXPECT_EQ(check.overflowed(), std::uint64_t{3});
+    check.withdraw();  // nothing held since the forget: nothing to withdraw
+    check.kicked(T + 200'000);
+    EXPECT_EQ(check.kicked_late(), std::uint64_t{0});
 }
 
 TEST_MAIN(statusbar_net, net_launch_order_test)
