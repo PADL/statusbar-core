@@ -982,6 +982,45 @@ class XdpProgram
     bool swapped_{false};
 };
 
+namespace detail {
+
+// The UMEM geometry rules are pure arithmetic, so they stay outside the
+// HAVE_XDP gate: their tests run on a Linux build without libxdp too.
+
+/// XDP_PACKET_HEADROOM: what the kernel takes off the front of every frame
+/// for its own use, before the caller's headroom.
+inline constexpr size_t xdp_packet_headroom = 256;
+
+/// The kernel's smallest UMEM chunk (XDP_UMEM_MIN_CHUNK_SIZE).
+inline constexpr size_t xdp_min_frame_size = 2048;
+
+/// Whether the kernel will register a UMEM of this geometry, by its own rules
+/// in net/xdp/xdp_umem.c (xdp_umem_reg) for aligned chunks - the only mode
+/// this module uses.
+///
+/// Pure, and takes the page size rather than reading it, because the answer
+/// differs by host: a frame size above 4096 is legal where pages are 16 KiB
+/// (Asahi, the Pi 5) and refused where they are 4 KiB (x86). 4096 is
+/// therefore the largest portable value.
+///
+/// @param frame_size Bytes per UMEM frame
+/// @param headroom The caller's headroom, on top of the kernel's own
+/// @param page_size The host's page size, from sysconf(_SC_PAGESIZE)
+[[nodiscard]] constexpr auto umem_geometry_is_valid(size_t frame_size, size_t headroom, size_t page_size) noexcept -> bool
+{
+    if (frame_size < xdp_min_frame_size || frame_size > page_size) {
+        return false;
+    }
+    if ((frame_size & (frame_size - 1)) != 0) {
+        return false;
+    }
+    // The kernel's own headroom comes out of the frame first, and what is left
+    // has to be able to hold something.
+    return headroom < frame_size - xdp_packet_headroom;
+}
+
+}  // namespace detail
+
 // ──────────────────────────────────────────────
 // XdpContext — Linux implementation with libbpf/libxdp
 // ──────────────────────────────────────────────
@@ -1127,38 +1166,6 @@ inline auto write_launch_time(std::span<uint8_t>, int64_t) noexcept -> void
 }
 
 #    endif  // HAVE_XDP_TX_METADATA
-
-/// XDP_PACKET_HEADROOM: what the kernel takes off the front of every frame
-/// for its own use, before the caller's headroom.
-inline constexpr size_t xdp_packet_headroom = 256;
-
-/// The kernel's smallest UMEM chunk (XDP_UMEM_MIN_CHUNK_SIZE).
-inline constexpr size_t xdp_min_frame_size = 2048;
-
-/// Whether the kernel will register a UMEM of this geometry, by its own rules
-/// in net/xdp/xdp_umem.c (xdp_umem_reg) for aligned chunks - the only mode
-/// this module uses.
-///
-/// Pure, and takes the page size rather than reading it, because the answer
-/// differs by host: a frame size above 4096 is legal where pages are 16 KiB
-/// (Asahi, the Pi 5) and refused where they are 4 KiB (x86). 4096 is
-/// therefore the largest portable value.
-///
-/// @param frame_size Bytes per UMEM frame
-/// @param headroom The caller's headroom, on top of the kernel's own
-/// @param page_size The host's page size, from sysconf(_SC_PAGESIZE)
-[[nodiscard]] constexpr auto umem_geometry_is_valid(size_t frame_size, size_t headroom, size_t page_size) noexcept -> bool
-{
-    if (frame_size < xdp_min_frame_size || frame_size > page_size) {
-        return false;
-    }
-    if ((frame_size & (frame_size - 1)) != 0) {
-        return false;
-    }
-    // The kernel's own headroom comes out of the frame first, and what is left
-    // has to be able to hold something.
-    return headroom < frame_size - xdp_packet_headroom;
-}
 
 /// Bytes of per-frame UMEM metadata an AF_XDP socket needs to carry a launch
 /// time. The kernel places the metadata immediately *below* the descriptor's

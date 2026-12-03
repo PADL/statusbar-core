@@ -15,6 +15,7 @@
 
 #    include <linux/genetlink.h>
 #    include <linux/netlink.h>
+#    include <linux/version.h>
 #    include <sys/socket.h>
 #    if __has_include(<linux/dpll.h>)
 #        include <linux/dpll.h>
@@ -37,18 +38,22 @@ static_assert(CMD_DEVICE_GET == DPLL_CMD_DEVICE_GET && CMD_DEVICE_CREATE_NTF == 
 static_assert(CMD_DEVICE_DELETE_NTF == DPLL_CMD_DEVICE_DELETE_NTF && CMD_DEVICE_CHANGE_NTF == DPLL_CMD_DEVICE_CHANGE_NTF);
 static_assert(A_ID == DPLL_A_ID && A_MODULE_NAME == DPLL_A_MODULE_NAME && A_CLOCK_ID == DPLL_A_CLOCK_ID && A_MODE == DPLL_A_MODE);
 static_assert(A_LOCK_STATUS == DPLL_A_LOCK_STATUS && A_TEMP == DPLL_A_TEMP && A_TYPE == DPLL_A_TYPE);
-static_assert(A_LOCK_STATUS_ERROR == DPLL_A_LOCK_STATUS_ERROR);
 static_assert(
     static_cast<uint32_t>(Mode::manual) == DPLL_MODE_MANUAL && static_cast<uint32_t>(Mode::automatic) == DPLL_MODE_AUTOMATIC);
 static_assert(static_cast<uint32_t>(LockStatus::unlocked) == DPLL_LOCK_STATUS_UNLOCKED);
 static_assert(static_cast<uint32_t>(LockStatus::locked) == DPLL_LOCK_STATUS_LOCKED);
 static_assert(static_cast<uint32_t>(LockStatus::locked_holdover_acquired) == DPLL_LOCK_STATUS_LOCKED_HO_ACQ);
 static_assert(static_cast<uint32_t>(LockStatus::holdover) == DPLL_LOCK_STATUS_HOLDOVER);
+#        if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 9, 0)
+// The lock status error came in Linux 6.9; 6.7 and 6.8 headers (Ubuntu
+// 24.04's) have the family without it.
+static_assert(A_LOCK_STATUS_ERROR == DPLL_A_LOCK_STATUS_ERROR);
 static_assert(static_cast<uint32_t>(LockStatusError::none) == DPLL_LOCK_STATUS_ERROR_NONE);
 static_assert(static_cast<uint32_t>(LockStatusError::media_down) == DPLL_LOCK_STATUS_ERROR_MEDIA_DOWN);
 static_assert(
     static_cast<uint32_t>(LockStatusError::fractional_frequency_offset_too_high) ==
     DPLL_LOCK_STATUS_ERROR_FRACTIONAL_FREQUENCY_OFFSET_TOO_HIGH);
+#        endif
 static_assert(static_cast<uint32_t>(Type::pps) == DPLL_TYPE_PPS && static_cast<uint32_t>(Type::eec) == DPLL_TYPE_EEC);
 static_assert(CMD_PIN_GET == DPLL_CMD_PIN_GET && CMD_PIN_SET == DPLL_CMD_PIN_SET && CMD_PIN_CREATE_NTF == DPLL_CMD_PIN_CREATE_NTF);
 static_assert(CMD_PIN_DELETE_NTF == DPLL_CMD_PIN_DELETE_NTF && CMD_PIN_CHANGE_NTF == DPLL_CMD_PIN_CHANGE_NTF);
