@@ -34,13 +34,16 @@
 ///     `rtnetlink_send`, which also notifies every `RTNLGRP_TC` listener
 ///     — so a *read* appears in anyone's `tc monitor` as a change. We
 ///     dump and filter on ifindex, parent and our own netlink port id.
-///   * **`cbs` must be offloaded to shape an AF_XDP talker.** A software
-///     cbs sits in the qdisc layer, which AF_XDP and `PACKET_QDISC_BYPASS`
-///     frames never enter. It *does* shape our default AF_PACKET traffic,
-///     because `ENABLE_PACKET_QDISC_BYPASS` is off by default in this
-///     tree — but a bypass or XDP talker needs the offload, so `offload`
-///     defaults on and a driver that refuses it is an error, not a
-///     warning.
+///   * **`cbs` must be offloaded to shape a stream talker.** A software
+///     cbs sits in the qdisc layer, which AF_XDP frames and frames sent on
+///     a `PACKET_QDISC_BYPASS` socket never enter. `ENABLE_PACKET_QDISC_BYPASS`
+///     is on by default, and the stream talker's AF_PACKET socket
+///     (`RawnetPort`, `qdisc_bypass` true) opts in to the bypass, so in a
+///     default build a software cbs shapes only the control-plane sockets
+///     that stay on the qdisc path. Stream traffic goes through it only in
+///     a build with the switch off. A talker needs the offload, so
+///     `offload` defaults on and a driver that refuses it is an error, not
+///     a warning.
 ///
 /// Linux only: the module does not exist elsewhere rather than stub out.
 
