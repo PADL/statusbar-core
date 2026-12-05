@@ -1,3 +1,5 @@
+> History: the November 2026 report on what reached 2.3.0 and how it ran on a Raspberry Pi 5. Kept for the record; the current reference is [NET_MODULE.md](../NET_MODULE.md).
+
 <!-- Copyright 2026 Jeff Koftinoff <jeff.koftinoff@statusbar.com> -->
 <!-- SPDX-License-Identifier: MIT -->
 
@@ -5,8 +7,8 @@
 
 A reference for the work that reached `main` between the 2.1.0 release and
 2.3.0, with the results of running it on the Raspberry Pi 5 rig. The sibling
-reports in `statusbar-avb/docs/REPORT_2_3_0_PI5.md` and the umbrella's
-`docs/REPORT_2_3_0_PI5.md` cover the entity data path and the rig itself.
+reports in `statusbar-avb/docs/history/REPORT_2_3_0_PI5.md` and the umbrella's
+`docs/history/REPORT_2_3_0_PI5.md` cover the entity data path and the rig itself.
 
 ## The rig, in one paragraph
 

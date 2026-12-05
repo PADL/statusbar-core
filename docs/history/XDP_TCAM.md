@@ -1,3 +1,5 @@
+> History: the June 2026 design and migration plan for the XDP TCAM classifier, finished since. Kept for the record; the current reference is [NET_MODULE.md](../NET_MODULE.md).
+
 <!-- Copyright 2026 Jeff Koftinoff <jeff.koftinoff@statusbar.com> -->
 
 # XDP TCAM
