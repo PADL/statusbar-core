@@ -1,6 +1,9 @@
 # Copyright 2026 Jeff Koftinoff <jeff.koftinoff@statusbar.com>
 # SPDX-License-Identifier: MIT
 
+# What a RawnetContext is (cmake/platform_choices.cmake).
+statusbar_choice_source(net_rawnet_source net_rawnet STATUSBAR_RAWNET)
+
 statusbar_add_module(
   NAME
   net
@@ -17,7 +20,7 @@ statusbar_add_module(
   net_netdev_features.cpp
   net_netlink.cpp
   net_phc.cpp
-  net_rawnet.cpp
+  ${net_rawnet_source}
   net_rawnet_port.cpp
   net_ring_buffer_base.cpp
   net_rss.cpp

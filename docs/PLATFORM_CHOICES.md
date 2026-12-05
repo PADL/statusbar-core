@@ -1,0 +1,57 @@
+# Platform choices
+
+Some things core does differently on different platforms: how a clock is
+read, how a stop request wakes a sleeping thread, what a raw Ethernet socket
+is. For each, there is one portable header and one source file per way of
+doing it, and a CMake cache option picks the file the build compiles. The
+default choice's file has the plain name, `<name>.cpp`; each other choice's
+is `<name>_<choice>.cpp`, beside it. No source tests an operating system's
+macro to choose. `cmake/platform_choices.cmake` declares the options; `module.cmake`
+includes it for every package.
+
+| Option | Choices (default first) | Files |
+| --- | --- | --- |
+| `STATUSBAR_REALTIME_CLOCK` | `posix`, `zephyr` | `realtime/realtime_clock.cpp`, `realtime/realtime_clock_zephyr.cpp` |
+| `STATUSBAR_STOP_TOKEN` | `std`, `zephyr` | `itc/itc_stop_token.cpp`, `itc/itc_stop_token_zephyr.cpp` |
+| `STATUSBAR_RAWNET` | `posix`, `zephyr` | `net/net_rawnet.cpp`, `net/net_rawnet_zephyr.cpp` |
+| `STATUSBAR_CRITICAL_SECTION` | `std`, `zephyr` | `itc/itc_critical_section.cpp`, `itc/itc_critical_section_zephyr.cpp` |
+| `STATUSBAR_ATOMIC64` | `native`, `lock` | none for `native`; `itc/itc_atomic64_lock.cpp` for `lock` |
+
+- `posix` reads `clock_gettime` and sleeps with `clock_nanosleep`
+  (`mach_wait_until` on Darwin); a RawnetContext is an AF_PACKET socket on
+  Linux and a BPF device on Darwin. `zephyr` uses the kernel's cycle counter,
+  `k_sleep()` and cooked packet sockets.
+- `std` is a mutex and a condition variable (and POSIX signals for
+  `install_stop_signal()`); `zephyr` is a kernel event, because Zephyr's
+  standard library has no threads. The critical section is a mutex, or a
+  Zephyr spinlock, which masks interrupts.
+- `native` leaves 64-bit atomics to the processor. `lock` adds GCC's
+  libatomic entry points for 8-byte operands, each inside the critical
+  section, for a processor without 64-bit atomics such as ARMv7-M (Cortex-M3,
+  M4, M7), whose Zephyr SDK ships no libatomic.
+
+## Choosing
+
+The defaults are what Linux and Darwin build. A build takes another choice
+with `-D`, wherever it can compile it: `-DSTATUSBAR_ATOMIC64=lock` builds on
+Linux and Darwin, and `local-build-alternatives.sh` builds and runs the unit
+tests that way, so the lock form is tested on a host and not only on a board.
+
+A platform's preset sets the choices it needs as cache defaults before
+`platform_choices.cmake` is included. The statusbar zephyr repository's
+`examples/statusbar-zephyr-platform.cmake` sets all five for Zephyr. A build
+that compiles core's sources itself, as a Zephyr application does, gets the
+chosen files from `statusbar_platform_sources(<core> <variable>)`, and a
+module's CMakeLists names its own with `statusbar_choice_source()`.
+
+## Adding a platform
+
+Write the new `<name>_<choice>.cpp` beside the others, add the choice to the
+option's list in `platform_choices.cmake`, and set it in the platform's
+preset. The header does not change.
+
+## Known exception
+
+`net/net_zephyr_eth.cpp` (ZephyrEthPort) predates these options: its body
+is inside `#if defined(__ZEPHYR__)`, and an application compiles it by
+naming it. Nothing in core's own build compiles it.

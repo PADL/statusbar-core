@@ -57,6 +57,7 @@ if(NOT STATUSBAR_AGGREGATE_BUILD)
   set(_statusbar_cmake_modules
       cmake/module.cmake
       cmake/build_switches.cmake
+      cmake/platform_choices.cmake
       cmake/sanitizers.cmake
       cmake/coverage.cmake
       cmake/fuzzing.cmake

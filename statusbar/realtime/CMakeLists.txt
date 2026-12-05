@@ -1,13 +1,17 @@
 # Copyright 2026 Jeff Koftinoff <jeff.koftinoff@statusbar.com>
 # SPDX-License-Identifier: MIT
 
+# The platform's clock code (cmake/platform_choices.cmake).
+statusbar_choice_source(realtime_clock_source realtime_clock
+                        STATUSBAR_REALTIME_CLOCK)
+
 statusbar_add_module(
   NAME
   realtime
   SOURCES
   realtime_base.cpp
   realtime_base_impl.cpp
-  realtime_clock.cpp
+  ${realtime_clock_source}
   realtime_monotonic_raw_line.cpp
   realtime_timer_base.cpp
   realtime_timer_impl.cpp

@@ -1,0 +1,98 @@
+# Copyright 2026 Jeff Koftinoff <jeff.koftinoff@statusbar.com>
+# SPDX-License-Identifier: MIT
+#
+# Platform choices. Where the way something is done differs between platforms,
+# the build compiles one source file behind a portable header, and a cache
+# option picks which. The default choice's file has the plain name, <name>.cpp;
+# each other choice's is <name>_<choice>.cpp, beside it. No source tests an
+# operating system's macro to make the choice. Each option is named for the
+# capability, not for an operating system, and any build may pick any choice it
+# can compile: a Linux build can take atomic64 "lock", so Linux tests it too.
+# The defaults are what Linux and Darwin have always built. A platform that
+# needs other choices has a preset that sets them, as the statusbar zephyr
+# repository's examples/statusbar-zephyr-platform.cmake does for Zephyr.
+#
+# Included by module.cmake for every package; setting a cache option that is
+# already set changes nothing, so including it again is harmless.
+
+# Declare choice NAME with DEFAULT among CHOICES, and refuse any other value.
+function(statusbar_platform_choice name default choices help)
+  set(${name}
+      "${default}"
+      CACHE STRING "${help} (${choices})")
+  set_property(CACHE ${name} PROPERTY STRINGS ${choices})
+  set_property(GLOBAL PROPERTY ${name}_DEFAULT "${default}")
+  if(NOT "${${name}}" IN_LIST choices)
+    message(FATAL_ERROR "${name}=${${name}}: the choices are ${choices}")
+  endif()
+endfunction()
+
+# The source file OPTION's choice compiles for BASE: BASE.cpp for the default,
+# BASE_<choice>.cpp for any other.
+function(statusbar_choice_source out_var base option)
+  get_property(default GLOBAL PROPERTY ${option}_DEFAULT)
+  if("${${option}}" STREQUAL "${default}")
+    set(${out_var}
+        "${base}.cpp"
+        PARENT_SCOPE)
+  else()
+    set(${out_var}
+        "${base}_${${option}}.cpp"
+        PARENT_SCOPE)
+  endif()
+endfunction()
+
+# How the monotonic, monotonic raw and UTC clocks are read and how a thread
+# sleeps to a deadline (realtime_clock.cpp): posix is clock_gettime and
+# clock_nanosleep (mach_wait_until on Darwin); zephyr is the kernel's cycle
+# counter or uptime and k_sleep() (realtime_clock_zephyr.cpp).
+statusbar_platform_choice(STATUSBAR_REALTIME_CLOCK posix "posix;zephyr"
+                          "How the realtime clocks are read")
+
+# How StopToken wakes its waiters (itc_stop_token.cpp): std is a mutex and a
+# condition variable, and POSIX signals for install_stop_signal(); zephyr is a
+# kernel event, for a standard library built without threads
+# (itc_stop_token_zephyr.cpp).
+statusbar_platform_choice(STATUSBAR_STOP_TOKEN std "std;zephyr"
+                          "How StopToken wakes its waiters")
+
+# What a RawnetContext is (net_rawnet.cpp): posix is an AF_PACKET socket on
+# Linux and a BPF device on Darwin; zephyr is a cooked packet socket
+# (net_rawnet_zephyr.cpp).
+statusbar_platform_choice(STATUSBAR_RAWNET posix "posix;zephyr"
+                          "What a RawnetContext is")
+
+# The short critical section itc::CriticalSectionGuard takes
+# (itc_critical_section.cpp): std is a mutex; zephyr is a kernel spinlock, which
+# also masks interrupts, so an interrupt may enter it
+# (itc_critical_section_zephyr.cpp).
+statusbar_platform_choice(STATUSBAR_CRITICAL_SECTION std "std;zephyr"
+                          "The short critical section itc takes")
+
+# 64-bit atomics: native leaves them to the processor; lock adds the libatomic
+# entry points GCC calls where the processor has none (ARMv7-M), each one under
+# the critical section above (itc_atomic64_lock.cpp).
+statusbar_platform_choice(STATUSBAR_ATOMIC64 native "native;lock"
+                          "How 64-bit atomics are done")
+
+# The chosen platform files, as absolute paths under CORE_ROOT/statusbar, for a
+# build that compiles core's sources itself instead of through core's own
+# CMakeLists (a Zephyr application does). Core's modules list the same files by
+# the same choices.
+function(statusbar_platform_sources core_root out_var)
+  set(dir "${core_root}/statusbar")
+  statusbar_choice_source(critical_section itc_critical_section
+                          STATUSBAR_CRITICAL_SECTION)
+  statusbar_choice_source(stop_token itc_stop_token STATUSBAR_STOP_TOKEN)
+  statusbar_choice_source(rawnet net_rawnet STATUSBAR_RAWNET)
+  statusbar_choice_source(realtime_clock realtime_clock
+                          STATUSBAR_REALTIME_CLOCK)
+  set(sources "${dir}/itc/${critical_section}" "${dir}/itc/${stop_token}"
+              "${dir}/net/${rawnet}" "${dir}/realtime/${realtime_clock}")
+  if(STATUSBAR_ATOMIC64 STREQUAL "lock")
+    list(APPEND sources "${dir}/itc/itc_atomic64_lock.cpp")
+  endif()
+  set(${out_var}
+      ${sources}
+      PARENT_SCOPE)
+endfunction()

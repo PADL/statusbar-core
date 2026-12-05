@@ -60,6 +60,11 @@ if(NOT COMMAND statusbar_register_fuzz_targets)
   include(${STATUSBAR_CMAKE_DIR}/clang_tidy.cmake)
 endif()
 
+# The platform choices: which source file each platform-dependent capability
+# compiles (see the file). Outside the guard, so every package sees them;
+# declaring a choice that is already set changes nothing.
+include(${STATUSBAR_CMAKE_DIR}/platform_choices.cmake)
+
 function(statusbar_add_module)
   cmake_parse_arguments(
     ARG "INTERFACE" "NAME"
