@@ -517,12 +517,17 @@ A unit test never sleeps and never asserts how long something took.
 ## Porting
 
 `realtime_clock.hpp` includes no operating-system header. The platform
-is named in one file, `realtime_clock.cpp`, which implements five
-functions: `read_monotonic_raw_ns()`, `read_monotonic_ns()`,
+is named in one file per platform, which implements five functions: `read_monotonic_raw_ns()`, `read_monotonic_ns()`,
 `sleep_until_monotonic_ns()`, `read_utc_ns()` and
-`read_system_clock_error()`. Linux uses `clock_gettime`,
-`clock_nanosleep(TIMER_ABSTIME)` and `adjtimex`; macOS uses
-`clock_gettime`, `mach_wait_until` and `ntp_gettime`. Where the platform
+`read_system_clock_error()`. The build picks the file with
+`STATUSBAR_REALTIME_CLOCK` (`cmake/platform_choices.cmake`), so a port is
+a new file and a new choice, with no preprocessor test in shared code.
+`realtime_clock.cpp` serves Linux, with `clock_gettime`,
+`clock_nanosleep(TIMER_ABSTIME)` and `adjtimex`, and Darwin, with
+`clock_gettime`, `mach_wait_until` and `ntp_gettime`.
+`realtime_clock_zephyr.cpp` reads the kernel's 64-bit cycle counter, or
+its uptime where the timer has no such counter, sleeps with `k_sleep()`,
+and reports its UTC clock as not synchronized. Where the platform
 has no absolute sleep the wait is relative, over the time remaining on
 entry. Where it has no `CLOCK_MONOTONIC_RAW`, both reads return
 `CLOCK_MONOTONIC`.
@@ -537,7 +542,8 @@ with each other on that, which is what the line between them needs.
   `Nanoseconds`, the clock reads and the sleep, `accumulated_drift()`,
   `ClockQuality`, `BoundedTime`, `ClockSource`, `ClockAdapter`,
   `MonotonicRawClockAdapter` and the concepts.
-- `realtime_clock.cpp`: the platform's clock code.
+- `realtime_clock.cpp`, `realtime_clock_zephyr.cpp`: the
+  platform's clock code, one file per platform.
 - `realtime_monotonic_raw_line.hpp`: `MonotonicRawLine` and
   `MonotonicRawTracker`.
 - `realtime_utc_clock.hpp`: `UtcClockQualityTracker`.

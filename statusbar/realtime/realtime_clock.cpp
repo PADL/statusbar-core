@@ -1,10 +1,12 @@
 // Copyright 2026 Jeff Koftinoff <jeff.koftinoff@statusbar.com>
 // SPDX-License-Identifier: MIT
 
-/// The platform side of realtime_clock.hpp: how the two local clocks are
-/// read and how a thread sleeps to a deadline. Everything that names an
-/// operating system lives in this file, so the header stays portable and a
-/// new platform is ported here and nowhere else.
+/// The POSIX side of realtime_clock.hpp, for Linux and Darwin
+/// (STATUSBAR_REALTIME_CLOCK=posix in cmake/platform_choices.cmake): how the
+/// two local clocks are read and how a thread sleeps to a deadline. Everything
+/// that names an operating system lives in a file like this one, so the header
+/// stays portable; a platform without POSIX clocks gets its own, as
+/// realtime_clock_zephyr.cpp is for Zephyr, and a build option picks the file.
 
 #include "statusbar/realtime/realtime_clock.hpp"
 

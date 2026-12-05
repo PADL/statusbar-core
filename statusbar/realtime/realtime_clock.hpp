@@ -30,8 +30,10 @@
 ///
 /// This header includes no operating-system header (the standard library
 /// and the header-only overflow checks are all it needs). The clock reads and
-/// the sleep it declares are implemented in realtime_clock.cpp, which is
-/// the one place the platform is named.
+/// the sleep it declares are implemented in realtime_clock.cpp for POSIX
+/// systems, or in another platform's file such as realtime_clock_zephyr.cpp:
+/// the one place a platform is named. The build picks the file
+/// (STATUSBAR_REALTIME_CLOCK in cmake/platform_choices.cmake).
 
 #include "statusbar/safe_arith/safe_arith.hpp"
 
@@ -184,7 +186,7 @@ concept ClockType = detail::is_clock<T>;
 //
 // Reading the Two Clocks That Need No Bridge
 //
-// Declared here, implemented per platform in realtime_clock.cpp.
+// Declared here, implemented per platform (STATUSBAR_REALTIME_CLOCK).
 //
 
 /// CLOCK_MONOTONIC_RAW in nanoseconds: the reference clock, immune to
@@ -444,7 +446,7 @@ struct BoundedTime
 //
 // The System Clock (UTC)
 //
-// Declared here, implemented per platform in realtime_clock.cpp.
+// Declared here, implemented per platform (STATUSBAR_REALTIME_CLOCK).
 //
 
 /// The system clock (CLOCK_REALTIME on POSIX) in nanoseconds since

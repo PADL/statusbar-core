@@ -5,36 +5,15 @@
 
 /// Raw Ethernet (Layer 2) socket utilities
 /// Provides RawnetContext for sending/receiving raw Ethernet frames
-/// Supports Linux (AF_PACKET) and macOS (BPF)
-
-#include <unistd.h>
-
-#include <cerrno>
-#include <cstring>
-
-#include <net/if.h>
-#include <sys/ioctl.h>
-
-#if defined(__linux__)
-#    include <arpa/inet.h>
-#    include <linux/if_ether.h>
-#    include <linux/if_packet.h>
-#    include <sys/socket.h>
-#elif defined(__APPLE__)
-#    include <fcntl.h>
-#    include <ifaddrs.h>
-
-#    include <net/bpf.h>
-#    include <net/if_dl.h>
-#    include <sys/socket.h>
-#    include <sys/types.h>
-#endif
+/// The build chooses the implementation (STATUSBAR_RAWNET in
+/// cmake/platform_choices.cmake): Linux AF_PACKET and Darwin BPF in
+/// net_rawnet.cpp, Zephyr packet sockets in net_rawnet_zephyr.cpp. This
+/// header names no system networking header, so it compiles with either.
 
 #include "statusbar/buffer/buffer.hpp"
 #include "statusbar/ieee/ieee.hpp"
 #include "statusbar/net/net_cbpf_emit.hpp"
 #include "statusbar/net/net_error.hpp"
-#include "statusbar/net/net_socket.hpp"
 #include "statusbar/sg14/inplace_function.h"
 #include "statusbar/status/status.hpp"
 
@@ -46,6 +25,8 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+
+#include <sys/types.h>  // ssize_t
 
 namespace statusbar::net {
 
@@ -316,9 +297,5 @@ class RawnetContext
     size_t bpf_read_length_{0};
 #endif
 };
-
-//
-// Platform-specific system includes are in net_rawnet_impl.cpp
-//
 
 }  // namespace statusbar::net

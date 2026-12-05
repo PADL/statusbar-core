@@ -29,7 +29,7 @@ The module header groups four layers:
    as a worst-case accuracy that grows from the last synchronization, and
    `BoundedTime` carries a time with that accuracy. The clock header
    includes no operating-system header; the platform's clock code is in
-   `realtime_clock.cpp`. `MonotonicRawLine` is the published
+   `realtime_clock.cpp`, or the file another platform choice names (`realtime_clock_zephyr.cpp`). `MonotonicRawLine` is the published
    `monotonic = rate * raw + offset` line a sleeper uses to reach a RAW
    deadline through a `CLOCK_MONOTONIC` sleep. The policy behind the
    split is in [TIME_POLICY.md](TIME_POLICY.md).
@@ -112,7 +112,7 @@ int main()
 - `statusbar/realtime/realtime.hpp` — module header; consumers `#include` this.
 - `realtime_base.hpp` — `RealtimeResult`, memory locking, scheduling, affinity, diagnostics, shutdown signals.
 - `realtime_clock.hpp` — `Clock<Tag>`, concrete clock aliases, `Nanoseconds`, the `ClockType` concept, the declarations of the clock reads and the sleep, `ClockQuality`, `BoundedTime`, `ClockSource`, `ClockAdapter`, `MonotonicRawClockAdapter`, `ClockAdapterType`. No operating-system includes.
-- `realtime_clock.cpp` — the platform's clock reads and sleep; the one file to port.
+- `realtime_clock.cpp`, `realtime_clock_zephyr.cpp` — the platform's clock reads and sleep, one file per platform; the build picks one (`STATUSBAR_REALTIME_CLOCK`).
 - `realtime_utc_clock.hpp` — `UtcClockQualityTracker`.
 - `realtime_accuracy_limit.hpp` — `AccuracyLimit`, `AccuracyVerdict`, `AccuracyRecord`.
 - `realtime_monotonic_raw_line.hpp` — `MonotonicRawLine`, `MonotonicRawRateOffset`, `MonotonicRawTracker` (told one typed reading of each clock per sample). The line's `quality()` grows at the sum of three rates: its configured drift bound (500 ppm by default, the range of the Linux kernel's frequency correction), the line's own distance from rate one, and the rate spread seen in the fit window.

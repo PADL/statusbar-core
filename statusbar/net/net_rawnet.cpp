@@ -1,10 +1,23 @@
 // Copyright 2026 Jeff Koftinoff <jeff.koftinoff@statusbar.com>
 // SPDX-License-Identifier: MIT
 
+/// RawnetContext on Linux (AF_PACKET) and Darwin (BPF): STATUSBAR_RAWNET=posix
+/// in cmake/platform_choices.cmake. The system headers are included here
+/// rather than in net_rawnet.hpp, so the header stays portable.
+
 #include "statusbar/net/net_rawnet.hpp"
 
 #include "statusbar/net/net_posix_util.hpp"
 #include "statusbar/net/net_rawnet_filter.hpp"
+#include "statusbar/net/net_socket.hpp"
+
+#include <unistd.h>
+
+#include <cerrno>
+#include <cstring>
+
+#include <net/if.h>
+#include <sys/ioctl.h>
 
 #if defined(__linux__)
 #    include <arpa/inet.h>

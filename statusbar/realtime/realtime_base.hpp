@@ -83,7 +83,7 @@ inline void save_file(char const* src, std::string const& dst)
 /// CLOCK_MONOTONIC_RAW in nanoseconds. Kept for existing callers: the read
 /// itself is read_monotonic_raw_ns(), declared in realtime_clock.hpp and
 /// implemented with the rest of the platform's clock code in
-/// realtime_clock.cpp.
+/// realtime_clock.cpp, or the file another platform choice names.
 inline auto now_monotonic_raw_ns() noexcept -> int64_t
 {
     return read_monotonic_raw_ns();
@@ -581,7 +581,8 @@ inline void set_current_thread_name(std::string_view name) noexcept
 
 // read_monotonic_ns(), read_monotonic_raw_ns() and sleep_until_monotonic_ns()
 // are declared in realtime_clock.hpp (included above) and implemented in
-// realtime_clock.cpp, the one file that holds the platform's clock code.
+// realtime_clock.cpp (or another platform choice's file), the one file that
+// holds the platform's clock code.
 
 //
 // Diagnostic Output and Initialization
