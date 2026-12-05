@@ -402,11 +402,10 @@ header is linted through a one-line file that includes it. The umbrella's
 `install-hooks.sh` writes a pre-commit hook that runs it.
 
 The fix for a flagged block is to split it: move a step into a function
-of its own. A suppression goes on the opening brace's line and must
-give a reason
-(`{  // NOLINT(statusbar-block-statements) <reason>`); a bare `NOLINT`
-on a touched line fails the gate, though clang-tidy itself would honour
-it.
+of its own. Do not add a `NOLINT(statusbar-block-statements)` mark,
+even for a block that was there before the gate: split every block you
+touch. A bare `NOLINT` on a touched line fails the gate, though
+clang-tidy itself would honour it.
 
 When the tools are missing (no plugin, no `compile_commands.json`, a
 clang-tidy that cannot load the plugin) the gate exits 0 and prints a
