@@ -3,8 +3,9 @@
 # sm
 
 A C++23 compile-time finite state machine framework with zero-overhead
-transitions, optional unconditional-transition (UCT) chains, pluggable
-observers, and constexpr DOT/Markdown documentation generation.
+transitions, optional unconditional-transition (UCT) chains, per-state
+entry and exit hooks, pluggable observers, a text DSL for transition
+tables, and constexpr DOT/Markdown documentation generation.
 
 ## Overview
 
@@ -32,7 +33,7 @@ DOT or Markdown for every machine in a project.
 
 ## Key types
 
-The module header `sm.hpp` partitions the module into six layers; the
+The module header `sm.hpp` partitions the module into seven layers; the
 types below are grouped to match.
 
 - **:base** — `HasUct` / `HasCount` concepts and `enum_uct` /
@@ -44,9 +45,16 @@ types below are grouped to match.
   is told its `TimePoint` and never reads the clock itself); `Transition<Context, StateEnum>`
   (next state + action pointer + reflected name + valid flag);
   `Transitions<Def>` helper exposing `action<Fn>()` and `transition()`;
-  `TransitionTable<Def>` indexed by `[state][event]`; `NullObserver`;
+  `TransitionTable<Def>` indexed by `[state][event]`, with optional
+  per-state hooks (`on_entry(state)` / `on_exit(state)`, each a
+  `StateHook<Context>` made by `Transitions<Def>::hook<Fn>()`);
+  `NullObserver`;
   `StateMachine<Def, Table, Observer>` with `handle_event()`,
   `current_state()`, and `reset()`.
+- **:dsl** — `parse_transition_table<Def, Actions>(text)` builds a
+  `TransitionTable<Def>` from arrow-grammar text at compile time;
+  `DslActions<Def, fns...>` lists the actions and hooks it may name. See
+  "The transition-table DSL" below.
 - **:dot** — `generate_dot<Machine, Capacity>()` returns Graphviz source
   as a `FixedString`.
 - **:markdown** — `generate_markdown_table<Machine, Capacity>()` returns
@@ -88,11 +96,76 @@ int main() {
 }
 ```
 
+## The transition-table DSL
+
+`sm_dsl.hpp` writes a transition table as text that reads like the
+transition list in a standard, or like the DOT the library generates. A
+`consteval` parser turns it into the same `TransitionTable<Def>` the
+builder lambda above produces, so the engine, the observers and the
+documentation generators are unchanged.
+
+```cpp
+#include "statusbar/sm/sm.hpp"
+using namespace statusbar::sm;
+
+struct Stream {
+    struct Context { int starts{0}; };
+    enum class State : uint8_t { Start = 0, Idle, Running, Count };
+    enum class Event : uint8_t { UCT = 0, Go, Stop, Kick, Count };
+};
+inline void init(Stream::Context&, TimePoint) {}
+inline void log_go(Stream::Context&, TimePoint) {}
+inline void start_stream(Stream::Context& ctx, TimePoint) { ++ctx.starts; }
+inline void stop_stream(Stream::Context&, TimePoint) {}
+
+using Actions = DslActions<Stream, init, log_go, start_stream, stop_stream>;
+
+inline constexpr auto stream_table = parse_transition_table<Stream, Actions>(R"(
+    # comments run to the end of the line; blank lines are ignored
+    state Running { entry: start_stream, exit: stop_stream }
+
+    Start   -> Idle    : UCT   / init
+    Idle    -> Running : Go    / log_go
+    Running -> Idle    : Stop
+    Running -> Running : Kick          # self-loop: the hooks run again
+)");
+
+StateMachine<Stream, stream_table> machine;
+```
+
+Two line forms:
+
+- `FROM -> TO : EVENT [/ ACTION]` — one transition.
+- `state NAME { entry: FN [, exit: FN] }` — a state's hooks, either or
+  both, in either order, on one line.
+
+State and event names resolve through the enum reflection in
+`sm_base.hpp` (`EnumNamesFor`), so they are the enumerator names.
+Action and hook names resolve through the `DslActions` list: name each
+function once there, in any order, and its name is taken with
+`function_name<Fn>`. No C++26 reflection is needed.
+
+A mistake fails the build at the `parse_transition_table` call: an
+unknown state, event or action, a syntax error, or a transition or hook
+given twice. The parser calls a non-`constexpr` function whose name is
+the diagnostic, so the compiler's error reads, for example,
+"call to non-constexpr function
+'statusbar::sm::detail::dsl_unknown_event_name'".
+
+Hooks follow UML order: a transition runs `exit(old)`, then its action,
+then `entry(new)`, and a self-transition runs both hooks again.
+`reset()` runs no hook. `start(ctx, now)` runs the initial state's entry
+hook and then the UCT chain; a machine that uses a `Start` state and a
+UCT transition gets its real initial state's entry hook from that first
+transition and need not call it. A table with no hooks compiles the hook
+paths out.
+
 ## Headers
 
 - `statusbar/sm/sm.hpp` — module header; consumers usually `#include` only this.
 - `statusbar/sm/sm_base.hpp` — enum traits, source-location reflection, `FixedString`.
 - `statusbar/sm/sm_core.hpp` — `Transition`, `Transitions`, `TransitionTable`, `NullObserver`, `StateMachine`.
+- `statusbar/sm/sm_dsl.hpp` — `parse_transition_table()`, `DslActions`, `DslActionEntry`.
 - `statusbar/sm/sm_dot.hpp` — `generate_dot()`.
 - `statusbar/sm/sm_markdown.hpp` — `generate_markdown_table()`.
 - `statusbar/sm/sm_registry.hpp` — `OutputFormat`, `StateMachineInfo`, `make_sm_info()`.

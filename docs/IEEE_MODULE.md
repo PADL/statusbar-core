@@ -17,7 +17,8 @@ The foundation is `IeeeOrderedUInt<T>`: a wrapper that holds its
 value as `std::array<uint8_t, sizeof(T)>` in network order, swaps on
 read/write, and offers bit-field, flag, and span accessors. The
 aliases `octet_t`, `doublet_t`, `quadlet_t`, `octlet_t` cover the
-four widths IEEE specs use. Byte-array storage gives **alignment 1**,
+four power-of-two widths IEEE specs use, and `sextlet_t`
+(`IeeeOrderedUInt48`) the 48-bit fields of 802.1AS and 1722.1. Byte-array storage gives **alignment 1**,
 so these slot into packed protocol structs cleanly.
 
 `Eui48` / `Eui64` are the standard 6- and 8-byte hardware
@@ -43,6 +44,7 @@ EtherType into a readable string; `ieee_ethernet_format.hpp` adds
 
 - `IeeeOrderedUInt<T>` — network-order wrapper with `get` / `set`, `network_value` / `set_network`, `span`, flag helpers (`has_flag`, `set_flag`, `clear_flag`, `toggle_flag`), and bit-field accessors (`get_bits`, `set_bits`).
 - `octet_t`, `doublet_t`, `quadlet_t`, `octlet_t` — 1/2/4/8-byte aliases of `IeeeOrderedUInt`.
+- `sextlet_t` — alias of `IeeeOrderedUInt48`: six bytes in network order behind a `uint64_t` host-order interface, for 48-bit wire fields (PTP seconds, `GPTP_TIME` control values). There is no native 48-bit integer, so it does its own byte marshalling. `get()` / `set()`, an implicit conversion to and from `uint64_t`, `span()` over the six bytes, comparison with itself and with any integer, and `max_value()` (2^48 - 1). A stored value is truncated to its low 48 bits. Alignment 1, like the others.
 - `Eui48` — 6-byte MAC with `to_uint64` / `from_uint64`, `is_multicast`, `is_locally_administered`, `is_set`, `to_modified_eui64`.
 - `Eui64` — 8-byte identifier derived from `IeeeOrderedUInt<uint64_t>` with the same predicate set.
 - `VlanTag` — 802.1Q tag (`tpid`, `tci`) with `get_vid` / `set_vid`, `get_pcp` / `set_pcp`, `get_dei` / `set_dei`; free helpers `make_vlan_tag`, `make_empty_vlan_tag`, `is_tagged`.
@@ -80,7 +82,7 @@ int main()
 ## Headers
 
 - `statusbar/ieee/ieee.hpp` — module header; pulls in base, buffer, ethernet, names, protocols.
-- `statusbar/ieee/ieee_base.hpp` — `IeeeOrderedUInt<T>`, the `octet_t` / `doublet_t` / `quadlet_t` / `octlet_t` aliases, and `is_ieee_*` traits.
+- `statusbar/ieee/ieee_base.hpp` — `IeeeOrderedUInt<T>`, `IeeeOrderedUInt48`, the `octet_t` / `doublet_t` / `quadlet_t` / `sextlet_t` / `octlet_t` aliases, and `is_ieee_*` traits.
 - `statusbar/ieee/ieee_buffer.hpp` — `load` / `store` overloads for `IeeeOrderedUInt` values, arrays, and spans (the `IeeeNetworkType` concept).
 - `statusbar/ieee/ieee_ethernet.hpp` — `Eui48`, `Eui64`, `VlanTag`, `EthernetFrame`; their `wire_size` / `can_load` / `can_store` / `load_unchecked` / `store_unchecked` overloads.
 - `statusbar/ieee/ieee_ethernet_format.hpp` — `format_to` for `Eui48`, `Eui64`, `EthernetFrame`; include only when you need `<format>`.

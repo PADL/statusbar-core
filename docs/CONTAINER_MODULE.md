@@ -13,8 +13,8 @@ allocator dependency, and a compile-time ceiling on size. They are
 intended for code paths where allocation is either forbidden (real-time,
 interrupt-adjacent) or simply undesirable (small, bounded protocol state).
 
-Two containers ship today, both header-only templates parameterised on
-their element type and a compile-time capacity:
+Three containers ship, all header-only templates. The first two are
+parameterised on their element type and a compile-time capacity:
 
 - `SlotTable<Entry, MaxN>` — an unordered bag for tracking a small set of
   outstanding work items that are added, searched by predicate, and
@@ -26,8 +26,14 @@ their element type and a compile-time capacity:
   requested time's quantized boundary to the slot's stored timestamp;
   there is no sweep or retire step. Backed by `std::array`.
 
-Both types are single-threaded. Neither uses atomics or memory ordering;
-if you need cross-thread access, copy out at the boundary.
+The third, `FlatTrie`, maps sequences of keys to a leaf value in memory
+the caller provides, and can be written out as a pointer-free image and
+read back, from a file or an `mmap`, with no parsing step. See
+"FlatTrie" below.
+
+All of them are single-threaded. None uses atomics or memory ordering;
+if you need cross-thread access, copy out at the boundary. A
+`FlatTrieView` is read-only, so several threads may read one image.
 
 ## Key types
 
@@ -45,6 +51,16 @@ if you need cross-thread access, copy out at the boundary.
   the stored timestamp matches the requested time's quantized boundary.
   `empty_slot` (= `INT64_MIN`) is the never-written sentinel; `capacity`
   is the compile-time slot count.
+- `FlatTrieBuilder<Key, Leaf>` — the mutable trie over a caller's byte
+  span. `insert(keys, leaf)` answers `Insert::ok`, `exists` (that exact
+  sequence already has a leaf; the first wins) or `full` (out of nodes or
+  edges, the trie untouched); `find(keys)` returns `std::optional<Leaf>`;
+  `match(pattern, visit)`; `image_size()` and `write_image(out)`.
+- `FlatTrieView<Key, Leaf>` — the read-only trie over an image.
+  `attach(image)` validates it once and returns `std::optional`; then
+  `find(keys)` (a binary search per level) and `match(pattern, visit)`.
+- `TrieMatcher<M, Key>` — the concept a `match()` pattern segment
+  satisfies: `is_literal()`, `literal_key()`, `matches(key)`.
 
 ## Quick example
 
@@ -71,6 +87,70 @@ int main()
 }
 ```
 
+## FlatTrie
+
+A trie in two phases, with no heap in either.
+
+**Build.** `FlatTrieBuilder<Key, Leaf>` carves its node and edge arrays
+out of one byte span the caller provides (stack, static, heap or an
+`mmap`), with the maximum node and edge counts fixed when it is made.
+`storage_size(max_nodes, max_edges)` says how many bytes that takes;
+the span must be 8-byte aligned (`storage_align`). Each node keeps its
+children as a linked list, so an insert is O(children) with nothing
+moved, and `find` and `match` on the builder walk those lists. To grow,
+make a larger builder over new storage seeded from the old one (the
+four-argument constructor copies it in).
+
+**Freeze.** `write_image(out)` writes the canonical read-only image into
+`image_size()` bytes, 8-byte aligned: a header, a per-node child range,
+the keys sorted within each range, the leaves, and a bitmap of which
+nodes have one. The image holds no pointers and no byte-order
+translation; it is in the host's native order, and the header's magic,
+version and the sizes and alignments of `Key` and `Leaf` let
+`FlatTrieView::attach` refuse an image written by another trie type.
+Persist it, map it back, attach.
+
+**Read.** `FlatTrieView<Key, Leaf>::attach(image)` checks the structure
+once (magic, version, geometry, child indices in bounds, keys strictly
+sorted within each node) and returns `std::nullopt` for anything off, so
+a view never serves a bad image. The view borrows the bytes: keep them
+alive and unchanged (a mapped image should be a private or read-only
+mapping). `find(keys)` is one binary search per key; `match(pattern,
+visit)` calls `visit(leaf)` for every key sequence of exactly the
+pattern's length that the pattern matches, where each segment is a
+literal (one binary search) or a predicate over a node's child keys.
+
+`Key` and `Leaf` must be trivially copyable with an alignment of at most
+8, and `Key` needs `==` and `<`. Node 0 is the root; an empty trie is a
+root with no leaf, and the empty key sequence maps to the root's leaf.
+
+```cpp
+#include "statusbar/container/container_flat_trie.hpp"
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+
+using namespace statusbar::container;
+
+int main()
+{
+    using Builder = FlatTrieBuilder<uint16_t, uint32_t>;
+    alignas(8) std::array<std::byte, Builder::storage_size(16, 16)> storage{};
+    Builder trie{storage, 16, 16};
+
+    std::array<uint16_t, 3> const path{0x22f0, 2, 7};
+    (void)trie.insert(path, 42);
+
+    alignas(8) std::array<std::byte, 512> image{};
+    if (trie.image_size() > image.size() || trie.write_image(image) == 0) {
+        return 1;
+    }
+    auto const view = FlatTrieView<uint16_t, uint32_t>::attach(image);
+    return view && view->find(path) == 42U ? 0 : 1;
+}
+```
+
 ## Headers
 
 - `statusbar/container/container.hpp` — module header. Pulls in every
@@ -79,6 +159,9 @@ int main()
 - `statusbar/container/container_slot_table.hpp` — `SlotTable`.
 - `statusbar/container/container_presentation_slot_map.hpp` —
   `PresentationSlotMap`.
+- `statusbar/container/container_flat_trie.hpp` — `FlatTrieBuilder`,
+  `FlatTrieView`, `FlatTrieImageLayout`, `TrieMatcher`. Not included by
+  `container.hpp`; include it by name.
 
 There are no `.cpp` files; the module is header-only.
 
@@ -89,8 +172,9 @@ There are no `.cpp` files; the module is header-only.
 - **System / external:**
   - `statusbar::sg14::inplace_vector` from
     `statusbar/sg14/inplace_vector.h` — backing storage for `SlotTable`.
-  - `<array>`, `<algorithm>`, `<cassert>`, `<cstddef>`, `<cstdint>`,
-    `<limits>`, `<optional>`, `<utility>` from the C++ standard library.
+  - `<array>`, `<algorithm>`, `<bit>`, `<cassert>`, `<concepts>`,
+    `<cstddef>`, `<cstdint>`, `<cstring>`, `<limits>`, `<optional>`,
+    `<span>`, `<utility>` from the C++ standard library.
 
 > **Convention:** `statusbar/sg14/` holds vendored third-party headers
 > with their own [README](../statusbar/sg14/README.md); it is *not* a

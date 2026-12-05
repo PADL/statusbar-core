@@ -16,23 +16,23 @@ two-minute orientation, then dive into its headers under
 | checksum     | Ones-complement 16-bit (Internet) checksum and constexpr reflected CRC-32 (Ethernet, AUTOSAR P4). | [CHECKSUM_MODULE.md](CHECKSUM_MODULE.md)   |
 | colbin       | Append-only mmap-backed columnar binary file format for fixed-width row streams.    | [COLBIN_MODULE.md](COLBIN_MODULE.md)       |
 | config       | Cascades TOML files with CLI overrides into typed argument bindings.                | [CONFIG_MODULE.md](CONFIG_MODULE.md)       |
-| container    | Generic bounded, zero-heap containers used across protocol state machines.          | [CONTAINER_MODULE.md](CONTAINER_MODULE.md) |
+| container    | Bounded, zero-heap containers, and `FlatTrie`, a trie that freezes into a pointer-free image. | [CONTAINER_MODULE.md](CONTAINER_MODULE.md) |
 | csv          | RFC 4180 CSV output primitives; generic, with no domain knowledge.                  | [CSV_MODULE.md](CSV_MODULE.md)             |
 | fmt          | Heap-free, compile-time-checked formatting of integers, hex, binary and bounded strings into a `fixed_str<N>`. | [FMT_MODULE.md](FMT_MODULE.md) |
 | http         | Embedded HTTP/1.1 and WebSocket server: `HttpEngine` (the logic) on a `ConnectionTransport`, `HttpServer` (the engine on sockets). | [HTTP_PLAN.md](HTTP_PLAN.md) |
-| ieee         | Network byte-order integer wrappers and IEEE 802 wire-format structs and constants. | [IEEE_MODULE.md](IEEE_MODULE.md)           |
+| ieee         | Network byte-order integers (including 48-bit) and IEEE 802 wire-format structs and constants. | [IEEE_MODULE.md](IEEE_MODULE.md)           |
 | ip           | Wire-format structs and protocol constants for IPv4, IPv6, UDP, ARP, ICMP, IGMP.    | [IP_MODULE.md](IP_MODULE.md)               |
-| itc          | Inter-thread primitives: typed sync, triple buffer, MessagePipe, stop signal.       | [ITC_MODULE.md](ITC_MODULE.md)             |
+| itc          | Inter-thread primitives: typed sync, triple buffer, seqlock, MessagePipe, spin lock, critical section, stop signal. | [ITC_MODULE.md](ITC_MODULE.md)             |
 | logging      | Wait-free logging for realtime threads: the call copies its arguments, another thread formats; `STATUSBAR_LOGGING=OFF` compiles it out. | [LOGGING_MODULE.md](LOGGING_MODULE.md) |
 | mem          | Allocator-aware make_unique, and a read-only file mapping with page-range locking.  | [MEM_MODULE.md](MEM_MODULE.md)             |
-| net          | Non-blocking async TCP, UDP, and raw Ethernet on a poll()-driven reactor.           | [NET_MODULE.md](NET_MODULE.md)             |
+| net          | Sockets, raw Ethernet backends and the `poll()` reactor; launch time; netlink, ethtool, PHC and DPLL clients. | [NET_MODULE.md](NET_MODULE.md)             |
 | pcap         | Read/write support for Wireshark pcap/pcapng files plus synthetic-time replay.      | [PCAP_MODULE.md](PCAP_MODULE.md)           |
 | realtime     | Hard-realtime utilities: memlock, SCHED_FIFO, affinity, deadline timers, tripwires. | [REALTIME_MODULE.md](REALTIME_MODULE.md)   |
 | safe_arith   | Overflow-detecting integer arithmetic helpers wrapping the compiler builtins.       | [SAFE_ARITH_MODULE.md](SAFE_ARITH_MODULE.md)         |
 | secure_random| Cryptographic-quality random byte generation (getrandom / arc4random_buf).          | [SECURE_RANDOM_MODULE.md](SECURE_RANDOM_MODULE.md)   |
-| sm           | C++23 compile-time finite state machine framework with zero-overhead transitions.   | [SM_MODULE.md](SM_MODULE.md)               |
+| sm           | C++23 compile-time state machines with entry/exit hooks, a text DSL for tables, and DOT/Markdown output. | [SM_MODULE.md](SM_MODULE.md)               |
 | stats        | Descriptive statistics, histograms, and lock-free atomic accumulators.              | [STATS_MODULE.md](STATS_MODULE.md)         |
-| status       | Foundational error-handling primitive over `std::expected<T, std::error_code>`.     | [STATUS_MODULE.md](STATUS_MODULE.md)       |
+| status       | `std::expected` error handling, `STATUSBAR_ASSERT`, and the exception boundary (`throw_or_abort`, `catch_or_status`). | [STATUS_MODULE.md](STATUS_MODULE.md)       |
 | test         | Lightweight self-registering unit-test framework used by every statusbar module.    | [TEST_MODULE.md](TEST_MODULE.md)           |
 | toml         | Pure TOML v1.0 parser paired with a typed `Value`/`Array`/`Table` tree.             | [TOML_MODULE.md](TOML_MODULE.md)           |
 | tsn          | Time-Sensitive Networking wire-format identifiers (`ClockIdentity`, `StreamId`).    | [TSN_MODULE.md](TSN_MODULE.md)             |

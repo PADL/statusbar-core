@@ -32,6 +32,7 @@ IPv4 is the one protocol that needs an explicit checksum step —
 ## Key types
 
 - `IPv4Address` — 4-byte network-order address; `is_loopback()` / `is_multicast()` / `is_broadcast()` / `is_private()` (RFC 1918).
+- `parse_ipv4(text)` — `constexpr`, returns `std::optional<IPv4Address>`. Strict dotted quad: exactly four decimal octets of 0 to 255 and three dots, nothing else. It refuses the `inet_aton(3)` shorthands (`"10.1"`, `"0x0a000001"`), surrounding whitespace, and a leading zero (a lone `0` is an octet): `"032"` is octal 26 to `inet_aton` and 32 to a decimal parser, and two readings of one address is how a check passes while the traffic goes elsewhere (CVE-2021-29418). Use it for text from the network, such as an SDP description carried by SAP. `to_string(IPv4Address)` in `ip_ipv4_address_format.hpp` is its inverse and round-trips every address.
 - `IPv6Address` — 16-byte address; `is_loopback()` / `is_multicast()` / `is_link_local()` / `is_unique_local()` / `is_ipv4_mapped()`.
 - `IPv4Header` — 20-byte IPv4 header with `version()` / `ihl()` / `dscp()` / `flags()` / `fragment_offset()` accessors, `init()`, `is_valid()`, `PROTOCOL_ICMP` / `PROTOCOL_IGMP` / `PROTOCOL_TCP` / `PROTOCOL_UDP`. Checksum via free `update_ipv4_checksum` / `verify_ipv4_checksum`.
 - `IPv6Header` — 40-byte IPv6 header with `traffic_class()` / `dscp()` / `ecn()` / `flow_label()` and `NEXT_HEADER_*` constants.

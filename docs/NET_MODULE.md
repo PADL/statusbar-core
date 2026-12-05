@@ -42,7 +42,7 @@ emits cBPF for kernel-side filtering.
 - `RawnetContext` — Layer-2 socket; `open(iface, ethertype, multicast_mac)` configures `AF_PACKET` (Linux) or BPF (macOS); `MAX_ETHERNET_FRAME_SIZE` / `MAX_ETHERNET_PAYLOAD` / `VLAN_TAG_SIZE` live in this header.
 - `EthernetPort` (concept) — zero-copy TX/RX contract satisfied by `TestPortContext`, `LoopbackPortContext`, `BpfPortContext`, `MmapContext`, `XdpContext`, `RawnetPort` and `AnyEthernetPort`; `EthernetTxGuard` / `EthernetRxGuard` provide scoped slot acquisition. `MmapContext`, `XdpContext` and `RawnetPort` also `leave_multicast()`. The RX clock is `RxClock` = `realtime::MonotonicRawClock` (`CLOCK_MONOTONIC_RAW`), not configurable: `rx_start(RxTimePoint now)` is told it and stamps the frame from it where the kernel gave no stamp (mmap, the macOS BPF reader and Zephyr keep the kernel's); `rx_start()` reads it once and forwards. A drain loop reads `rx_clock_now()` once per pass and tells every `rx_start(now)` of the pass.
 - `RawnetPort` — the `EthernetPort` shape of a `RawnetContext` pair: a transmit-only socket with `PACKET_QDISC_BYPASS` and a receive socket, as the stream entities have always run them. Copy-based, one syscall per frame; its TX and RX are independent sockets and may be driven from two threads. The RX frame comes back with a rebuilt 14-byte header (the socket strips it, and any 802.1Q tag).
-- `AnyEthernetPort` — one `EthernetPort` whose backend is chosen at runtime: `EthernetBackend::rawnet`, `mmap` or `xdp`, parsed from a config string by `parse_ethernet_backend` (`ETHERNET_BACKEND_CHOICES` is the usage text). Holds the chosen backend in a variant and forwards every operation of the concept; `tx_rx_independent()` says whether a sender thread and a receiver thread may share it without serialising (only rawnet), `describe()` is the startup-log line ("xdp (native, zero-copy)"), `as<XdpContext>()` reaches the backend for what only it offers. A backend this platform lacks fails to open with its own `not_supported_on_platform`. `rawnet_config_from` / `mmap_config_from` / `xdp_config_from` are the translations open() applies, public for a caller that opens a backend itself from the same config.
+- `AnyEthernetPort` — one `EthernetPort` whose backend is chosen at runtime: `EthernetBackend::rawnet`, `mmap` or `xdp`, parsed from a config string by `parse_ethernet_backend` (`ETHERNET_BACKEND_CHOICES` is the usage text). Holds the chosen backend in a variant and forwards every operation of the concept; `tx_rx_independent()` says whether a sender thread and a receiver thread may share it without serialising (only rawnet), `describe()` is the startup-log line ("xdp (native, zero-copy)"), `as<XdpContext>()` reaches the backend for what only it offers. A backend this platform lacks fails to open with its own `not_supported_on_platform`. `rawnet_config_from` / `mmap_config_from` / `xdp_config_from` are the translations open() applies, public for a caller that opens a backend itself from the same config. `open_test(TestPortConfig)` opens an in-process `TestPortContext` instead of a backend, so a unit test can drive the code that holds an `AnyEthernetPort` with no socket: `as<TestPortContext>()` injects RX frames and pops what was sent. A test port is not a backend name (`backend()` answers nullopt) and is never chosen from a config string.
 - `TrafficClassifier` / `TcamClassifier` — rule-based steering; `ClassifierRule` for the linear matcher, `CompiledRule<32>` / `CompiledRule<64>` for the TCAM matcher (built via `ClassifierRuleBuilder`).
 
 ## Quick example
@@ -77,7 +77,7 @@ int main() {
 
 ## Headers
 
-- `statusbar/net/net.hpp` — module header; pulls in the socket, reactor, Ethernet-port, classifier and netlink-framing headers below (with `net_linux_*.hpp` gated on `__linux__`). Include these by name: `net_tcp_server.hpp`, `net_connection_transport.hpp`, `net_told_connection_transport.hpp`, `net_dpll.hpp`, `net_phc.hpp`, `net_rx_flow.hpp`.
+- `statusbar/net/net.hpp` — module header; pulls in the socket, reactor, Ethernet-port, classifier and netlink-framing headers below (with `net_linux_*.hpp` gated on `__linux__`). Include these by name: `net_tcp_server.hpp`, `net_connection_transport.hpp`, `net_told_connection_transport.hpp`, `net_dpll.hpp`, `net_phc.hpp`, `net_rx_flow.hpp`, `net_launch_order.hpp`, `net_tc_launch_time.hpp`, `net_tc_qdisc.hpp`, `net_vlan_link.hpp`, `net_interface_info.hpp`, `net_link_monitor.hpp`.
 - `statusbar/net/net_message_reactor.hpp` — `Pollable`, `MessageReactor`, `ClockFn`, `monotonic_ns`.
 - `statusbar/net/net_address.hpp` — `SocketAddress` plus `create_udp_socket` / `create_tcp_socket` / `create_tcp_listener`.
 - `statusbar/net/net_socket.hpp` — `FileDescriptor`, `set_nonblocking`, `set_reuse_addr`, `set_dscp`, `set_tos`, `would_block`; the IPv4 endpoint pair `ipv4_sockaddr_in(address, port)` / `ipv4_endpoint(sockaddr_in)` (`IPv4Endpoint`); `set_multicast_all(fd, on)` (Linux's IP_MULTICAST_ALL; a receiver turns it off so it hears only the groups it joined; Darwin and the BSDs filter per socket and have no such option); `set_receive_pktinfo(fd)`, `pktinfo_of(msghdr)` and `destined_for(msghdr, address, ifindex)`, which checks the IP_PKTINFO control message says the datagram was sent to that address on that interface (0: any).
@@ -92,6 +92,9 @@ int main() {
 - `statusbar/net/net_test_port.hpp`, `net_loopback_port.hpp`, `net_bpf_port.hpp`, `net_tap_bridge.hpp` — `EthernetPort` backends.
 - `statusbar/net/net_linux_mmap.hpp`, `net_linux_xdp.hpp` — Linux `PACKET_MMAP` and AF_XDP contexts (Linux-only). `XdpConfig` chooses the bind mode (`auto_` / `zero_copy` / `copy`) and attach mode (`native` / `generic`, native first with a fall back to generic unless zero-copy was demanded; under `auto_` the program is attached before the socket binds and a generic attach, fresh or adopted, binds copy, since a zero-copy queue is driven only by a native program; under an explicit `copy` or `zero_copy` the bind goes first, so a bind the driver refuses costs no attach and detach), retries a bind refused with EBUSY while the previous socket's queue is still being released, and with a `pin_path` pins the program and its maps under `/sys/fs/bpf/statusbar/<interface>` so a restart adopts the running program instead of re-attaching (`XdpProgram::pin_path_for`, `query`, `owner`, `detach`); the identity that decides adoption is a hash of the embedded object, which is compiled with its directories mapped to fixed names so that the same source and compiler give the same identity in every tree, and an upgrade built elsewhere adopts rather than resets the adapter. When the program did change, the new one is put in place of the pinned one in a single request (`XDP_FLAGS_REPLACE`, the old program named by its pin's descriptor): igb and ice swap programs without the reset that a detach and an attach each cost, the kernel refuses the swap if anything else was attached in between, and `program().swapped()` says it happened. `socket_stats()` counts the user-space side of the rings; `kernel_stats()` reads the kernel's `XDP_STATISTICS`. `set_napi_busy_poll(true)` tells a zero-copy context that its queue's NAPI thread busy polls: once a kick has scheduled the thread, `tx_flush()` skips the kick and leaves the pending flag set, so a kick is still owed if busy poll stops. A busy-polled queue with frames pending and no progress since the last flush is kicked anyway, counted in `tx_flush_stalled`.
 - `statusbar/net/net_xdp_avtp_rules.hpp` — the TCAM rules that steer an AVTP stream ID into AF_XDP, tagged and untagged, and `avtp_payload_offset`.
+- `statusbar/net/net_launch_order.hpp` — `LaunchOrder`, `LaunchKickCheck`, `tai_now_ns()`, `phc_now_ns()` (see "Launch time" below).
+- `statusbar/net/net_tc_launch_time.hpp`, `net_tc_qdisc.hpp` — the launch-time queue (`settle_launch_time_queue`) and the rtnetlink qdisc client under it (`TcControl`, `TcClient`; mqprio, cbs and etf). Linux only.
+- `statusbar/net/net_vlan_link.hpp` — `VlanControl` / `VlanLinkClient`: create and delete an 802.1Q VLAN link over rtnetlink. Linux only.
 - `statusbar/net/net_netlink.hpp` — the netlink framing (`netlink::put_header`, `put_attribute`, `walk_messages`, `walk_attributes`, `find_attribute`, `ack_status`, `end_status`) and, on Linux, `netlink::Socket`, the blocking request/reply socket the netlink clients share.
 - `statusbar/net/net_netdev_features.hpp` — the netdev generic-netlink family: `netdev::NetdevClient`, `DeviceFeatures` / `XskFeatures`, `query_xsk_features`, `launch_time_supported` (Linux); the framing and parsers build everywhere.
 - `statusbar/net/net_rss.hpp` — ethtool RSS indirection: read a NIC's table, steer every bucket to one queue (`RssSteering` puts the table back when it goes out of scope), with a recorder double for tests.
@@ -118,7 +121,187 @@ int main() {
 - **RX flow steering.** `RxFlowSteering::steer(flows, rss, iface, plan)` owns a range of classifier slots: it removes a dead owner's leftovers from that range, turns the ntuple filters on when the plan asks (igb needs them for a VLAN priority rule; they are never turned off again, as igb and igc reset the adapter for it), inserts the plan's rules and spreads the RSS table over the queues the rules leave alone. Its destructor and `restore()` take the rules out and put the table back — the table read before, or the driver's default when leftovers showed the table found was another run's. A NIC without RSS keeps the rules alone; one without a classifier answers `operation_not_supported`. Needs `CAP_NET_ADMIN`.
 - **Interface facts** (`net_interface_info.hpp`, Linux): index, MTU, TX queue count, driver name, link speed and, from `ETHTOOL_GRINGPARAM`, the descriptor ring sizes (`ring_params`). `set_rx_ring` sizes the RX ring alone - so it can match an AF_XDP fill ring - leaving the TX, mini and jumbo rings as they are, and writes nothing when the ring is already the size wanted, since most drivers reset the adapter for the write. `CAP_NET_ADMIN` for the write; none of the reads need one.
 - **LinkMonitor** polls the carrier every 500 ms and reports transitions. Two ways in besides the poll: `recheck(now)` reads the carrier at once, for a caller that reset the adapter, resized a ring or attached a program on a driver that bounces the link and has no message to say so; `told(up, now)` takes the caller's word for the state, reported when it is a transition and remembered so the next poll says nothing more.
+- **VLAN links** (`net_vlan_link.hpp`). A NIC with `rx-vlan-filter` on (igb has it fixed on) drops every frame whose VLAN ID nothing registered, before any socket, BPF filter or tap sees it, so an AVB listener on VID 2 hears nothing and no counter says why. The kernel registers a VID with the hardware while a VLAN link on that device exists, up or not. `VlanLinkClient::add_vlan(parent_ifindex, name, vid)` creates one (`vlan_link_name(interface, vid)` gives `eth0.2`) and `remove_link(name)` deletes it; leave the link down, so the host gets no extra interface that might take an address. `read_vlan_link(name)` reads one back. The request builders (`build_new_vlan`, `build_delete_link`) are pure and tested without privilege; writing needs `CAP_NET_ADMIN`; `parse_ack` is fuzzed.
 - **Two clocks, told.** The reactor's `now_ns` is control-plane time (`steady_clock`); an `EthernetRxSlot::timestamp_ns` is on `CLOCK_MONOTONIC_RAW`. Neither is read by the code that handles a frame: the reactor tells its ports, a drain tells its port. See [TIME_POLICY.md](TIME_POLICY.md).
+
+### Sockets, multicast groups and local listeners
+
+`net_socket.hpp` holds the small socket helpers the stream and control
+code share. Each returns a `Status` and checks its arguments before the
+kernel sees them, since a membership that was never taken fails later as
+silence, far from the mistake.
+
+- `join_group(fd, group, ifindex)` joins an IPv4 group on an interface
+  (0: the routing table's choice). Linux takes the index; on Darwin and
+  the BSDs, which read only the address, the interface's IPv4 address is
+  looked up from the index.
+- `join_source_group(fd, group, source, ifindex)` is the source-specific
+  join (RFC 4607, an IGMPv3 INCLUDE membership, `MCAST_JOIN_SOURCE_GROUP`).
+  Use it for a group in 232.0.0.0/8 (`is_source_specific_group()`): an
+  IGMPv3 snooping switch forwards such a group per source, and an
+  any-source join of it may receive nothing.
+- `open_group_membership(group, ifindex)` and
+  `open_source_group_membership(group, source, ifindex)` return a UDP
+  socket that exists only to hold the membership, for as long as the
+  `FileDescriptor` lives. An AF_XDP receiver takes frames before the IP
+  stack, so nothing on its path sends an IGMP report, and a snooping
+  switch stops forwarding the group; hold one of these beside it.
+- `set_multicast_send(fd, ifindex, ttl, loop)` prepares an IPv4 socket to
+  send to a group: egress interface, TTL, and whether local listeners hear
+  a copy (an RTCP session must hear its own reports; a send-only talker
+  need not).
+- `set_unicast_send(fd, family, ifindex, ttl)` is its unicast
+  counterpart for IPv4 or IPv6: pin the egress interface (0: the route)
+  and the hop limit (0: the default). Both are written every time, so a
+  second call keeps nothing of the first.
+- `set_priority(fd, priority)` sets `SO_PRIORITY`, which an mqprio root
+  maps to a traffic class and a VLAN egress map to a PCP: 0 to 6 for any
+  process, 7 to 15 with `CAP_NET_ADMIN`. Call it after `set_dscp()` or
+  `set_tos()`, because on Linux `IP_TOS` resets the priority. Elsewhere it
+  does nothing and succeeds.
+
+**Local control sockets.** A `TcpConnectionPool` given an AF_UNIX
+address (`SocketAddress::local(path)`) listens on a local socket instead
+of TCP, with the same slots and read and write paths. The socket is not
+reachable from the network and carries file permissions
+(`TcpServerOptions::unix_mode`), so "only this user may drive the
+daemon" can be said; `unix_seqpacket` listens on `SOCK_SEQPACKET`, which
+keeps message boundaries. The pool claims the path with an exclusive
+`flock()` on `<path>.lock`, so a second instance fails at construction
+instead of racing the first. The socket file is made in a private 0700
+directory beside the path, given its mode there and only then
+hard-linked into place, so it never exists at the path with the wrong
+mode and nothing at the path is overwritten. A socket file left by a
+dead process is replaced; a live one is refused. The pool removes its
+own file and lock when it is destroyed.
+
+## Launch time
+
+A NIC in launch-time mode holds each frame until the time the frame
+carries, which lets a talker hand frames over early and have them leave
+on their slot. On Linux this takes three things: a queue in launch-time
+mode, frames that carry a time, and times handed out in order.
+
+**The queue.** `tc::settle_launch_time_queue(tc, ifindex, queue, mode)`
+(`net_tc_launch_time.hpp`) lays an `mqprio` root and an offloaded `etf`
+on the AF_XDP socket's TX queue. The etf must be offloaded (AF_XDP
+frames never enter the qdisc layer), must skip the socket check (an
+AF_XDP frame carries its time in UMEM metadata, not `SO_TXTIME`), and
+hangs on the class of the socket's own queue, which is why the root is
+laid here. The root is a queue layout only: it does not ask the driver to
+offload the priority map, as igb and igc reset the adapter when that
+offload comes and goes, taking the link down for seconds. Nothing is
+steered to the socket's queue, and gPTP event traffic (priority 7,
+`PTP_PRIORITY`) can have a queue of its own (`LaunchTimeQueue::ptp_queue`;
+`rest_below` puts the other traffic below the socket's queue, for a NIC
+like ice that weights every queue the same). The call is idempotent: a
+restarting talker finds its own root and etf and leaves them, because
+rewriting them is what costs the link. `launch_time_mode(wanted, driver)`
+turns the driver's answer into `on`, `off` (remove an etf an earlier run
+left) or `unsupported` (make no request at all). `etf_delta_ns` (default
+150 µs) is how long before its time a frame in etf goes to the driver.
+Writing needs `CAP_NET_ADMIN`.
+
+`tc::TcClient` beneath it is an rtnetlink qdisc client for `mqprio`,
+`cbs` (the credit-based shaper; `offload` defaults on, and a driver that
+refuses is an error, since a software cbs never sees AF_XDP or
+qdisc-bypass frames) and `etf`. It reads qdiscs with a dump filtered by
+interface and parent, never a single-qdisc get, which the kernel would
+announce to every `tc monitor` as a change. The request builders are pure
+functions tested without privilege, `parse_qdisc` and `parse_ack` are
+fuzzed, and `TcControl` is the interface a caller's tests record against.
+
+**Frames that carry a time.** `XdpConfig::tx_launch_time` registers the
+UMEM with room for TX metadata; then `tx_start(launch_time_ns)` or
+`tx_set_launch_time(handle, ns)` (`try_tx_set_launch_time` keeps the
+answer) puts a time on a frame, 0 meaning "as soon as possible".
+`open()` asks the kernel first (`probe_tx_launch_time()`, through the
+netdev family below) and fails with `XdpError::launch_time_not_supported`
+when the driver does not act on the time (a kernel before 6.15 takes the
+metadata and drops the time), or `tx_metadata_not_supported` when this
+build or kernel cannot carry the metadata at all. Building it in needs
+Linux 6.15 UAPI headers (`XDP_TXMD_FLAGS_LAUNCH_TIME`) and a libxdp that
+can register `tx_metadata_len`. The other
+backends accept a launch time and ignore it: `MmapContext`, `RawnetPort`
+and `BpfPortContext` send the frame at once, and a caller that needs
+times needs the XDP backend.
+
+**Times in order.** The queue behind etf is still a FIFO: a frame with a
+time earlier than the one before it does not go out early, it goes out
+at its turn and everything behind it waits for the earlier time. On igc
+one stale time stalls the queue. So the talker must never hand out a time
+before the last one, and `LaunchOrder` (`net_launch_order.hpp`) is that
+rule:
+
+```cpp
+net::LaunchOrder order;
+
+// per frame, on the realtime thread
+std::uint64_t const now = net::phc_now_ns(phc);       // or net::tai_now_ns()
+std::uint64_t const at = order.next(departure_ns, now);
+if (!xdp.try_tx_set_launch_time(handle, static_cast<std::int64_t>(at))) { /* untimed */ }
+if (!xdp.tx_commit(handle, length)) {
+    order.withdraw();                                  // the ring refused it
+}
+```
+
+`next(wanted_ns, now_ns)` returns `wanted_ns`, or the last time handed
+out when `wanted_ns` is earlier, or `now_ns` when `wanted_ns` is 0. It is
+told `now_ns`, the launch clock read for this commit, which is what tells
+a late frame from a clock step: a jump back of a second or more
+(`STEP_NS`) is the clock moving, and the order follows it instead of
+stalling the talker for the length of the step. A `now_ns` of 0 is a
+failed clock read: nothing is counted, an untimed frame stays untimed and
+a timed one is held at the last time. `withdraw()` puts the order back to
+where it stood before the last `next()`, for a frame the ring refused, so
+a time never sent holds back no later frame. Counters, readable from any
+thread: `clamped()` and `max_clamp_ns()` (frames held back by more than
+one 125 µs packet, `PACKET_NS`; a shorter clamp is two senders in one
+tick), `steps()`, and `launched_late()` and `max_late_ns()` (frames whose
+time had passed at the commit: they keep their time, which the NIC sends
+at once). `reset()` zeroes the counters and keeps the order. `next()` and
+`withdraw()` allocate nothing, make no system call and take no lock.
+
+**Which clock.** `tai_now_ns()` reads `CLOCK_TAI`: an etf compares
+against the clock gPTP drives, and TAI has no leap second. A host whose
+TAI offset was never set reads `CLOCK_REALTIME`, 37 s off, which shows as
+every frame refused as too far in the past; that is a configuration
+fault (`adjtimex`, or a PTP daemon that sets it). Darwin has no
+`CLOCK_TAI` and gets `CLOCK_REALTIME` plus 37 s, for the logic and its
+tests only. A NIC that takes its time from AF_XDP TX metadata reads it
+in its own PHC's time, so `phc_now_ns(phc)` reads that clock through any
+nullable callable (a `ClockFn`, a lambda) and answers 0 for no clock or a
+read that is not a positive count, which `next()` treats as unclocked.
+
+**Late at the kick.** `LaunchOrder` checks lateness at the commit. A
+talker that commits a tick's frames and then hands them over in one kick
+(an AF_XDP `sendto`) also has a frame leave untimed when the kick, not
+the commit, comes after its time. `LaunchKickCheck` counts those:
+`record(given, wanted, now)` after each `next()`, `withdraw()` beside the
+order's, and `kicked(now)` after a kick the kernel accepted, with the
+launch clock read after it. Each held time before `now` (by less than a
+second; more is a clock step) counts in `kicked_late()` and
+`max_kicked_late_ns()`, and the held times are then forgotten. Only a
+frame that was timed, clocked and on time at the commit is held, so
+nothing is counted twice. `holding()` says whether the post-kick clock
+read is needed at all; `forget()` drops the held frames uncounted, for a
+kick this talker did not make (a busy-polled queue, another thread). Up
+to `CAPACITY` (64) times are kept between kicks; past that only the first
+and last are kept, and `overflowed()` counts the extra frames. The
+after-kick reading is a lower bound of when a zero-copy NIC has the
+frames, since its driver posts them later from NAPI, so the check can
+miss a late frame there.
+
+To know whether a kick went through, compare
+`XdpContext::socket_stats().tx_kicks()` across one `tx_flush()`:
+`tx_flush()` answers success for a kick it skipped (nothing pending, or
+a busy-polled zero-copy queue) and for one the kernel refused with a
+transient errno, while `tx_kicks()` (kicks made less those refused,
+transient or not) moves only when a `sendto` succeeded. The other kick
+counters in `XdpSocketStats` are `tx_flush_count`, `tx_flush_skipped`,
+`tx_flush_failed`, `tx_flush_transient` (with `tx_flush_errno`) and
+`tx_flush_stalled`. The struct is trivially copyable, so a reader thread
+can take published copies through an `itc::SeqlockValue`.
 
 ### The netdev family
 
