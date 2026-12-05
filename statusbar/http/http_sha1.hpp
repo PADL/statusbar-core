@@ -3,7 +3,7 @@
 // Copyright 2026 Jeff Koftinoff <jeff.koftinoff@statusbar.com>
 // SPDX-License-Identifier: MIT
 
-/// Handshake-only SHA-1 + base64 (docs/HTTP_PLAN.md §6.1).
+/// Handshake-only SHA-1 + base64 (docs/HTTP_MODULE.md §6.1).
 ///
 /// SHA-1 exists here for exactly one purpose: the RFC 6455 WebSocket
 /// accept transform, base64(SHA1(key + GUID)) — a nonce transformation

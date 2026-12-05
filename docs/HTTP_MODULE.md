@@ -1,7 +1,15 @@
-# statusbar/http — Embedded HTTP/1.1 + WebSocket Server Plan
+[← back to module index](README.md)
 
-Status: IMPLEMENTED — milestones M0–M5 are landed in this repo. M6 is
-the first real consumer and lives outside core. Measured on an M-series
+# http
+
+An embedded HTTP/1.1 and WebSocket server for control-surface web UIs:
+allocation-free after startup, event-driven on the `MessageReactor`, and
+with its logic kept apart from its sockets. This page began as the
+module's design plan; every milestone in it (M0 to M5) is in the code,
+and the section numbers stay because the sources cite them. M6, the
+first real consumer, lives outside core.
+
+Measured on an M-series
 Mac (Release): ~210 ns per parsed request head, ~25k req/s sequential
 keep-alive on loopback (syscall-bound, client and server sharing one
 thread), ~140k req/s pipelined ×8; `statusbar-http-bench --check` gates

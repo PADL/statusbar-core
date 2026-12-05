@@ -3,7 +3,7 @@
 // Copyright 2026 Jeff Koftinoff <jeff.koftinoff@statusbar.com>
 // SPDX-License-Identifier: MIT
 
-/// StaticManifest — manifest-driven static files (docs/HTTP_PLAN.md §4).
+/// StaticManifest — manifest-driven static files (docs/HTTP_MODULE.md §4).
 /// A TOML file loaded once at startup maps exact URIs to filesystem
 /// entries:
 ///

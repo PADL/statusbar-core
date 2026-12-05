@@ -1,7 +1,7 @@
 // Copyright 2026 Jeff Koftinoff <jeff.koftinoff@statusbar.com>
 // SPDX-License-Identifier: MIT
 //
-// HTTP module benchmark (docs/HTTP_PLAN.md §7): parser microbenchmark
+// HTTP module benchmark (docs/HTTP_MODULE.md §7): parser microbenchmark
 // plus loopback request/response throughput for the three serving paths
 // (static mmap GET, buffered POST echo, pipelined GET batches). Client
 // and server run in one thread — the client's socket work is included in

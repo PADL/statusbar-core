@@ -3,7 +3,7 @@
 // Copyright 2026 Jeff Koftinoff <jeff.koftinoff@statusbar.com>
 // SPDX-License-Identifier: MIT
 
-/// HttpEngine — the connection engine (docs/HTTP_PLAN.md §2, §7): the
+/// HttpEngine — the connection engine (docs/HTTP_MODULE.md §2, §7): the
 /// whole of the server's logic, and no socket. It is told what happens on
 /// its connections (net::TcpConnectionHandler) and reads, writes and
 /// closes them through a net::ConnectionTransport, by slot index. Per

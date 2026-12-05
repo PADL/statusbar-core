@@ -4,7 +4,7 @@
 // SPDX-License-Identifier: MIT
 
 /// HttpLimits — every capacity and timeout of the embedded HTTP server,
-/// fixed at init time (docs/HTTP_PLAN.md §2). Storage is sized from these
+/// fixed at init time (docs/HTTP_MODULE.md §2). Storage is sized from these
 /// once, at construction; the steady-state request path never allocates.
 /// Each limit maps to a specific rejection, listed with the field.
 

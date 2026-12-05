@@ -1,7 +1,7 @@
 // Copyright 2026 Jeff Koftinoff <jeff.koftinoff@statusbar.com>
 // SPDX-License-Identifier: MIT
 
-/// M5 malformed-input replay (docs/HTTP_PLAN.md §7): a deterministic
+/// M5 malformed-input replay (docs/HTTP_MODULE.md §7): a deterministic
 /// mutation corpus driven through the pure parser. The parser's purity is
 /// what makes this cheap — no sockets, no clock — so every mutant is
 /// checked for the full invariant set:

@@ -19,7 +19,7 @@ two-minute orientation, then dive into its headers under
 | container    | Bounded, zero-heap containers, and `FlatTrie`, a trie that freezes into a pointer-free image. | [CONTAINER_MODULE.md](CONTAINER_MODULE.md) |
 | csv          | RFC 4180 CSV output primitives; generic, with no domain knowledge.                  | [CSV_MODULE.md](CSV_MODULE.md)             |
 | fmt          | Heap-free, compile-time-checked formatting of integers, hex, binary and bounded strings into a `fixed_str<N>`. | [FMT_MODULE.md](FMT_MODULE.md) |
-| http         | Embedded HTTP/1.1 and WebSocket server: `HttpEngine` (the logic) on a `ConnectionTransport`, `HttpServer` (the engine on sockets). | [HTTP_PLAN.md](HTTP_PLAN.md) |
+| http         | Embedded HTTP/1.1 and WebSocket server: `HttpEngine` (the logic) on a `ConnectionTransport`, `HttpServer` (the engine on sockets). | [HTTP_MODULE.md](HTTP_MODULE.md) |
 | ieee         | Network byte-order integers (including 48-bit) and IEEE 802 wire-format structs and constants. | [IEEE_MODULE.md](IEEE_MODULE.md)           |
 | ip           | Wire-format structs and protocol constants for IPv4, IPv6, UDP, ARP, ICMP, IGMP.    | [IP_MODULE.md](IP_MODULE.md)               |
 | itc          | Inter-thread primitives: typed sync, triple buffer, seqlock, MessagePipe, spin lock, critical section, stop signal. | [ITC_MODULE.md](ITC_MODULE.md)             |

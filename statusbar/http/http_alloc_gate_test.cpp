@@ -1,7 +1,7 @@
 // Copyright 2026 Jeff Koftinoff <jeff.koftinoff@statusbar.com>
 // SPDX-License-Identifier: MIT
 
-/// The M5 allocation gate (docs/HTTP_PLAN.md §7): the module's central
+/// The M5 allocation gate (docs/HTTP_MODULE.md §7): the module's central
 /// promise — no dynamic allocation after startup — enforced, not
 /// asserted, on the engine itself: it runs here on a made-up wire, with no
 /// socket and nothing that waits. (The same gate over real sockets is the

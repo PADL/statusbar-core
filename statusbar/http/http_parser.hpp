@@ -4,7 +4,7 @@
 // SPDX-License-Identifier: MIT
 
 /// HttpParser — incremental HTTP/1.1 request-head parser
-/// (docs/HTTP_PLAN.md §3). A pure function of bytes: no I/O, no clock,
+/// (docs/HTTP_MODULE.md §3). A pure function of bytes: no I/O, no clock,
 /// and no allocation after construction (header slots and the decoded
 /// path buffer are sized once from HttpLimits), so it can be
 /// torture-tested byte-split by byte-split.

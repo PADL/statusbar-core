@@ -3,7 +3,7 @@
 // Copyright 2026 Jeff Koftinoff <jeff.koftinoff@statusbar.com>
 // SPDX-License-Identifier: MIT
 
-/// RFC 6455 WebSocket frame codec (docs/HTTP_PLAN.md §6) — pure functions
+/// RFC 6455 WebSocket frame codec (docs/HTTP_MODULE.md §6) — pure functions
 /// over byte spans, no I/O and no allocation, mirroring the HTTP parser's
 /// testability. The server side of the protocol: inbound frames MUST be
 /// masked (1002 otherwise), outbound frames are never masked; control

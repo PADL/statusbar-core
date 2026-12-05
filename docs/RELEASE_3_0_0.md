@@ -380,7 +380,7 @@ The version bump.
   clocks, what each is for, clock quality and the timer.
 - `core/docs/TEST_MODULE.md` and `core/docs/BUILD_SYSTEM.md`: unit and
   functional tests.
-- `core/docs/HTTP_PLAN.md` and `core/docs/NET_MODULE.md`: the HTTP
+- `core/docs/HTTP_MODULE.md` and `core/docs/NET_MODULE.md`: the HTTP
   engine and the connection transport.
 - `avb/docs/MRP_STATE_MACHINES.md`: MSRP and MVRP, the timers and the
   departure kept.

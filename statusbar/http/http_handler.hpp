@@ -4,7 +4,7 @@
 // SPDX-License-Identifier: MIT
 
 /// HttpHandler — the streaming-first dynamic-route contract
-/// (docs/HTTP_PLAN.md §5). Handlers register before start() under
+/// (docs/HTTP_MODULE.md §5). Handlers register before start() under
 /// (method, exact path) and run on the reactor thread; they must not
 /// block.
 ///
