@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <thread>
 
 using namespace statusbar::itc;
@@ -73,30 +74,95 @@ TEST(sync_message_pipe, latest_can_consume_tracks_freshness)
     EXPECT_TRUE(pipe.can_consume());
 }
 
-TEST(sync_message_pipe, fifo_preserves_order_and_reports_empty_full)
+namespace {
+
+constexpr auto publish_fifo = [](QueuedPipe<int, 4>& pipe, int const v) { return pipe.try_publish(v); };
+constexpr auto consume_fifo = [](QueuedPipe<int, 4>& pipe) { return pipe.try_consume(); };
+/// Each value's activation time counts on with it, 1 us apart; consumed as due long after.
+constexpr auto publish_timed = [](TimedPipe<int, 4>& pipe, int const v) {
+    return pipe.try_publish(static_cast<uint64_t>(v) * 1000U, v);
+};
+constexpr auto consume_timed_due = [](TimedPipe<int, 4>& pipe) { return pipe.try_consume_due(UINT64_MAX); };
+
+/// How many of @p tries publishes of 0, 1, 2, ... @p pipe takes before it refuses one.
+template <typename Pipe, typename Publish>
+auto publishes_taken(Pipe& pipe, int const tries, Publish publish) -> int
+{
+    int taken = 0;
+    while (taken < tries && publish(pipe, taken)) {
+        ++taken;
+    }
+    return taken;
+}
+
+/// Stream 0, 1, 2, ... through @p pipe kept full: fill it to @p capacity, then take the oldest out
+/// and put the next in until @p laps more laps of the ring have passed. Whether every value came
+/// out in order, every publish was taken, and the ring is full at the end.
+template <typename Pipe, typename Publish, typename Consume>
+auto streams_in_order_while_full(Pipe& pipe, int const capacity, int const laps, Publish publish, Consume consume) -> bool
+{
+    int next_in = publishes_taken(pipe, capacity, publish);
+    int next_out = 0;
+    for (; next_in < capacity * (laps + 1); ++next_in, ++next_out) {
+        if (consume(pipe) != std::optional<int>{next_out} || !publish(pipe, next_in)) {
+            return false;
+        }
+    }
+    return next_in - next_out == capacity && !pipe.can_publish();
+}
+
+}  // namespace
+
+// Capacity N holds N entries, as the API contract says: N publishes succeed and the next fails.
+TEST(sync_message_pipe, fifo_holds_exactly_its_capacity)
 {
     QueuedPipe<int, 4> pipe;
-
     EXPECT_TRUE(pipe.empty());
-    EXPECT_FALSE(pipe.try_consume().has_value());
+    EXPECT_EQ(publishes_taken(pipe, 10, publish_fifo), 4);
+    EXPECT_FALSE(pipe.can_publish());
+    EXPECT_TRUE(pipe.try_consume() == std::optional<int>{0});
+}
 
-    EXPECT_TRUE(pipe.try_publish(10));
-    EXPECT_TRUE(pipe.try_publish(20));
-    EXPECT_TRUE(pipe.try_publish(30));
-    // Capacity 4 holds at most 3 entries (one slot reserved for full-detect).
-    EXPECT_FALSE(pipe.try_publish(40));
+TEST(sync_message_pipe, timed_holds_exactly_its_capacity)
+{
+    TimedPipe<int, 4> pipe;
+    EXPECT_EQ(publishes_taken(pipe, 10, publish_timed), 4);
+    EXPECT_FALSE(pipe.can_publish());
+    EXPECT_TRUE(pipe.try_consume_due(0U) == std::optional<int>{0});
+}
 
-    auto a = pipe.try_consume();
-    EXPECT_TRUE(a.has_value());
-    EXPECT_EQ(*a, 10);
-    auto b = pipe.try_consume();
-    EXPECT_TRUE(b.has_value());
-    EXPECT_EQ(*b, 20);
-    auto c = pipe.try_consume();
-    EXPECT_TRUE(c.has_value());
-    EXPECT_EQ(*c, 30);
-    EXPECT_FALSE(pipe.try_consume().has_value());
-    EXPECT_TRUE(pipe.empty());
+// A full ring that gives up its oldest entry takes exactly one more.
+TEST(sync_message_pipe, fifo_a_consume_from_full_frees_exactly_one_slot)
+{
+    QueuedPipe<int, 4> pipe;
+    EXPECT_EQ(publishes_taken(pipe, 4, publish_fifo), 4);
+    EXPECT_TRUE(pipe.can_consume());
+    EXPECT_EQ(pipe.consume(), 0);
+    EXPECT_EQ(publishes_taken(pipe, 10, publish_fifo), 1);
+}
+
+// Order holds over a hundred laps of a ring kept full, the counters far past the slot count.
+TEST(sync_message_pipe, fifo_order_holds_across_many_laps_of_the_full_ring)
+{
+    QueuedPipe<int, 4> pipe;
+    EXPECT_TRUE(streams_in_order_while_full(pipe, 4, 100, publish_fifo, consume_fifo));
+    EXPECT_TRUE(consume_fifo(pipe) == std::optional<int>{400});
+}
+
+TEST(sync_message_pipe, timed_order_holds_across_many_laps_of_the_full_ring)
+{
+    TimedPipe<int, 4> pipe;
+    EXPECT_TRUE(streams_in_order_while_full(pipe, 4, 100, publish_timed, consume_timed_due));
+}
+
+// After those laps the head of the full ring still waits for its activation time, 400 us.
+TEST(sync_message_pipe, timed_a_full_ring_after_many_laps_still_holds_back_until_due)
+{
+    TimedPipe<int, 4> pipe;
+    EXPECT_TRUE(streams_in_order_while_full(pipe, 4, 100, publish_timed, consume_timed_due));
+    EXPECT_FALSE(pipe.try_consume_due(399'999U).has_value());
+    EXPECT_TRUE(pipe.peek_activation_time() == std::optional<uint64_t>{400'000U});
+    EXPECT_TRUE(pipe.try_consume_due(400'000U) == std::optional<int>{400});
 }
 
 TEST(sync_message_pipe, fifo_wraps_around_correctly)
@@ -108,20 +174,6 @@ TEST(sync_message_pipe, fifo_wraps_around_correctly)
         EXPECT_TRUE(v.has_value());
         EXPECT_EQ(*v, round);
     }
-}
-
-TEST(sync_message_pipe, fifo_can_publish_can_consume_explicit)
-{
-    QueuedPipe<int, 4> pipe;
-    EXPECT_TRUE(pipe.can_publish());
-    EXPECT_FALSE(pipe.can_consume());
-    pipe.publish(11);
-    pipe.publish(22);
-    pipe.publish(33);
-    EXPECT_FALSE(pipe.can_publish());  // capacity 4 → 3 usable slots
-    EXPECT_TRUE(pipe.can_consume());
-    EXPECT_EQ(pipe.consume(), 11);
-    EXPECT_TRUE(pipe.can_publish());  // one slot freed
 }
 
 TEST(sync_message_pipe, fifo_alignment_avoids_false_sharing)

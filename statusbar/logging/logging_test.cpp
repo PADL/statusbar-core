@@ -53,6 +53,24 @@ auto drain_message(LogChannelBase& channel) -> std::string
     return entry ? entry->message() : std::string{};
 }
 
+/// The text of every entry @p channel still holds, oldest first.
+auto drained_messages(LogChannelBase& channel) -> std::vector<std::string>
+{
+    std::vector<std::string> messages;
+    for (auto entry = channel.drain_one(); entry.has_value(); entry = channel.drain_one()) {
+        messages.push_back(entry->message());
+    }
+    return messages;
+}
+
+/// Log m0, m1, m2, ... through @p log, @p count of them.
+void log_messages(Logger log, int const count)
+{
+    for (int i = 0; i < count; ++i) {
+        log.status("m{}", i);
+    }
+}
+
 }  // namespace
 
 TEST(logging, formats_arithmetic_and_literal_args)
@@ -139,19 +157,12 @@ TEST(logging, verbosity_gates_levels)
 
 TEST(logging, overflow_drops_and_counts)
 {
-    // Capacity 4 ring holds 3 entries (one slot is the full/empty sentinel).
+    // A capacity-4 ring holds four entries: the oldest four survive, in order;
+    // the rest were dropped, not blocked on.
     LogChannel<4> channel{lit("test")};
-    auto log = channel.logger();
-
-    for (int i = 0; i < 10; ++i) {
-        log.status("m{}", i);
-    }
-    // Oldest entries survive, in order; the rest were dropped, not blocked on.
-    EXPECT_EQ(drain_message(channel), "m0");
-    EXPECT_EQ(drain_message(channel), "m1");
-    EXPECT_EQ(drain_message(channel), "m2");
-    EXPECT_FALSE(channel.drain_one().has_value());
-    EXPECT_EQ(channel.take_dropped(), 7U);
+    log_messages(channel.logger(), 10);
+    EXPECT_TRUE(drained_messages(channel) == (std::vector<std::string>{"m0", "m1", "m2", "m3"}));
+    EXPECT_EQ(channel.take_dropped(), 6U);
     EXPECT_EQ(channel.take_dropped(), 0U);  // counter resets on read
 }
 
@@ -172,38 +183,71 @@ TEST(logging, sequence_and_timestamp_are_stamped)
     EXPECT_EQ(a->level, LogLevel::Status);
 }
 
-TEST(logging, collector_drains_multiple_channels_and_reports_drops)
+namespace {
+
+/// The collector test's two channels: media logs two lines; control one debug line, then a
+/// flood of ten that its four-entry ring cannot all hold.
+struct TwoChannels
 {
     LogChannel<8> media{lit("media")};
     LogChannel<4> control{lit("control"), LogLevel::Debug};
     LogCollector<4> collector;
-    EXPECT_TRUE(collector.add(media));
-    EXPECT_TRUE(collector.add(control));
-    EXPECT_EQ(collector.channel_count(), 2U);
+};
 
-    auto media_log = media.logger();
-    auto control_log = control.logger();
+void log_into_both(TwoChannels& t)
+{
+    auto media_log = t.media.logger();
     media_log.status("wake ok");
     media_log.error("xrun {}", 3);
+    auto control_log = t.control.logger();
     control_log.debug("srp {}", lit("Ready"));
     for (int i = 0; i < 10; ++i) {
         control_log.status("flood {}", i);  // capacity-4 ring: most drop
     }
+}
 
+/// Register both channels, log into them and poll the collector once into @p sink: the lines
+/// written, none when a channel was not taken.
+auto add_log_and_poll(TwoChannels& t, CaptureSink& sink) -> size_t
+{
+    if (!t.collector.add(t.media) || !t.collector.add(t.control)) {
+        return 0;
+    }
+    log_into_both(t);
+    return t.collector.poll(sink);
+}
+
+/// Whether @p lines are what the collector drained: media's two lines, control's debug line first
+/// of its four, and last the note of what control's ring dropped.
+auto are_the_drained_lines(std::vector<std::string> const& lines) -> bool
+{
+    return lines.size() == 7U && lines[0].find("[media] wake ok") != std::string::npos &&
+        lines[0].find(" S ") != std::string::npos && lines[1].find("[media] xrun 3") != std::string::npos &&
+        lines[2].find("[control] srp Ready") != std::string::npos &&
+        lines.back().find("[control] log ring overflow: 7 message(s) dropped") != std::string::npos;
+}
+
+}  // namespace
+
+TEST(logging, collector_drains_multiple_channels_and_reports_drops)
+{
+    TwoChannels t;
     CaptureSink sink;
-    auto const lines = collector.poll(sink);
-    // media: 2 lines; control: 3 ring entries (srp + 2 floods) + 1 drop line.
-    EXPECT_EQ(lines, 6U);
-    EXPECT_TRUE(sink.lines[0].find("[media] wake ok") != std::string::npos);
-    EXPECT_TRUE(sink.lines[0].find(" S ") != std::string::npos);
-    EXPECT_TRUE(sink.lines[1].find("[media] xrun 3") != std::string::npos);
-    EXPECT_TRUE(sink.lines[2].find("[control] srp Ready") != std::string::npos);
-    EXPECT_TRUE(sink.lines.back().find("[control] log ring overflow: 8 message(s) dropped") != std::string::npos);
+    // media: 2 lines; control: 4 ring entries (srp + 3 floods) + 1 drop line.
+    EXPECT_EQ(add_log_and_poll(t, sink), 7U);
+    EXPECT_EQ(t.collector.channel_count(), 2U);
+    EXPECT_TRUE(are_the_drained_lines(sink.lines));
     EXPECT_TRUE(sink.flushes >= 1);
+}
 
-    // Idle poll writes nothing and doesn't flush again.
+// An idle poll writes nothing and doesn't flush again.
+TEST(logging, collector_idle_poll_writes_nothing_and_does_not_flush_again)
+{
+    TwoChannels t;
+    CaptureSink sink;
+    EXPECT_EQ(add_log_and_poll(t, sink), 7U);
     auto const flushes_before = sink.flushes;
-    EXPECT_EQ(collector.poll(sink), 0U);
+    EXPECT_EQ(t.collector.poll(sink), 0U);
     EXPECT_EQ(sink.flushes, flushes_before);
 }
 

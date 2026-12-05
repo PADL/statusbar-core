@@ -245,11 +245,15 @@ struct MessagePipe<Msg, 2, Policy::LatestWins>
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Fifo specialization: bounded SPSC ring buffer.
+// Fifo specialization: bounded SPSC ring buffer of N entries.
 //
-// Standard wait-free SPSC FIFO using two atomic indices. Producer writes to
-// slots[tail_], advances tail_; consumer reads from slots[head_], advances
-// head_. Capacity N must be a power of two so the modulus folds to a mask.
+// Standard wait-free SPSC FIFO using two free-running atomic counters. The
+// producer writes slots[tail_ & (N - 1)] and advances tail_; the consumer
+// reads slots[head_ & (N - 1)] and advances head_. tail_ - head_ is the fill,
+// from 0 to N: equal counters mean empty and a difference of N means full, so
+// all N slots hold entries and none is kept empty to tell full from empty.
+// Capacity N must be a power of two so the index folds to a mask, and stays
+// continuous where the counters wrap.
 //
 // Rejects new entries when full (try_publish returns false). The producer
 // chooses the loss policy by deciding what to do on a false return.
@@ -270,16 +274,15 @@ struct MessagePipe<Msg, N, Policy::Fifo>
     [[nodiscard]] auto can_publish() const noexcept -> bool
     {
         size_t const t = tail_.load(std::memory_order_relaxed);
-        size_t const next_t = (t + 1) & mask_;
-        return next_t != head_.load(std::memory_order_acquire);
+        return t - head_.load(std::memory_order_acquire) < N;
     }
 
     // Precondition: can_publish() returned true.
     void publish(Msg const& m) noexcept
     {
         size_t const t = tail_.load(std::memory_order_relaxed);
-        slots_[t] = m;
-        tail_.store((t + 1) & mask_, std::memory_order_release);
+        slots_[t & mask_] = m;
+        tail_.store(t + 1, std::memory_order_release);
     }
 
     [[nodiscard]] auto try_publish(Msg const& m) noexcept -> bool
@@ -299,8 +302,8 @@ struct MessagePipe<Msg, N, Policy::Fifo>
     [[nodiscard]] auto consume() noexcept -> Msg
     {
         size_t const h = head_.load(std::memory_order_relaxed);
-        Msg const m = slots_[h];
-        head_.store((h + 1) & mask_, std::memory_order_release);
+        Msg const m = slots_[h & mask_];
+        head_.store(h + 1, std::memory_order_release);
         return m;
     }
 
@@ -310,8 +313,8 @@ struct MessagePipe<Msg, N, Policy::Fifo>
         if (h == tail_.load(std::memory_order_acquire)) {
             return std::nullopt;
         }
-        Msg const m = slots_[h];
-        head_.store((h + 1) & mask_, std::memory_order_release);
+        Msg const m = slots_[h & mask_];
+        head_.store(h + 1, std::memory_order_release);
         return m;
     }
 
@@ -334,6 +337,8 @@ struct MessagePipe<Msg, N, Policy::Fifo>
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Timestamped specialization: SPSC FIFO with per-entry activation times.
+//
+// Its ring is the Fifo's: free-running counters, all N slots in use.
 //
 // Producer enqueues entries with an activation time (typically a monotonic
 // clock or PTP nanosecond count). Consumer's try_consume_due returns the
@@ -368,17 +373,16 @@ struct MessagePipe<Msg, N, Policy::Timestamped>
     [[nodiscard]] auto can_publish() const noexcept -> bool
     {
         size_t const t = tail_.load(std::memory_order_relaxed);
-        size_t const next_t = (t + 1) & mask_;
-        return next_t != head_.load(std::memory_order_acquire);
+        return t - head_.load(std::memory_order_acquire) < N;
     }
 
     // Precondition: can_publish() returned true.
     void publish(uint64_t activate_at_ns, Msg const& m) noexcept
     {
         size_t const t = tail_.load(std::memory_order_relaxed);
-        slots_[t].activate_at_ns = activate_at_ns;
-        slots_[t].payload = m;
-        tail_.store((t + 1) & mask_, std::memory_order_release);
+        slots_[t & mask_].activate_at_ns = activate_at_ns;
+        slots_[t & mask_].payload = m;
+        tail_.store(t + 1, std::memory_order_release);
     }
 
     [[nodiscard]] auto try_publish(uint64_t activate_at_ns, Msg const& m) noexcept -> bool
@@ -403,7 +407,7 @@ struct MessagePipe<Msg, N, Policy::Timestamped>
         if (h == tail_.load(std::memory_order_acquire)) {
             return false;
         }
-        return slots_[h].activate_at_ns <= now_ns;
+        return slots_[h & mask_].activate_at_ns <= now_ns;
     }
 
     // Precondition: can_consume() (or can_consume_due(now_ns)) returned true.
@@ -412,8 +416,8 @@ struct MessagePipe<Msg, N, Policy::Timestamped>
     [[nodiscard]] auto consume() noexcept -> Msg
     {
         size_t const h = head_.load(std::memory_order_relaxed);
-        Msg const m = slots_[h].payload;
-        head_.store((h + 1) & mask_, std::memory_order_release);
+        Msg const m = slots_[h & mask_].payload;
+        head_.store(h + 1, std::memory_order_release);
         return m;
     }
 
@@ -423,8 +427,8 @@ struct MessagePipe<Msg, N, Policy::Timestamped>
         if (h == tail_.load(std::memory_order_acquire)) {
             return std::nullopt;
         }
-        Msg const m = slots_[h].payload;
-        head_.store((h + 1) & mask_, std::memory_order_release);
+        Msg const m = slots_[h & mask_].payload;
+        head_.store(h + 1, std::memory_order_release);
         return m;
     }
 
@@ -434,11 +438,11 @@ struct MessagePipe<Msg, N, Policy::Timestamped>
         if (h == tail_.load(std::memory_order_acquire)) {
             return std::nullopt;
         }
-        if (slots_[h].activate_at_ns > now_ns) {
+        if (slots_[h & mask_].activate_at_ns > now_ns) {
             return std::nullopt;
         }
-        Msg const m = slots_[h].payload;
-        head_.store((h + 1) & mask_, std::memory_order_release);
+        Msg const m = slots_[h & mask_].payload;
+        head_.store(h + 1, std::memory_order_release);
         return m;
     }
 
@@ -450,7 +454,7 @@ struct MessagePipe<Msg, N, Policy::Timestamped>
         if (h == tail_.load(std::memory_order_acquire)) {
             return std::nullopt;
         }
-        return slots_[h].activate_at_ns;
+        return slots_[h & mask_].activate_at_ns;
     }
 
     [[nodiscard]] auto empty() const noexcept -> bool
