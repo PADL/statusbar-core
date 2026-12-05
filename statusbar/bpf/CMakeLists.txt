@@ -26,6 +26,7 @@ statusbar_add_module(
   ${_bpf_sources}
   DEPS
   statusbar-buffer
+  statusbar-logging
   statusbar-status
   TESTS
   bpf_base_test.cpp)

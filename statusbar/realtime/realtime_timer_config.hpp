@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "statusbar/args/args.hpp"
+#include "statusbar/logging/logging.hpp"
 #include "statusbar/realtime/realtime_monotonic_raw_line.hpp"
 #include "statusbar/stats/stats.hpp"
 
@@ -87,26 +88,17 @@ inline auto validate_timer_config(TimerConfig const& config, std::string_view er
     return true;
 }
 
-/// Print a TimerConfig summary to stdout
+/// Log a TimerConfig summary, through the console logger
 /// @param config The configuration to print
 inline auto print_timer_config(TimerConfig const& config) -> void
 {
-    if (config.name.empty()) {
-        std::print(
-            "Timer: period={}ns, cpu={}, compensation={}ns, mode={}\n",
-            config.period_ns,
-            config.cpu,
-            config.compensation_ns,
-            config.busy_wait ? "wide spin" : "short spin");
-    } else {
-        std::print(
-            "{}: period={}ns, cpu={}, compensation={}ns, mode={}\n",
-            config.name,
-            config.period_ns,
-            config.cpu,
-            config.compensation_ns,
-            config.busy_wait ? "wide spin" : "short spin");
-    }
+    logging::console().status(
+        "{}: period={}ns, cpu={}, compensation={}ns, mode={}",
+        logging::embed<24>(config.name.empty() ? std::string_view{"Timer"} : std::string_view{config.name}),
+        config.period_ns,
+        config.cpu,
+        config.compensation_ns,
+        logging::static_str(config.busy_wait ? "wide spin" : "short spin"));
 }
 
 }  // namespace statusbar::realtime

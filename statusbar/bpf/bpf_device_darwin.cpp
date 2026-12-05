@@ -23,6 +23,7 @@
 
 #ifndef __linux__
 
+#    include "statusbar/logging/logging.hpp"
 #    include "statusbar/status/status.hpp"
 
 #    include <cstdint>
@@ -31,7 +32,6 @@
 #    include <functional>
 #    include <memory>
 #    include <optional>
-#    include <print>
 #    include <span>
 #    include <string>
 #    include <system_error>
@@ -143,11 +143,11 @@ auto BpfDeviceDarwin::process_packet(
         return success();
 #    if __cpp_exceptions
     } catch (std::exception const& e) {
-        std::println(stderr, "[BPF] Callback exception: {}", e.what());
+        logging::console().error("[BPF] Callback exception: {}", logging::embed<48>(e.what()));
         mutable_statistics().callback_errors++;
         return failure(BpfError::callback_exception);
     } catch (...) {
-        std::println(stderr, "[BPF] Unknown callback exception");
+        logging::console().error("[BPF] Unknown callback exception");
         mutable_statistics().callback_errors++;
         return failure(BpfError::callback_exception);
     }

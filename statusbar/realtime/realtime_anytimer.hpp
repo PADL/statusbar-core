@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "statusbar/itc/itc_stop_token.hpp"
+#include "statusbar/logging/logging.hpp"
 #include "statusbar/realtime/realtime_clock.hpp"
 #include "statusbar/realtime/realtime_timer.hpp"
 #include "statusbar/realtime/realtime_timer_base.hpp"
@@ -162,7 +163,7 @@ inline auto print_timer_configs(std::vector<AnyTimer> const& timers) -> void
     for (auto const& timer : timers) {
         print_timer_config(timer.config());
     }
-    std::print("\n");
+    logging::console().status("");
 }
 
 /// Print statistics for all timers in a vector

@@ -1,5 +1,16 @@
 include(${PROJECT_SOURCE_DIR}/cmake/module.cmake)
 
+# Core's generated headers: statusbar/logging/logging_config.hpp, the
+# STATUSBAR_LOGGING choice (cmake/logging.cmake). Their include root joins every
+# core target beside the source root (statusbar_generated_includes), and they
+# install beside the other headers.
+set(STATUSBAR_GENERATED_INCLUDE_DIR ${PROJECT_BINARY_DIR}/generated)
+statusbar_logging_config_header(${STATUSBAR_GENERATED_INCLUDE_DIR})
+install(
+  FILES ${STATUSBAR_GENERATED_INCLUDE_DIR}/statusbar/logging/logging_config.hpp
+  DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/statusbar/logging
+  COMPONENT devel)
+
 # Package INTERFACE library, include path and the global accumulation properties
 # (statusbar_package_module_init in cmake/module.cmake).
 statusbar_package_module_init()

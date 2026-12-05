@@ -6,6 +6,7 @@
 #include "statusbar/args/args.hpp"
 #include "statusbar/itc/itc_atomic_triple_buffer.hpp"
 #include "statusbar/itc/itc_stop_token.hpp"
+#include "statusbar/logging/logging.hpp"
 #include "statusbar/realtime/realtime_base.hpp"
 
 #include <fcntl.h>
@@ -16,7 +17,6 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
-#include <print>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -344,10 +344,7 @@ class TripwireMonitor : public TripwireMonitorBase
         set_running(true);
         running_flag_.store(true, std::memory_order_release);
 
-        bool const ok = controller_.start();
-        if (!ok) {
-            std::print(stderr, "Warning: Failed to start trace controller (may need root)\n");
-        }
+        bool const ok = start_controller();
 
         monitor_thread_ = monitor_tripwire(controller_, tripwire_, shutdown_token, &running_flag_);
         return ok;
@@ -377,7 +374,7 @@ class TripwireMonitor : public TripwireMonitorBase
     /// Get the config
     [[nodiscard]] auto config() const noexcept -> TraceConfig const& { return config_; }
 
-    /// Check if tripwire fired and handle it by printing a message and requesting shutdown.
+    /// Check if tripwire fired and handle it by logging a warning and requesting shutdown.
     /// Call this from the timer callback after observing the tripwire.
     /// Uses the shutdown_token passed to start().
     /// @param wake_count The current wake count
@@ -390,12 +387,13 @@ class TripwireMonitor : public TripwireMonitorBase
             return false;
         }
         if (tripwire_.was_duration_trip()) {
-            std::print(
-                "\n*** TRIPWIRE FIRED at wake {} (callback duration {} us exceeded threshold) ***\n",
+            logging::console().warning(
+                "*** TRIPWIRE FIRED at wake {} (callback duration {} us exceeded threshold) ***",
                 wake_count,
                 static_cast<double>(duration_ns) / 1000.0);
         } else {
-            std::print("\n*** TRIPWIRE FIRED at wake {} (late by {} us) ***\n", wake_count, static_cast<double>(error_ns) / 1000.0);
+            logging::console().warning(
+                "*** TRIPWIRE FIRED at wake {} (late by {} us) ***", wake_count, static_cast<double>(error_ns) / 1000.0);
         }
         if (shutdown_token_ != nullptr) {
             shutdown_token_->request_stop();
@@ -404,6 +402,16 @@ class TripwireMonitor : public TripwireMonitorBase
     }
 
   private:
+    /// Start the trace controller; a warning when it does not start.
+    auto start_controller() -> bool
+    {
+        bool const ok = controller_.start();
+        if (!ok) {
+            logging::console().warning("Warning: Failed to start trace controller (may need root)");
+        }
+        return ok;
+    }
+
     TraceConfig config_;
     TraceController controller_;
     Tripwire tripwire_;

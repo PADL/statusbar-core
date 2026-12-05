@@ -29,6 +29,7 @@
 
 #ifdef __linux__
 
+#    include "statusbar/logging/logging.hpp"
 #    include "statusbar/net/net_posix_util.hpp"
 #    include "statusbar/status/status.hpp"
 
@@ -38,7 +39,6 @@
 #    include <functional>
 #    include <memory>
 #    include <optional>
-#    include <print>
 #    include <span>
 #    include <string>
 
@@ -97,11 +97,11 @@ auto BpfDeviceLinux::process_packet(std::span<uint8_t const> const ethernet_fram
         return success();
 #    if __cpp_exceptions
     } catch (std::exception const& e) {
-        std::print(stderr, "[BPF] Callback exception: {}\n", e.what());
+        logging::console().error("[BPF] Callback exception: {}", logging::embed<48>(e.what()));
         mutable_statistics().callback_errors++;
         return failure(BpfError::callback_exception);
     } catch (...) {
-        std::print(stderr, "[BPF] Unknown callback exception\n");
+        logging::console().error("[BPF] Unknown callback exception");
         mutable_statistics().callback_errors++;
         return failure(BpfError::callback_exception);
     }

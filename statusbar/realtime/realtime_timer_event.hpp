@@ -3,12 +3,12 @@
 // Copyright 2026 Jeff Koftinoff <jeff.koftinoff@statusbar.com>
 // SPDX-License-Identifier: MIT
 
+#include "statusbar/logging/logging.hpp"
 #include "statusbar/realtime/realtime_clock.hpp"
 #include "statusbar/sg14/inplace_function.h"
 #include "statusbar/stats/stats.hpp"
 
 #include <cstdint>
-#include <print>
 
 namespace statusbar::realtime {
 
@@ -60,12 +60,12 @@ struct TimerEvent
     /// The RAW callback-entry instant in nanoseconds, 0 when not told
     [[nodiscard]] constexpr auto wake_raw_ns() const noexcept -> int64_t { return wake_raw.time_since_epoch().count(); }
 
-    /// Print this event to stdout
+    /// Log this event, through the console logger
     /// @param stats Snapshot of cumulative statistics
     auto print(this auto const& self, stats::AtomicWakeStats::Snapshot const& stats) -> void
     {
-        std::print(
-            "Wake: scheduled={} ns  error={} ns  count={}  skipped={} total_skipped={}\n",
+        logging::console().status(
+            "Wake: scheduled={} ns  error={} ns  count={}  skipped={} total_skipped={}",
             self.scheduled_time_ns(),
             self.error_ns(),
             self.wake_count,

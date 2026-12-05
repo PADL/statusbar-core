@@ -65,6 +65,22 @@ endif()
 # declaring a choice that is already set changes nothing.
 include(${STATUSBAR_CMAKE_DIR}/platform_choices.cmake)
 
+# STATUSBAR_LOGGING, compiled in or out, and the generated header that carries
+# it (see the file). Outside the guard for the same reason.
+include(${STATUSBAR_CMAKE_DIR}/logging.cmake)
+
+# Core's generated headers (cmake/logging.cmake) sit under their own include
+# root, STATUSBAR_GENERATED_INCLUDE_DIR, set by core's statusbar/CMakeLists.txt.
+# Every core target carries it beside the source root, so whatever can include a
+# core header can include them, a dependent package's module included. Unset in
+# any other package, where this adds nothing.
+function(statusbar_generated_includes target scope)
+  if(STATUSBAR_GENERATED_INCLUDE_DIR)
+    target_include_directories(
+      ${target} ${scope} $<BUILD_INTERFACE:${STATUSBAR_GENERATED_INCLUDE_DIR}>)
+  endif()
+endfunction()
+
 function(statusbar_add_module)
   cmake_parse_arguments(
     ARG "INTERFACE" "NAME"
@@ -92,6 +108,7 @@ function(statusbar_add_module)
     target_include_directories(
       ${_target} INTERFACE $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}>
                            $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+    statusbar_generated_includes(${_target} INTERFACE)
     if(ARG_DEPS)
       target_link_libraries(${_target} INTERFACE ${ARG_DEPS})
     endif()
@@ -102,6 +119,7 @@ function(statusbar_add_module)
     target_include_directories(
       ${_target} PUBLIC $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}>
                         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+    statusbar_generated_includes(${_target} PUBLIC)
     if(ARG_DEPS)
       target_link_libraries(${_target} PUBLIC ${ARG_DEPS})
     endif()
@@ -232,6 +250,7 @@ function(statusbar_package_module_init)
   # every package.
   target_include_directories(statusbar
                              INTERFACE $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}>)
+  statusbar_generated_includes(statusbar INTERFACE)
   define_property(
     GLOBAL
     PROPERTY STATUSBAR_TEST_FILES

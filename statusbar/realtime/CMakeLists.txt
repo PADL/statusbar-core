@@ -22,6 +22,7 @@ statusbar_add_module(
   statusbar-container
   statusbar-stats
   statusbar-itc
+  statusbar-logging
   statusbar-safe_arith
   TESTS
   realtime_accuracy_limit_test.cpp

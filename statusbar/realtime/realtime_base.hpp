@@ -27,6 +27,7 @@
 #endif
 
 #include "statusbar/itc/itc_stop_token.hpp"
+#include "statusbar/logging/logging.hpp"
 #include "statusbar/realtime/realtime_clock.hpp"
 
 #include <algorithm>
@@ -35,7 +36,6 @@
 #include <cctype>
 #include <csignal>
 #include <cstddef>
-#include <print>
 #include <string>
 #include <string_view>
 
@@ -133,15 +133,19 @@ struct RealtimeResult
 
     explicit operator bool() const noexcept { return success; }
 
-    /// Log failure to stderr if operation failed
+    /// Log a warning, through the console logger, if the operation failed
     /// @param operation Name of the operation that was attempted
     void log_if_failed(std::string_view operation) const
     {
         if (!success) {
             if (error_message != nullptr) {
-                std::print(stderr, "Warning: {} failed: {} (errno={})\n", operation, error_message, error_code);
+                logging::console().warning(
+                    "Warning: {} failed: {} (errno={})",
+                    logging::embed<32>(operation),
+                    logging::embed<28>(error_message),
+                    error_code);
             } else {
-                std::print(stderr, "Warning: {} failed (errno={})\n", operation, error_code);
+                logging::console().warning("Warning: {} failed (errno={})", logging::embed<32>(operation), error_code);
             }
         }
     }

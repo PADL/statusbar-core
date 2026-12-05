@@ -133,7 +133,7 @@ auto TimerBase::prepare_cpu() -> bool
     if (!affinity_result) {
         affinity_result.log_if_failed("Timer CPU affinity");
         if (config_.strict_affinity) {
-            std::print(stderr, "Error: strict_affinity is set but CPU affinity failed - timer thread exiting\n");
+            logging::console().error("Error: strict_affinity is set but CPU affinity failed - timer thread exiting");
             return false;
         }
     }

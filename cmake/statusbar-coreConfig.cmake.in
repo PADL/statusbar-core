@@ -28,8 +28,15 @@ include("${CMAKE_CURRENT_LIST_DIR}/statusbar-coreTargets.cmake")
 # its ordinary find_package(statusbar-core) with no cmake/ copies of its
 # own. Guarded: under the umbrella aggregate the top-level project already
 # included the same files at a wider scope.
+#
+# The STATUSBAR_LOGGING this core was built with: logging.cmake makes it the
+# dependent's setting and refuses the other one. Included again on its own when
+# module.cmake came in earlier, so the check runs against this core.
+set(STATUSBAR_LOGGING_CORE @STATUSBAR_LOGGING@)
 if(NOT COMMAND statusbar_add_module)
   include("${CMAKE_CURRENT_LIST_DIR}/module.cmake")
+else()
+  include("${CMAKE_CURRENT_LIST_DIR}/logging.cmake")
 endif()
 
 check_required_components(statusbar-core)

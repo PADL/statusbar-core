@@ -38,6 +38,7 @@ statusbar_add_module(
   statusbar-config
   statusbar-ieee
   statusbar-ip
+  statusbar-logging
   statusbar-pcap
   statusbar-realtime
   statusbar-status

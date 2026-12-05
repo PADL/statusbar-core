@@ -35,13 +35,28 @@
 /// discarded and an atomic drop counter is bumped; the collector reports the
 /// count as a synthesized warning line. Entries carry a per-channel sequence
 /// number and a timestamp (pluggable clock, default steady-clock nanoseconds).
+///
+/// The console: a Logger with no channel (Logger{}, logging::console()) renders
+/// each message at once and hands the line to the console writer, stderr by
+/// default. It is for library code off the real-time path that has no channel
+/// of its own, in place of printing directly; it allocates and blocks on stdio,
+/// as the std::print it replaces did. The same argument rules apply.
+///
+/// Compiled out: with the CMake option STATUSBAR_LOGGING=OFF, compiled_in
+/// (logging_config.hpp, generated) is false, and Logger::post() discards the
+/// branch that takes the address of the formatting trampoline, so no call
+/// instantiates std::vformat and the build links no formatting code. Call
+/// sites do not change; their argument types and format strings are still
+/// checked, so an OFF build rejects whatever an ON build would.
 
 #include "statusbar/itc/itc_message_pipe.hpp"
+#include "statusbar/logging/logging_config.hpp"
 
 #include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <format>
 #include <optional>
@@ -266,7 +281,61 @@ struct LogEntry
 
 static_assert(std::is_trivially_copyable_v<LogEntry>);
 
+/// Receives each line a console Logger renders, trailing newline included. It
+/// runs on whichever thread logged, so it must tolerate concurrent calls.
+using ConsoleWriter = void (*)(LogLevel level, std::string_view line) noexcept;
+
+/// The default ConsoleWriter: one fwrite() of the line to stderr, which is
+/// unbuffered, so a journal or a terminal sees each line as it is logged.
+inline void write_console_to_stderr(LogLevel /*level*/, std::string_view const line) noexcept
+{
+    (void)std::fwrite(line.data(), 1, line.size(), stderr);
+}
+
 namespace detail {
+
+inline std::atomic<ConsoleWriter> console_writer{&write_console_to_stderr};
+inline std::atomic<uint8_t> console_verbosity{static_cast<uint8_t>(LogLevel::Debug)};
+
+}  // namespace detail
+
+/// Replace the console writer (any thread); nullptr restores the default.
+inline void set_console_writer(ConsoleWriter const writer) noexcept
+{
+    detail::console_writer.store(writer != nullptr ? writer : &write_console_to_stderr, std::memory_order_release);
+}
+
+/// The console's verbosity (any thread). Debug, everything, by default, as the
+/// printing the console replaced had no threshold.
+inline void set_console_verbosity(LogLevel const v) noexcept
+{
+    detail::console_verbosity.store(static_cast<uint8_t>(v), std::memory_order_relaxed);
+}
+[[nodiscard]] inline auto console_verbosity() noexcept -> LogLevel
+{
+    return static_cast<LogLevel>(detail::console_verbosity.load(std::memory_order_relaxed));
+}
+
+/// True when a console message of @p level would be written; always false
+/// with logging compiled out.
+[[nodiscard]] inline auto console_enabled(LogLevel const level) noexcept -> bool
+{
+    return compiled_in && level != LogLevel::None &&
+        static_cast<uint8_t>(level) <= detail::console_verbosity.load(std::memory_order_relaxed);
+}
+
+namespace detail {
+
+/// Render @p entry now and hand the line, newline-terminated, to the console
+/// writer. Only Logger::post()'s compiled-in branch reaches it.
+inline void write_console(LogEntry const& entry) noexcept
+{
+    std::string line = entry.message();
+    if (line.empty() || line.back() != '\n') {
+        line.push_back('\n');
+    }
+    console_writer.load(std::memory_order_acquire)(entry.level, line);
+}
 
 /// Per-argument-pack encode/decode. encode() packs the stored values
 /// back-to-back into the entry payload; format() (the static trampoline whose
@@ -369,20 +438,32 @@ class LogChannelBase
 
 /// The producer facade a library takes by reference to log. Thin (one pointer)
 /// and non-template, so it appears in library signatures without the ring
-/// capacity. All calls must come from the channel's single producer thread.
+/// capacity.
 ///
-/// A suppressed message costs one relaxed atomic load; an emitted one costs
-/// packing at most 64 bytes of argument values and a wait-free ring publish —
-/// no formatting, no allocation, no blocking. Safe inside a real-time task.
+/// On a channel, all calls must come from the channel's single producer
+/// thread. A suppressed message costs one relaxed atomic load; an emitted one
+/// costs packing at most 64 bytes of argument values and a wait-free ring
+/// publish — no formatting, no allocation, no blocking. Safe inside a
+/// real-time task.
+///
+/// The console (no channel; see the file comment) takes calls from any thread
+/// and renders each message at once.
 class Logger
 {
   public:
+    /// The console: no channel, each message rendered at once (console()).
+    constexpr Logger() noexcept = default;
+
     explicit Logger(LogChannelBase& channel) noexcept
         : channel_{&channel}
     {}
 
-    [[nodiscard]] auto channel() noexcept -> LogChannelBase& { return *channel_; }
-    [[nodiscard]] auto enabled(LogLevel const level) const noexcept -> bool { return channel_->enabled(level); }
+    /// The channel this logger publishes on; nullptr for the console.
+    [[nodiscard]] auto channel() const noexcept -> LogChannelBase* { return channel_; }
+    [[nodiscard]] auto enabled(LogLevel const level) const noexcept -> bool
+    {
+        return channel_ != nullptr ? compiled_in && channel_->enabled(level) : console_enabled(level);
+    }
 
     template <typename... Args>
     void error(std::format_string<detail::stored_t<Args>...> fmt, Args const&... args) noexcept
@@ -417,21 +498,45 @@ class Logger
             C::packed_size <= LogEntry::MAX_ARG_BYTES,
             "log arguments exceed the 64-byte immediate payload — split the "
             "message or drop arguments");
-        if (!channel_->enabled(level)) {
-            return;
+        if constexpr (compiled_in) {
+            if (!enabled(level)) {
+                return;
+            }
+            LogEntry entry{
+                .fmt_data = fmt.data(),
+                .fmt_size = static_cast<uint32_t>(fmt.size()),
+                .level = level,
+                .arg_bytes = static_cast<uint8_t>(C::packed_size),
+                .format = &C::format,
+            };
+            C::encode(entry.args.data(), detail::to_stored(args)...);
+            emit(entry);
+        } else {
+            (void)level;
+            (void)fmt;
+            ((void)args, ...);
         }
-        LogEntry entry{};
-        entry.fmt_data = fmt.data();
-        entry.fmt_size = static_cast<uint32_t>(fmt.size());
-        entry.level = level;
-        entry.arg_bytes = static_cast<uint8_t>(C::packed_size);
-        entry.format = &C::format;
-        C::encode(entry.args.data(), detail::to_stored(args)...);
-        channel_->publish(entry);
     }
 
-    LogChannelBase* channel_;
+    /// Publish on the channel, or render now for the console.
+    void emit(LogEntry& entry) const noexcept
+    {
+        if (channel_ != nullptr) {
+            channel_->publish(entry);
+        } else {
+            detail::write_console(entry);
+        }
+    }
+
+    LogChannelBase* channel_{nullptr};
 };
+
+/// The console logger (see Logger): for library code off the real-time path
+/// with no channel of its own, where it used to print a diagnostic directly.
+[[nodiscard]] constexpr auto console() noexcept -> Logger
+{
+    return Logger{};
+}
 
 inline auto LogChannelBase::default_clock() noexcept -> uint64_t
 {

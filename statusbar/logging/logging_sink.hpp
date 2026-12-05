@@ -45,17 +45,23 @@ class LogSink
 ///   `<seconds>.<micros> <level-char> [<channel>] <message>\n`
 /// The timestamp is the channel clock's raw nanosecond count shown in seconds
 /// (steady-clock by default, so it is time-since-boot-ish, matching the other
-/// telemetry lines).
+/// telemetry lines). Empty with logging compiled out, which formats nothing.
 [[nodiscard]] inline auto render_line(char const* channel_name, LogEntry const& entry) -> std::string
 {
-    // In integers: a nanosecond count since some epoch does not go through a double.
-    return std::format(
-        "{}.{:06} {} [{}] {}\n",
-        entry.timestamp_ns / 1'000'000'000,
-        (entry.timestamp_ns % 1'000'000'000) / 1'000,
-        level_char(entry.level),
-        channel_name,
-        entry.message());
+    if constexpr (compiled_in) {
+        // In integers: a nanosecond count since some epoch does not go through a double.
+        return std::format(
+            "{}.{:06} {} [{}] {}\n",
+            entry.timestamp_ns / 1'000'000'000,
+            (entry.timestamp_ns % 1'000'000'000) / 1'000,
+            level_char(entry.level),
+            channel_name,
+            entry.message());
+    } else {
+        (void)channel_name;
+        (void)entry;
+        return {};
+    }
 }
 
 /// Writes lines to stderr (unbuffered by default, so journald/terminals see

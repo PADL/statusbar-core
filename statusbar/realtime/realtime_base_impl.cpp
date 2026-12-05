@@ -5,6 +5,7 @@
 
 #include "statusbar/realtime/realtime_base.hpp"
 
+#include <array>
 #include <optional>
 #include <utility>
 
@@ -144,40 +145,68 @@ prefault_stack_4096(size_t remaining_bytes) noexcept -> void
 #endif
 }
 
-/// What the host could do better for real-time work, one line each.
-[[nodiscard]] auto recommendations_for(RealtimeCapabilities const& caps) -> std::string
+/// What the host could do better for real-time work, one static line each;
+/// nullptr where there is nothing to say. Static, so each line can be logged
+/// whole (logging::static_str).
+[[nodiscard]] auto recommendation_lines(RealtimeCapabilities const& caps) -> std::array<char const*, 3>
 {
 #if defined(__linux__)
-    std::string text;
-    if (!caps.can_use_realtime) {
-        text += "Run as root or add CAP_SYS_NICE capability.\n";
-    }
-    if (!caps.has_preempt_rt) {
-        text += "Consider using a PREEMPT_RT kernel for better realtime performance.\n";
-    }
-    if (!caps.has_isolated_cpus) {
-        text += "Consider isolating CPUs with isolcpus= boot parameter (e.g., isolcpus=3 for CPU 3).\n";
-    }
-    return text;
+    return {
+        caps.can_use_realtime ? nullptr : "Run as root or add CAP_SYS_NICE capability.",
+        caps.has_preempt_rt ? nullptr : "Consider using a PREEMPT_RT kernel for better realtime performance.",
+        caps.has_isolated_cpus ? nullptr : "Consider isolating CPUs with isolcpus= boot parameter (e.g., isolcpus=3 for CPU 3).",
+    };
 #else
     (void)caps;
-    return "macOS uses Mach thread policies; no special setup required.\n";
+    return {"Darwin uses Mach thread policies; no special setup required.", nullptr, nullptr};
 #endif
 }
 
-/// Print what the host offers for real-time work.
-auto print_capabilities(RealtimeCapabilities const& caps) -> void
+/// The same lines as one text, each newline-terminated.
+[[nodiscard]] auto recommendations_for(RealtimeCapabilities const& caps) -> std::string
 {
-    std::print("Realtime Capabilities:\n  Running as root: {}\n", caps.is_root ? "yes" : "no");
-    std::print("  Can use SCHED_FIFO: {}\n", caps.can_use_realtime ? "yes" : "no");
-    std::print("  PREEMPT_RT kernel: {}\n", caps.has_preempt_rt ? "yes" : "no");
-    std::print("  Has isolated CPUs: {}\n", caps.has_isolated_cpus ? "yes" : "no");
+    std::string text;
+    for (char const* const line : recommendation_lines(caps)) {
+        if (line != nullptr) {
+            text.append(line).append("\n");
+        }
+    }
+    return text;
+}
+
+/// "yes" or "no", for the capabilities summary.
+[[nodiscard]] auto yes_no(bool const value) noexcept -> logging::StaticStr
+{
+    return logging::static_str(value ? "yes" : "no");
+}
+
+/// The isolated CPUs and what the host could do better (print_capabilities).
+auto log_isolation_and_recommendations(logging::Logger log, RealtimeCapabilities const& caps) -> void
+{
+    log.status("  Has isolated CPUs: {}", yes_no(caps.has_isolated_cpus));
     if (caps.has_isolated_cpus) {
-        std::print("  Isolated CPUs: {}\n", caps.isolated_cpus);
+        log.status("  Isolated CPUs: {}", logging::embed<48>(caps.isolated_cpus));
     }
     if (!caps.recommendations.empty()) {
-        std::print("\nRecommendations:\n{}\n", caps.recommendations);
+        log.status("");
+        log.status("Recommendations:");
+        for (char const* const line : recommendation_lines(caps)) {
+            if (line != nullptr) {
+                log.status("{}", logging::static_str(line));
+            }
+        }
     }
+}
+
+/// Log what the host offers for real-time work, through the console logger.
+auto print_capabilities(RealtimeCapabilities const& caps) -> void
+{
+    auto log = logging::console();
+    log.status("Realtime Capabilities:");
+    log.status("  Running as root: {}", yes_no(caps.is_root));
+    log.status("  Can use SCHED_FIFO: {}", yes_no(caps.can_use_realtime));
+    log.status("  PREEMPT_RT kernel: {}", yes_no(caps.has_preempt_rt));
+    log_isolation_and_recommendations(log, caps);
 }
 
 #if defined(__linux__)
@@ -189,15 +218,12 @@ auto set_performance_governor(int const cpu) -> void
     std::string const governor_path =
         std::string("/sys/devices/system/cpu/cpu") + std::to_string(cpu) + "/cpufreq/scaling_governor";
     if (!detail::file_exists(governor_path.c_str())) {
-        std::print(stderr, "Info: CPU{} frequency scaling not available (file does not exist)\n", cpu);
+        logging::console().status("Info: CPU{} frequency scaling not available (file does not exist)", cpu);
         return;
     }
     if (!detail::write_text(governor_path.c_str(), "performance\n")) {
-        std::print(
-            stderr,
-            "Warning: Failed to set CPU{} governor to performance (errno={}). This may reduce timer accuracy.\n",
-            cpu,
-            errno);
+        logging::console().warning(
+            "Warning: Failed to set CPU{} governor to performance (errno={}). This may reduce timer accuracy.", cpu, errno);
     }
 }
 
@@ -210,7 +236,8 @@ auto warn_if_not_isolated(int const cpu) -> void
     }
     // Simple check: see if the CPU number appears in the isolated list.
     if (isolated->empty() || isolated->find(std::to_string(cpu)) == std::string::npos) {
-        std::print(stderr, "Warning: CPU{} is not isolated. Consider adding isolcpus={} to kernel boot parameters.\n", cpu, cpu);
+        logging::console().warning(
+            "Warning: CPU{} is not isolated. Consider adding isolcpus={} to kernel boot parameters.", cpu, cpu);
     }
 }
 
@@ -242,7 +269,7 @@ auto prepare_isolated_cpu(int const cpu) noexcept -> RealtimeResult
 #if defined(__linux__)
     // Set timer slack to 0 for minimal timer latency
     if (prctl(PR_SET_TIMERSLACK, 0) != 0) {
-        std::print(stderr, "Warning: Failed to set timer slack to 0 (errno={})\n", errno);
+        logging::console().warning("Warning: Failed to set timer slack to 0 (errno={})", errno);
     }
     set_performance_governor(cpu);
     warn_if_not_isolated(cpu);
@@ -267,17 +294,17 @@ auto prepare_realtime_system(bool const verbose, bool const lock_future) -> Real
 #if defined(__linux__)
     // Set RT runtime to unlimited (allow RT threads to use 100% CPU)
     if (!detail::write_text("/proc/sys/kernel/sched_rt_runtime_us", "-1\n")) {
-        std::print(stderr, "Warning: Failed to set sched_rt_runtime_us to -1 (errno={})\n", errno);
-        std::print(stderr, "         RT threads may be throttled. Run as root or set manually.\n");
+        logging::console().warning("Warning: Failed to set sched_rt_runtime_us to -1 (errno={})", errno);
+        logging::console().warning("         RT threads may be throttled. Run as root or set manually.");
     }
 
     // Disable timer migration for isolated CPUs (reduces wakeup latency by 2-4us)
     if (!detail::write_text("/proc/sys/kernel/timer_migration", "0\n")) {
-        std::print(stderr, "Warning: Failed to disable timer_migration (errno={})\n", errno);
-        std::print(stderr, "         This may add 2-4us latency to timer wakeups.\n");
+        logging::console().warning("Warning: Failed to disable timer_migration (errno={})", errno);
+        logging::console().warning("         This may add 2-4us latency to timer wakeups.");
     } else {
         if (verbose) {
-            std::print("Disabled timer migration for better RT performance\n");
+            logging::console().status("Disabled timer migration for better RT performance");
         }
     }
 #endif
@@ -294,7 +321,7 @@ auto print_realtime_diagnostics_and_prepare(bool const verbose, bool const lock_
     auto sys_result = prepare_realtime_system(verbose, lock_future);
     if (sys_result) {
         if (verbose) {
-            std::print("System prepared for realtime operation\n");
+            logging::console().status("System prepared for realtime operation");
         }
     } else {
         sys_result.log_if_failed("System preparation");

@@ -8,7 +8,10 @@ package-specific template. The scripts — `toolchain-clang.cmake`,
 libc++ setup targeting aarch64-linux-gnu with multiarch
 `find_root_path` / `PKG_CONFIG_LIBDIR` handling), `module.cmake`,
 `sanitizers.cmake`, `coverage.cmake`, `fuzzing.cmake`, and
-`clang_tidy.cmake` — are reusable build scripts.
+`clang_tidy.cmake` — are reusable build scripts, as are
+`build_switches.cmake`, `platform_choices.cmake` (see
+[PLATFORM_CHOICES.md](PLATFORM_CHOICES.md)) and `logging.cmake`
+(`STATUSBAR_LOGGING`, below).
 `statusbar-coreConfig.cmake.in` is this package's `find_package`
 template. Several helper shell scripts (`coverage-*.sh`,
 `run-clang-tidy*.sh`, `fuzz-*.sh`) back the custom targets those
@@ -263,6 +266,57 @@ through the linker.
 compatible with `-stdlib=libc++`, so no separate libFuzzer detection
 is needed.
 
+## `logging.cmake`
+
+Whether the libraries compile their logging in. Included by
+`module.cmake` for every package, and by a build that compiles core's
+sources itself (a Zephyr application).
+
+| Option              | Default | Effect                                                                                  |
+|---------------------|---------|-----------------------------------------------------------------------------------------|
+| `STATUSBAR_LOGGING` | `ON`    | `OFF` compiles every log call away; no formatting code links for logging (no `std::format` or `std::vformat`, locale, Unicode tables or iostreams). |
+
+No source tests a macro for it. `statusbar_logging_config_header(<dir>)`
+writes `<dir>/statusbar/logging/logging_config.hpp` from
+`statusbar/logging/logging_config.hpp.in`, with the choice as
+`inline constexpr bool compiled_in`. Core writes it under
+`<build>/generated`, an include root every core target carries beside
+the source root, and installs it with the other headers. The logging
+library reads `compiled_in` with `if constexpr`: with `OFF`,
+`Logger::post()` discards the branch that takes the address of the
+formatting trampoline, so `std::vformat` is never instantiated, and
+`LogCollector::poll()` and `render_line()` render nothing. Call sites
+do not change, and an `OFF` build still checks their argument types and
+format strings.
+
+Library code that used to print a diagnostic with `std::print` logs it
+through the console logger, `logging::console()` (a `Logger` with no
+channel, rendered at once to stderr; see `logging/logging.hpp`), so with
+`ON` the lines reach a terminal or the journal as before. Output that is
+the product of a call — help and usage text, CLI errors, multi-line
+reports from formatting helpers, generated documents, dumps to a
+caller's `FILE*`, the test and benchmark harnesses — still prints.
+
+The tests follow the option. With `ON` the logging module runs
+`logging_test` and `logging_console_test`, which check what is rendered;
+with `OFF`, `logging_off_test` (nothing is published, rendered or
+written) and `statusbar/logging/no_formatting_symbols`, which reads the
+symbols of `logging_off_link_check`, a program that logs through every
+path, with `nm` (`CMAKE_NM`). Only code and undefined symbols count, read
+mangled, so libstdc++ and libc++ both match.
+
+One setting per build: `statusbar-coreConfig.cmake` passes the setting
+core was built with to a dependent as `STATUSBAR_LOGGING_CORE`, which
+becomes the dependent's default, and asking for the other one is a
+`FATAL_ERROR`. To build and unit-test everything with it off, from the
+umbrella:
+
+```sh
+BUILD_DIR=build-nolog STATUSBAR_SKIP_FUNCTIONAL_TESTS=1 ./local-build.sh -DSTATUSBAR_LOGGING=OFF
+```
+
+and core alone with `local-build-alternatives.sh`.
+
 ## `statusbar-coreConfig.cmake.in`
 
 This package's `find_package` template.
@@ -270,7 +324,9 @@ This package's `find_package` template.
 CMake's package-export machinery substitutes `@PACKAGE_INIT@` and
 other `@var@` placeholders to produce the installed
 `statusbar-coreConfig.cmake`, which is what downstream
-`find_package(statusbar-core)` consumes in standalone builds.
+`find_package(statusbar-core)` consumes in standalone builds. It also
+sets `STATUSBAR_LOGGING_CORE`, the `STATUSBAR_LOGGING` this core was
+built with (see `logging.cmake`).
 
 Aggregate builds bypass this file: the outer project writes empty
 redirect configs into `CMAKE_FIND_PACKAGE_REDIRECTS_DIR` so each

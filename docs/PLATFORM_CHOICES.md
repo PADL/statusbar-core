@@ -44,6 +44,14 @@ that compiles core's sources itself, as a Zephyr application does, gets the
 chosen files from `statusbar_platform_sources(<core> <variable>)`, and a
 module's CMakeLists names its own with `statusbar_choice_source()`.
 
+Logging is a build option of the same kind, picked for any platform:
+`STATUSBAR_LOGGING=OFF` compiles the libraries' logging out (see
+`cmake/logging.cmake` and [BUILD_SYSTEM.md](BUILD_SYSTEM.md)). A build
+that compiles core's sources itself includes `cmake/logging.cmake` too
+and writes the generated `statusbar/logging/logging_config.hpp` with
+`statusbar_logging_config_header(<dir>)`; the Zephyr preset sets the
+option `OFF`.
+
 ## Adding a platform
 
 Write the new `<name>_<choice>.cpp` beside the others, add the choice to the

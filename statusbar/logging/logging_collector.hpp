@@ -42,8 +42,36 @@ class LogCollector
     /// Drain up to @p batch_per_channel entries from every channel into
     /// @p sink, oldest first per channel, then report any drops. Returns the
     /// number of lines written; 0 means everything was idle (callers use this
-    /// to decide to sleep).
+    /// to decide to sleep). With logging compiled out nothing is ever
+    /// published, and nothing is rendered: it returns 0.
     auto poll(LogSink& sink, size_t const batch_per_channel = 64) -> size_t
+    {
+        if constexpr (compiled_in) {
+            return drain(sink, batch_per_channel);
+        } else {
+            (void)sink;
+            (void)batch_per_channel;
+            return 0;
+        }
+    }
+
+    /// Dedicated consumer-thread loop: poll all channels, sleeping
+    /// @p idle_sleep whenever a pass finds nothing, until @p stop is
+    /// requested. Performs a final drain pass on exit so shutdown messages
+    /// are not lost.
+    void run(itc::StopToken& stop, LogSink& sink, std::chrono::milliseconds const idle_sleep = std::chrono::milliseconds{10})
+    {
+        while (!stop.stop_requested()) {
+            if (poll(sink) == 0) {
+                std::this_thread::sleep_for(idle_sleep);
+            }
+        }
+        (void)poll(sink);
+    }
+
+  private:
+    /// poll()'s work: render each entry and write it, then the drop counts.
+    auto drain(LogSink& sink, size_t const batch_per_channel) -> size_t
     {
         size_t lines = 0;
         for (auto* const channel_ptr : channels_) {
@@ -69,21 +97,6 @@ class LogCollector
         return lines;
     }
 
-    /// Dedicated consumer-thread loop: poll all channels, sleeping
-    /// @p idle_sleep whenever a pass finds nothing, until @p stop is
-    /// requested. Performs a final drain pass on exit so shutdown messages
-    /// are not lost.
-    void run(itc::StopToken& stop, LogSink& sink, std::chrono::milliseconds const idle_sleep = std::chrono::milliseconds{10})
-    {
-        while (!stop.stop_requested()) {
-            if (poll(sink) == 0) {
-                std::this_thread::sleep_for(idle_sleep);
-            }
-        }
-        (void)poll(sink);
-    }
-
-  private:
     sg14::inplace_vector<LogChannelBase*, MaxChannels> channels_;
 };
 

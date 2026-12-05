@@ -3,11 +3,12 @@
 
 #include "statusbar/net/net_message_reactor.hpp"
 
+#include "statusbar/logging/logging.hpp"
+
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <cstring>
-#include <print>
 #include <thread>
 
 namespace statusbar::net {
@@ -38,7 +39,7 @@ auto MessageReactor::wait_for_ready(int timeout_ms) -> int
     }
     int const n = ::poll(pollfds_.data(), pollfds_.size(), timeout_ms);
     if (n < 0 && errno != EINTR) {
-        std::println(stderr, "MessageReactor: poll() error: {}", std::strerror(errno));
+        logging::console().error("MessageReactor: poll() error: {}", logging::embed<48>(std::strerror(errno)));
     }
     return n;
 }
