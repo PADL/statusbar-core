@@ -18,10 +18,12 @@ two-minute orientation, then dive into its headers under
 | config       | Cascades TOML files with CLI overrides into typed argument bindings.                | [CONFIG_MODULE.md](CONFIG_MODULE.md)       |
 | container    | Generic bounded, zero-heap containers used across protocol state machines.          | [CONTAINER_MODULE.md](CONTAINER_MODULE.md) |
 | csv          | RFC 4180 CSV output primitives; generic, with no domain knowledge.                  | [CSV_MODULE.md](CSV_MODULE.md)             |
+| fmt          | Heap-free, compile-time-checked formatting of integers, hex, binary and bounded strings into a `fixed_str<N>`. | [FMT_MODULE.md](FMT_MODULE.md) |
 | http         | Embedded HTTP/1.1 and WebSocket server: `HttpEngine` (the logic) on a `ConnectionTransport`, `HttpServer` (the engine on sockets). | [HTTP_PLAN.md](HTTP_PLAN.md) |
 | ieee         | Network byte-order integer wrappers and IEEE 802 wire-format structs and constants. | [IEEE_MODULE.md](IEEE_MODULE.md)           |
 | ip           | Wire-format structs and protocol constants for IPv4, IPv6, UDP, ARP, ICMP, IGMP.    | [IP_MODULE.md](IP_MODULE.md)               |
 | itc          | Inter-thread primitives: typed sync, triple buffer, MessagePipe, stop signal.       | [ITC_MODULE.md](ITC_MODULE.md)             |
+| logging      | Wait-free logging for realtime threads: the call copies its arguments, another thread formats; `STATUSBAR_LOGGING=OFF` compiles it out. | [LOGGING_MODULE.md](LOGGING_MODULE.md) |
 | mem          | Allocator-aware make_unique, and a read-only file mapping with page-range locking.  | [MEM_MODULE.md](MEM_MODULE.md)             |
 | net          | Non-blocking async TCP, UDP, and raw Ethernet on a poll()-driven reactor.           | [NET_MODULE.md](NET_MODULE.md)             |
 | pcap         | Read/write support for Wireshark pcap/pcapng files plus synthetic-time replay.      | [PCAP_MODULE.md](PCAP_MODULE.md)           |
