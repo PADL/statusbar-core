@@ -1,8 +1,26 @@
 # statusbar-core
 
-Foundational C++23 utilities — error handling, zero-copy buffers, IEEE and networking primitives, state machines, inter-thread communication, real-time scheduling, and terminal UI.
+statusbar-core is the C++23 base library of the statusbar AVB/TSN stack. It
+depends on no other statusbar package; crypto, audio and avb build on it.
+Each module is its own static or header-only library, so you link only what
+you use.
 
-Version 3.0.0. The release summaries are in [`docs/`](docs/README.md).
+It gives you:
+
+- error handling on `std::expected` (`status`);
+- bounds-checked buffers and wire structs for IEEE 802, IP and TSN
+  (`buffer`, `ieee`, `ip`, `tsn`);
+- raw Ethernet over AF_PACKET, PACKET_MMAP, AF_XDP or BPF, with a `poll()`
+  reactor, launch-time transmit, and netlink, PHC and DPLL clients (`net`);
+- typed clocks and hard-realtime timers (`realtime`);
+- lock-free channels between threads (`itc`), wait-free logging for
+  realtime threads (`logging`), and compile-time state machines (`sm`);
+- an HTTP/WebSocket server (`http`), pcap files, TOML config, a heap-free
+  formatter (`fmt`), and smaller tools.
+
+Build on Linux or macOS with Clang and libc++, CMake 3.31+ and Ninja:
+`./local-build.sh` builds, then runs the unit tests and the functional
+tests.
 
 > Portions of this repository were developed with assistance from Claude,
 > an AI model by Anthropic. All reference material used in this process
@@ -12,104 +30,100 @@ Version 3.0.0. The release summaries are in [`docs/`](docs/README.md).
 > architectural decisions, final implementations, and engineering
 > judgments are my own, and any errors are mine alone.
 
-## Overview
+Read next:
 
-`statusbar-core` is the foundation the rest of the statusbar stack is built
-on — the one package with no `statusbar-*` dependencies of its own. It
-collects a broad set of small, independently testable C++23 modules, each
-compiled into its own static (or header-only) library so consumers link only
-what they use.
+- [docs/README.md](docs/README.md): a page per module, plus the topic
+  guides;
+- [TIME_POLICY.md](docs/TIME_POLICY.md): how time is read and passed;
+- [BUILD_SYSTEM.md](docs/BUILD_SYSTEM.md) and
+  [PLATFORM_CHOICES.md](docs/PLATFORM_CHOICES.md): build options,
+  toolchains, sanitizers, coverage, fuzzing, clang-tidy and Zephyr.
 
-The modules cluster into a few areas: data handling (zero-copy buffers,
-columnar-binary and CSV output, TOML config, descriptive stats, bounded
-containers), wire formats and I/O (IEEE 802 / IP / TSN structures, pcap
-read-write, a `poll()`-driven socket reactor, raw-frame capture), and
-concurrency and timing (lock-free inter-thread primitives, compile-time state
-machines, hard-real-time scheduling and timers). Smaller utilities round it
-out — CLI argument parsing, a terminal-UI helper, `std::expected`-based error
-handling, overflow-checked arithmetic, and secure random bytes.
-
-It targets developers building low-latency audio and networking systems, and
-is written to that bar throughout: zero-copy and zero-heap data paths,
-lock-free structures where they matter, and a mandatory Clang + libc++ C++23
-toolchain with `-Werror`, sanitizers, coverage, and clang-tidy wired in.
+Release notes are in the statusbar umbrella repository, under
+`docs/releases/` (`../docs/releases/` in an umbrella checkout).
 
 ## Quick start
 
 ```bash
-# Local build, then the unit tests, then the functional tests
-# (Clang+libc++ toolchain is mandatory; applied automatically)
+# Build, then the unit tests, then the functional tests
 ./local-build.sh
 # The same without the functional tests, for a host that cannot run them
 STATUSBAR_SKIP_FUNCTIONAL_TESTS=1 ./local-build.sh
 
-# Reproducible Debian .deb in ../deb-output/ (no dependencies)
+# Debian packages in ../deb-output/, built in a container
 ./container-build.sh
 
-# Sanitizers (mutually exclusive — use separate build dirs)
-./local-build.sh -DENABLE_ASAN=ON     # AddressSanitizer
-./local-build.sh -DENABLE_UBSAN=ON    # UndefinedBehaviorSanitizer
-./local-build.sh -DENABLE_TSAN=ON     # ThreadSanitizer
+# A sanitizer build (one per build directory)
+./local-build.sh -DENABLE_ASAN=ON
 ```
-
-No fuzz harnesses live in this package — see `statusbar-crypto` and `statusbar-avb` for those. Standalone build has no `statusbar-*` dependencies. See the sections below for details.
 
 ## Modules
 
-- `args`
-- `benchmark`
-- `bpf`
-- `buffer`
-- `checksum`
-- `colbin`
-- `config`
-- `container`
-- `csv`
-- `ieee`
-- `ip`
-- `itc`
-- `net`
-- `pcap`
-- `realtime`
-- `safe_arith`
-- `secure_random`
-- `sm`
-- `stats`
-- `status`
-- `test`
-- `toml`
-- `tsn`
-- `tui`
+| Module | What it is | Page |
+|---|---|---|
+| `args` | Declarative command-line parsing with shell completion | [ARGS_MODULE.md](docs/ARGS_MODULE.md) |
+| `benchmark` | Micro-benchmark timing and statistics | [BENCHMARK_MODULE.md](docs/BENCHMARK_MODULE.md) |
+| `bpf` | Raw Ethernet capture through a BPF device | [BPF_MODULE.md](docs/BPF_MODULE.md) |
+| `buffer` | Bounds-checked byte buffers and (de)serializers | [BUFFER_MODULE.md](docs/BUFFER_MODULE.md) |
+| `checksum` | Internet checksum and CRC-32 | [CHECKSUM_MODULE.md](docs/CHECKSUM_MODULE.md) |
+| `colbin` | Append-only columnar binary files | [COLBIN_MODULE.md](docs/COLBIN_MODULE.md) |
+| `config` | TOML files and CLI overrides into typed settings | [CONFIG_MODULE.md](docs/CONFIG_MODULE.md) |
+| `container` | Bounded, zero-heap containers and a flat trie | [CONTAINER_MODULE.md](docs/CONTAINER_MODULE.md) |
+| `csv` | RFC 4180 CSV output | [CSV_MODULE.md](docs/CSV_MODULE.md) |
+| `fmt` | Heap-free, compile-time-checked integer and string formatting | [FMT_MODULE.md](docs/FMT_MODULE.md) |
+| `http` | Embedded HTTP/1.1 and WebSocket server | [HTTP_MODULE.md](docs/HTTP_MODULE.md) |
+| `ieee` | Network byte-order integers and IEEE 802 wire structs | [IEEE_MODULE.md](docs/IEEE_MODULE.md) |
+| `ip` | IPv4, IPv6, UDP, ARP, ICMP and IGMP wire structs | [IP_MODULE.md](docs/IP_MODULE.md) |
+| `itc` | Lock-free channels and locks between threads | [ITC_MODULE.md](docs/ITC_MODULE.md) |
+| `logging` | Wait-free logging with formatting on another thread | [LOGGING_MODULE.md](docs/LOGGING_MODULE.md) |
+| `mem` | Allocator-aware `make_unique` and mapped files | [MEM_MODULE.md](docs/MEM_MODULE.md) |
+| `net` | Sockets, raw Ethernet, the reactor, launch time, netlink clients | [NET_MODULE.md](docs/NET_MODULE.md) |
+| `pcap` | pcap and pcapng files, and replay | [PCAP_MODULE.md](docs/PCAP_MODULE.md) |
+| `realtime` | Typed clocks, realtime timers, memory locking | [REALTIME_MODULE.md](docs/REALTIME_MODULE.md) |
+| `safe_arith` | Overflow-checked integer arithmetic | [SAFE_ARITH_MODULE.md](docs/SAFE_ARITH_MODULE.md) |
+| `secure_random` | Random bytes from the operating system | [SECURE_RANDOM_MODULE.md](docs/SECURE_RANDOM_MODULE.md) |
+| `sm` | Compile-time state machines and their text DSL | [SM_MODULE.md](docs/SM_MODULE.md) |
+| `stats` | Descriptive statistics and histograms | [STATS_MODULE.md](docs/STATS_MODULE.md) |
+| `status` | `Status` / `StatusValue`, asserts, the exception boundary | [STATUS_MODULE.md](docs/STATUS_MODULE.md) |
+| `test` | The unit-test framework | [TEST_MODULE.md](docs/TEST_MODULE.md) |
+| `toml` | TOML v1.0 parser | [TOML_MODULE.md](docs/TOML_MODULE.md) |
+| `tsn` | TSN identifiers (`ClockIdentity`, `StreamId`) | [TSN_MODULE.md](docs/TSN_MODULE.md) |
+| `tui` | Terminal raw mode, ANSI escapes, key reads | [TUI_MODULE.md](docs/TUI_MODULE.md) |
 
-`statusbar/sg14/` vendors single-header utilities from the ISO C++
-SG14 Low-Latency study group (`inplace_vector`, `inplace_function`) and
-is not exported as its own CMake target — link consumers transitively.
-
-Per-module overviews and topic guides live under [docs/](docs/README.md).
+`statusbar/sg14/` vendors `inplace_vector` and `inplace_function` from
+the ISO C++ SG14 (low latency) study group; see
+[statusbar/sg14/README.md](statusbar/sg14/README.md). It is not a CMake
+target of its own: consumers get it through the modules that use it.
 
 ## Requirements
 
-- A C++23 toolchain. The bundled toolchain file selects Clang with
-  libc++ (`clang++ -stdlib=libc++`); GCC is not currently tested.
+- Clang with libc++ and C++23, through `cmake/toolchain-clang.cmake`. This
+  is the toolchain the project is built and tested with.
+  `cmake/toolchain-gcc.cmake` (GCC 15 or newer, libstdc++, C++26 by
+  default) and the two aarch64 cross toolchains also exist; see
+  [BUILD_SYSTEM.md](docs/BUILD_SYSTEM.md).
 - CMake 3.31 or newer, Ninja.
-- Linux or macOS host. The `bpf` module has Linux and macOS backends;
-  everything else builds cross-platform.
+- Linux or macOS. On Linux, AF_XDP needs libbpf and libxdp (optional:
+  without them the XDP backend builds as a stub, and
+  `-DSTATUSBAR_ENABLE_XDP=OFF` leaves it out).
+- Linux UAPI headers: core builds against Linux 6.8 headers and newer
+  (Ubuntu 24.04's `linux-libc-dev` works). Some features are compiled in
+  only when the headers have them: AF_XDP launch time needs
+  `XDP_TXMD_FLAGS_LAUNCH_TIME` from Linux 6.15 headers. Debian trixie's
+  own `linux-libc-dev` is 6.12, so the trixie build images install it
+  from trixie-backports.
 
 ## Building
 
-This package has no statusbar dependencies — it builds on its own.
+`./local-build.sh` configures `build/` with the bundled Clang toolchain,
+builds, runs the unit tests (`ctest -LE functional`) and then the
+functional tests (`ctest -L functional`: real sockets, a real kernel).
+A failure in either run fails the script, and
+`STATUSBAR_SKIP_FUNCTIONAL_TESTS=1` leaves the second run out. Extra
+arguments go to the cmake configure step, and the script echoes its
+cmake command so you can copy the flags into an IDE.
 
-**Quick path:** run `./local-build.sh`. It configures, builds, runs the
-unit tests (`ctest -LE functional`) and then the functional tests
-(`ctest -L functional`: real sockets, a real kernel). A failure in
-either run fails the script; `STATUSBAR_SKIP_FUNCTIONAL_TESTS=1` leaves
-the second run out. Extra arguments are forwarded to cmake configure
-(`./local-build.sh -DENABLE_ASAN=ON`). The script echoes its final cmake
-invocation via `set -x` so users configuring an IDE can copy the exact
-flags into their CMake settings.
-
-**Manual / IDE configuration.** The only required flag is the bundled
-toolchain file (Clang + libc++, C++23, `-Werror`):
+By hand, the only required flag is the toolchain file:
 
 ```
 cmake -S . -B build -G Ninja --toolchain cmake/toolchain-clang.cmake
@@ -119,141 +133,64 @@ ctest --test-dir build -LE functional   # unit tests only
 ctest --test-dir build -L functional    # functional tests only
 ```
 
+`./local-build-alternatives.sh` builds and unit-tests two more trees:
+`build-alternatives/` with the non-default platform choices a host can
+compile (`STATUSBAR_ATOMIC64=lock`), and `build-nolog/` with
+`STATUSBAR_LOGGING=OFF`.
+
+[BUILD_SYSTEM.md](docs/BUILD_SYSTEM.md) covers the rest: every CMake
+option, sanitizers (`ENABLE_ASAN`, `ENABLE_UBSAN`, `ENABLE_TSAN`),
+coverage (`ENABLE_COVERAGE` and the `coverage-html` target), the
+clang-tidy target, and the block-statement gate.
+
+## Tests and fuzzing
+
+Unit tests test logic: no socket, no sleep, no real clock. Functional
+tests open real sockets and wait for real time; they build into their
+own binary and carry the ctest label `functional`. See
+[TEST_MODULE.md](docs/TEST_MODULE.md).
+
+The `net` module has five libFuzzer targets for the netlink reply
+parsers: `net_netlink_fuzzer`, `net_netdev_features_fuzzer`,
+`net_dpll_fuzzer`, `net_tc_qdisc_fuzzer` and `net_vlan_link_fuzzer`.
+They build on Linux with Clang, where `ENABLE_FUZZING` is on by default.
+`cmake --build build --target fuzz-smoke` runs each once;
+`fuzz-all` runs them longer against a corpus.
+
 ## Benchmarks
 
-Micro-benchmark executables ship with core:
-
-| Binary | Source | CMake target |
-|---|---|---|
-| `statusbar-buffer-bench` | `statusbar/buffer/buffer_bench_tool.cpp` | `run-buffer-bench` |
-| `statusbar-ieee-bench` | `statusbar/ieee/ieee_bench_tool.cpp` | `run-ieee-bench` |
-
-Run a single bench through CMake (it'll rebuild if stale, then execute):
-
-```
-cmake --build build --target run-buffer-bench
-cmake --build build --target run-ieee-bench
-```
-
-Or directly after a build:
-
-```
-./build/statusbar/buffer/statusbar-buffer-bench
-./build/statusbar/ieee/statusbar-ieee-bench
-```
-
-Each bench prints mean / median / std-dev / min / max / p95 / p99 for every
-named case.
-
-## Coverage
-
-Line/region coverage is wired through LLVM source-based profiling
-(`-fprofile-instr-generate -fcoverage-mapping`). Enable via
-`-DENABLE_COVERAGE=ON`, ideally in a separate build directory:
-
-```
-cmake -S . -B build-cov -G Ninja --toolchain cmake/toolchain-clang.cmake \
-  -DENABLE_COVERAGE=ON
-```
-
-Three CMake custom targets become available after configure (they
-require `llvm-profdata` and `llvm-cov` on `PATH`):
-
-| Target | What it does |
+| Binary | CMake target |
 |---|---|
-| `coverage-collect` | Builds and runs `statusbar_test`, merges `.profraw` into `combined.profdata` |
-| `coverage-report` | Prints a text line-coverage report |
-| `coverage-html`   | Generates an HTML report under `build-cov/coverage/html/` |
+| `statusbar-buffer-bench` | `run-buffer-bench` |
+| `statusbar-ieee-bench` | `run-ieee-bench` |
+| `statusbar-http-bench` | `run-http-bench` |
 
-Each target depends on the previous, so a single invocation runs the
-whole pipeline:
+`cmake --build build --target run-all-benches` runs them all. Each prints
+mean, median, standard deviation, min, max, p95 and p99 per case.
+`statusbar-http-bench --check` is also a functional test that gates
+regressions in optimized builds.
 
-```
-cmake --build build-cov --target coverage-html
-xdg-open build-cov/coverage/html/index.html   # or `open` on macOS
-```
-
-`*_test.cpp` / `test.hpp` files are excluded by default. Override with
-`-DSTATUSBAR_COVERAGE_IGNORE='<regex>'` if you want a different filter.
-
-## Fuzz testing
-
-This package ships no fuzz harnesses of its own.
-
-## Sanitizers
-
-`cmake/sanitizers.cmake` exposes three mutually exclusive sanitizer options.
-Use a **separate build directory per sanitizer** — the instrumentation
-flags change ABI / runtime expectations:
-
-```
-cmake -S . -B build-asan -G Ninja --toolchain cmake/toolchain-clang.cmake \
-  -DENABLE_ASAN=ON
-cmake --build build-asan
-ctest --test-dir build-asan
-```
-
-| Option | Adds | Use for |
-|---|---|---|
-| `-DENABLE_ASAN=ON`  | `-fsanitize=address`                       | Out-of-bounds, use-after-free, leaks |
-| `-DENABLE_UBSAN=ON` | `-fsanitize=undefined -fno-sanitize-recover` | Integer overflow, alignment, UB |
-| `-DENABLE_TSAN=ON`  | `-fsanitize=thread`                        | Data races (useful for SPSC + triple-buffer code) |
-
-Enabling more than one of the three at configure time is a hard error.
-
-## Static analysis (clang-tidy)
-
-Two modes are available:
-
-**In-compile** — `clang-tidy` runs as part of every translation unit:
-
-```
-cmake -S . -B build-tidy -G Ninja --toolchain cmake/toolchain-clang.cmake \
-  -DENABLE_CLANG_TIDY=ON
-cmake --build build-tidy
-```
-
-Slow (every TU lints), but findings show up alongside the compile output.
-
-**Separate aggregate run** — runs `clang-tidy` in parallel against the
-existing build's `compile_commands.json`:
-
-```
-cmake --build build                         # normal build first
-cmake --build build --target clang-tidy     # runs against build/compile_commands.json
-```
-
-The `clang-tidy` target uses `cmake/run-clang-tidy-all.sh` to fan out
-across cores (8 jobs by default), skips `*_test.cpp` / `*_tool.cpp` /
-`*_example.cpp` / `*_fuzzer.cpp`, and writes combined findings to
-`build/clang-tidy-findings.txt`. The `.clang-tidy` config at the
-submodule root drives check selection.
-
-## Installing
+## Installing and packaging
 
 ```
 cmake --install build --prefix <prefix>
-```
-
-## Packaging
-
-A standalone build configures CPack — TGZ and ZIP archives on every
-platform, plus DEB and (when `rpmbuild` is present) RPM on Linux.
-Run `cpack` from the build directory:
-
-```
 cd build && cpack
 ```
 
-This produces `statusbar-core` (runtime: tools) and `statusbar-core-dev` / `-devel` (headers, static libraries, CMake config, and `statusbar-core-functional-test`: the functional tests built to run on a target, with their data files).
+A standalone build configures CPack: TGZ and ZIP everywhere, plus DEB
+and (when `rpmbuild` is present) RPM on Linux. It produces
+`statusbar-core` (the tools) and `statusbar-core-dev` / `-devel`
+(headers, static libraries, the CMake package, and
+`statusbar-core-functional-test`, the functional tests built to run on a
+target, with their data files).
 
-### Reproducible Debian packages
-
-`./container-build.sh` builds this package's `.deb`s inside a Debian
-container — no local toolchain needed. Output lands in `../deb-output/`
-(override with `DEB_OUTPUT`); the base image is configurable with
-`DEBIAN_VERSION=...`. `statusbar-core` has no `statusbar-*` dependencies,
-so the standalone command needs nothing else.
+`./container-build.sh` builds the `.deb`s in a Debian container, with no
+local toolchain needed. Output goes to `../deb-output/` (`DEB_OUTPUT`
+overrides). `DEBIAN_VERSION` picks the base image (trixie by default),
+`TARGET_PLATFORM` the architecture (`linux/arm64` by default), and
+`STATUSBAR_TOOLCHAIN=gcc` builds with GCC on a forky base.
+`scripts/container-build-cross.sh` cross-compiles the arm64 package in a
+native amd64 container instead of under emulation.
 
 ## License
 
