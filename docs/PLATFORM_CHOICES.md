@@ -1,3 +1,5 @@
+[← back to docs index](README.md)
+
 # Platform choices
 
 Some things core does differently on different platforms: how a clock is
@@ -5,9 +7,15 @@ read, how a stop request wakes a sleeping thread, what a raw Ethernet socket
 is. For each, there is one portable header and one source file per way of
 doing it, and a CMake cache option picks the file the build compiles. The
 default choice's file has the plain name, `<name>.cpp`; each other choice's
-is `<name>_<choice>.cpp`, beside it. No source tests an operating system's
-macro to choose. `cmake/platform_choices.cmake` declares the options; `module.cmake`
-includes it for every package.
+is `<name>_<choice>.cpp`, beside it. None of these five choices is made by
+testing an operating system's macro. `cmake/platform_choices.cmake` declares
+the options; `module.cmake` includes it for every package.
+
+The options cover only the capabilities in the table below. Other sources
+still test `__linux__` or `__APPLE__` where a system interface differs (the
+netlink clients, AF_XDP and the other raw-socket backends, socket options,
+realtime scheduling, file mapping). A new platform-dependent capability that
+a non-POSIX platform needs belongs here as an option instead.
 
 | Option | Choices (default first) | Files |
 | --- | --- | --- |

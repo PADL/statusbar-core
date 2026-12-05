@@ -37,7 +37,7 @@ modules.
 - `ClockIdentity` — IEEE 802.1AS 8-byte clock id, derived from `ieee::IeeeOrderedUInt<uint64_t>`; construct from `uint64_t`, eight bytes, `ieee::Eui64`, or via `from_eui48()` (modified-EUI-64); exposes `is_set()`, `to_uint64()`, `to_eui64()`.
 - `StreamId` — 802.1Q stream identifier; `ieee::Eui48` system address paired with `uint16_t` unique id. `is_set()`, `to_uint64()` / `from_uint64()`, `increment_unique_id()`, defaulted `<=>`.
 - `TsnError` — enum of MRP/MSRP/MVRP failure modes; integrates with `std::error_code` via `tsn_error_category()` and `make_error_code(TsnError)`.
-- `kGrandmasterTaiFromGps`, `kGrandmasterTaiFromGalileo`, `kGrandmasterTaiFromGlonass`, `kGrandmasterTaiFromBeiDou`, `kGrandmasterTaiFromQzss`, `kGrandmasterTaiFromGnssUnspecified`, `kGrandmasterTaiFromNationalLab` — `ClockIdentity` sentinels; `is_well_known_grandmaster()` predicate.
+- `GRANDMASTER_TAI_FROM_GPS`, `GRANDMASTER_TAI_FROM_GALILEO`, `GRANDMASTER_TAI_FROM_GLONASS`, `GRANDMASTER_TAI_FROM_BEIDOU`, `GRANDMASTER_TAI_FROM_QZSS`, `GRANDMASTER_TAI_FROM_GNSS_UNSPECIFIED`, `GRANDMASTER_TAI_FROM_NATIONAL_LAB` — `ClockIdentity` sentinels; `is_well_known_grandmaster()` predicate.
 - `to_string` / `from_string` (tag-pointer overloads) plus tag-free `clock_identity_from_string` / `stream_id_from_string` returning `std::optional`.
 - `format_to(out, ClockIdentity)` / `format_to(out, StreamId)` — `<format>`-based output (`aa:bb:cc:dd:ee:ff:gg:hh` and `aa:bb:cc:dd:ee:ff:0001`).
 
@@ -74,7 +74,7 @@ int main()
 - `statusbar/tsn/tsn_clock_identity.hpp` — `ClockIdentity` plus its `wire_size` / `can_load` / `can_store` / `load_unchecked` / `store_unchecked` / `load` / `store` and the string conversions.
 - `statusbar/tsn/tsn_stream_id.hpp` — `StreamId` with the same serialization surface, string conversions, and `config_parse` / `config_format` ADL hooks.
 - `statusbar/tsn/tsn_error.hpp` — `TsnError`, `TsnErrorCategory`, `tsn_error_category()`, `make_error_code(TsnError)`, `tsn_error_name`.
-- `statusbar/tsn/tsn_well_known_grandmasters.hpp` — the seven `kGrandmasterTaiFrom*` constants and `is_well_known_grandmaster()`.
+- `statusbar/tsn/tsn_well_known_grandmasters.hpp` — the seven `GRANDMASTER_TAI_FROM_*` constants and `is_well_known_grandmaster()`.
 - `statusbar/tsn/tsn_clock_identity_format.hpp` — `format_to(out, ClockIdentity)`; include only when you need `<format>`.
 - `statusbar/tsn/tsn_stream_id_format.hpp` — `format_to(out, StreamId)`; include only when you need `<format>`.
 - `statusbar/tsn/tsn_format.hpp` — header that combines `tsn.hpp` with both `_format` headers.

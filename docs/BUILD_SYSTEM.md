@@ -2,51 +2,63 @@
 
 # Build system
 
-The `cmake/` directory holds seven reusable `.cmake` scripts plus one
-package-specific template. The scripts — `toolchain-clang.cmake`,
-`toolchain-clang-aarch64.cmake` (cross-compile variant: same Clang +
-libc++ setup targeting aarch64-linux-gnu with multiarch
-`find_root_path` / `PKG_CONFIG_LIBDIR` handling), `module.cmake`,
-`sanitizers.cmake`, `coverage.cmake`, `fuzzing.cmake`, and
-`clang_tidy.cmake` — are reusable build scripts, as are
-`build_switches.cmake`, `platform_choices.cmake` (see
-[PLATFORM_CHOICES.md](PLATFORM_CHOICES.md)) and `logging.cmake`
-(`STATUSBAR_LOGGING`, below).
-`statusbar-coreConfig.cmake.in` is this package's `find_package`
-template. Several helper shell scripts (`coverage-*.sh`,
-`run-clang-tidy*.sh`, `fuzz-*.sh`) back the custom targets those
-scripts register.
+TL;DR: configure with `--toolchain cmake/toolchain-clang.cmake`, and
+everything else comes from `cmake/module.cmake`, which every package
+includes. This page is the reference for what the files in `cmake/`
+provide, every option they declare, and the house checks that run beside
+the build.
 
-`toolchain-clang.cmake` is mandatory: it pins Clang + libc++ and C++23.
-A build with the default compiler or stdlib will not work. The
-toolchain file itself transitively `include()`s the sanitizer,
-coverage, and fuzzing scripts, so passing
-`--toolchain cmake/toolchain-clang.cmake` is all that is needed to wire
-them up.
+The `cmake/` directory holds:
+
+| File | What it is |
+|---|---|
+| `toolchain-clang.cmake` | The toolchain the project is built and tested with: Clang, libc++, C++23. |
+| `toolchain-clang-aarch64.cmake` | The same, cross-compiling for aarch64-linux-gnu (multiarch `find_root_path` and `PKG_CONFIG_LIBDIR`). |
+| `toolchain-gcc.cmake` | GCC 15 or newer with libstdc++, C++26 by default. |
+| `toolchain-gcc-aarch64.cmake` | The GCC toolchain with Debian's aarch64-linux-gnu cross compiler. |
+| `module.cmake` | `statusbar_add_module()`, and the `include()` of every script below. |
+| `build_switches.cmake` | Whole-build switches: no exceptions, hardened asserts, qdisc bypass. |
+| `sanitizers.cmake`, `coverage.cmake`, `fuzzing.cmake`, `clang_tidy.cmake` | Analysis options and their custom targets. |
+| `platform_choices.cmake` | Which source file each platform-dependent capability compiles; see [PLATFORM_CHOICES.md](PLATFORM_CHOICES.md). |
+| `logging.cmake` | `STATUSBAR_LOGGING`, logging compiled in or out. |
+| `embed_file.cmake` | Script mode: write a file's bytes as a C++ source. |
+| `statusbar-coreConfig.cmake.in` | This package's `find_package` template. |
+| `coverage-*.sh`, `run-clang-tidy*.sh`, `fuzz-*.sh`, `sm-docs-render.sh` | The scripts behind the custom targets. |
+| `tests/` | A test of `statusbar_package_install_export()`'s installed header root. |
+
+`module.cmake` includes `build_switches.cmake`, `sanitizers.cmake`,
+`coverage.cmake`, `fuzzing.cmake` and `clang_tidy.cmake` (under a guard,
+so an outer aggregate build that already included them does not include
+them twice), then `platform_choices.cmake` and `logging.cmake`. The
+toolchain files only pick the compiler and its flags, so a package
+configures under any toolchain file, or none, as an IDE that opens one
+package needs.
 
 The aggregate-build mechanics (`STATUSBAR_AGGREGATE_BUILD`,
 `find_package` redirects, the unified `statusbar_test` binary) are
-summarised in the "Aggregate-build interaction" section at the bottom
-of this file. The rest of this document is the reference for what the
-cmake scripts themselves provide.
+summarised in "Aggregate-build interaction" at the bottom of this page.
 
 ## `toolchain-clang.cmake`
 
-The mandatory toolchain file. Pass it as
+The toolchain to use. Pass it as
 `--toolchain cmake/toolchain-clang.cmake` (or set
-`CMAKE_TOOLCHAIN_FILE`). Guarded against re-processing via
-`_STATUSBAR_TOOLCHAIN_LOADED`.
+`CMAKE_TOOLCHAIN_FILE`). Guarded against re-processing in one configure
+pass by `STATUSBAR_TOOLCHAIN_LOADED`, a directory-scope variable shared
+with the GCC toolchain: exactly one of the two is loaded in a build tree.
 
-**Compiler resolution.** On macOS, the LLVM prefix comes from the
-`LLVM_PATH` environment variable. On Linux, the script runs
-`readlink -f /usr/bin/clang` and walks two directories up to find the
-LLVM prefix (e.g. `/usr/bin/clang` → `/usr/lib/llvm-19/bin/clang` →
-prefix `/usr/lib/llvm-19`). `CMAKE_C_COMPILER` and `CMAKE_CXX_COMPILER`
-are then set to `<prefix>/bin/clang` and `<prefix>/bin/clang++`.
+**Compiler resolution.** The LLVM prefix (`CMAKE_LLVM_PATH`) is, in
+order: the `LLVM_PATH` environment variable; else `clang` found by
+`find_program`, looking first in the Homebrew LLVM prefixes
+(`/opt/homebrew/opt/llvm`, `/usr/local/opt/llvm`) and then on `PATH`,
+resolved through its symlinks and walked back two directories (so
+`/usr/bin/clang` -> `/usr/lib/llvm-19/bin/clang` gives
+`/usr/lib/llvm-19`); else `/usr`. `CMAKE_C_COMPILER` and
+`CMAKE_CXX_COMPILER` are then `<prefix>/bin/clang` and
+`<prefix>/bin/clang++`. A fresh Mac with only the Command Line Tools
+configures with no environment at all.
 
 **ccache.** Auto-detected via `find_program`. If present, set as
-`CMAKE_C_COMPILER_LAUNCHER` and `CMAKE_CXX_COMPILER_LAUNCHER` — speeds
-up rebuilds across build variants.
+`CMAKE_C_COMPILER_LAUNCHER` and `CMAKE_CXX_COMPILER_LAUNCHER`.
 
 **Language standard.** C++23 with extensions off:
 `CMAKE_CXX_STANDARD=23`, `CMAKE_CXX_STANDARD_REQUIRED=ON`,
@@ -67,7 +79,9 @@ valid strings are `Debug`, `Release`, `RelWithDebInfo`, `MinSizeRel`.
 **Flags.** `-stdlib=libc++ -fstack-protector-strong` are appended to
 `CMAKE_CXX_FLAGS`. `-Wno-c23-extensions` is also added so C23 extensions
 pass in C++23 mode (the BPF object was once pulled in with `#embed`; it is
-now a generated source, see `cmake/embed_file.cmake`). Per-config:
+now a generated source, see `embed_file.cmake`). On an x86 target
+`-mavx2 -mfma` are added unless `ENABLE_AVX` is off; aarch64 needs no
+flag, as NEON is part of ARMv8. Per-config:
 
 | Build type       | Flags                  |
 |------------------|------------------------|
@@ -85,26 +99,67 @@ automatic libc++/libstdc++ ABI-mismatch guard.
 - *macOS:* `CMAKE_OSX_DEPLOYMENT_TARGET=14.0`. If `CMAKE_OSX_SYSROOT`
   is unset, the script runs `xcrun --show-sdk-path` and adds the
   result via `-isysroot` to `CMAKE_CXX_FLAGS`.
-- *Linux:* `--rtlib=compiler-rt` is appended to
-  `CMAKE_EXE_LINKER_FLAGS`. Debian's default runtime (libgcc) lacks
-  `__muloti4`, needed for UBSan-instrumented `__int128` arithmetic on
-  aarch64.
-
-Architecture-specific SIMD flags are *not* set here. They live in each
-package's root `CMakeLists.txt` after `project()`, where
-`CMAKE_SYSTEM_PROCESSOR` is available.
+- *Linux:* `--rtlib=compiler-rt` is appended to the linker flags.
+  Debian's default runtime (libgcc) lacks `__muloti4`, needed for
+  UBSan-instrumented `__int128` arithmetic on aarch64.
 
 **Options provided by this file.**
 
-| Option                       | Default | Effect                                       |
-|------------------------------|---------|----------------------------------------------|
-| `ENABLE_CLANG_TIDY`          | `OFF`   | Sets `CMAKE_CXX_CLANG_TIDY` to clang-tidy.   |
-| `ENABLE_WARNINGS_AS_ERRORS`  | `ON`    | Adds `-Werror` to `CMAKE_CXX_FLAGS`.         |
+| Option                       | Default  | Effect |
+|------------------------------|----------|--------|
+| `ENABLE_CLANG_TIDY`          | `OFF`    | Sets `CMAKE_CXX_CLANG_TIDY`, so clang-tidy runs in every compile. |
+| `ENABLE_WARNINGS_AS_ERRORS`  | `ON`     | Adds `-Werror`. Turn it off on a compiler other than the pinned one. |
+| `ENABLE_AVX`                 | `ON`     | The AVX2/FMA baseline on x86 targets; no effect elsewhere. |
+| `ENABLE_STATIC_CXX_RUNTIME`  | `OFF`    | Links the C++ runtime statically into executables (`-static-libstdc++ -static-libgcc`), so a package does not depend on the target's libc++ or libstdc++. About 1.4 MB per executable. Executables only: every statusbar module is a static library. |
+| `STATUSBAR_STATIC_UNWINDLIB` | `libgcc` | With a static runtime on Linux, the unwinder passed as `--unwindlib=`: `libgcc` (what Debian's clang takes by itself) or `libunwind`, for a clang built with no libgcc. |
 
-**Transitive includes.** At the bottom, `toolchain-clang.cmake`
-includes `sanitizers.cmake`, `coverage.cmake`, `fuzzing.cmake`, and
-`clang_tidy.cmake`. Their options become available without any extra
-`include()` from the project.
+## `toolchain-gcc.cmake` and the cross toolchains
+
+`toolchain-gcc.cmake` is a sibling of the Clang toolchain, picked per
+build directory: libstdc++ and libc++ objects cannot be mixed, so a GCC
+build needs its own tree. Its compiler is, in order: a
+`CMAKE_CXX_COMPILER` already set; the `CXX` / `CC` environment variables
+(Debian ships versioned binaries, so `CXX=g++-16` works); `GCC_PATH`, a
+prefix holding `bin/gcc` and `bin/g++`; else `g++` on `PATH`. It stops at
+configure with a clear message on a GCC older than 15.
+
+It defaults to C++26 (`STATUSBAR_CXX_STANDARD`, `23` or `26`; the
+per-module `cxx_std_23` is a floor, not a ceiling). It drops
+`-stdlib=libc++` and `--rtlib=compiler-rt`, and has the same
+`ENABLE_WARNINGS_AS_ERRORS`, `ENABLE_AVX` and `ENABLE_STATIC_CXX_RUNTIME`
+options. GCC has no `-fsanitize=fuzzer` and no LLVM source-based
+coverage, so `ENABLE_FUZZING` and `ENABLE_COVERAGE` are refused at
+configure time. The XDP filter object is still compiled with
+`clang -target bpf`, so a GCC build needs clang installed for that one
+file.
+
+`toolchain-clang-aarch64.cmake` and `toolchain-gcc-aarch64.cmake` wrap
+the two native files and add only the cross-targeting: aarch64 Linux,
+the multiarch `:arm64` library paths, and for GCC the cross compiler
+named with `STATUSBAR_CROSS_GCC_SUFFIX` (default `-16`). Clang
+cross-compiles with its one multi-target driver; GCC needs Debian's
+separate `g++-<version>-aarch64-linux-gnu`.
+
+The container builds pick the toolchain with `STATUSBAR_TOOLCHAIN`
+(`clang`, the default, or `gcc`); a GCC image uses a forky base, as
+trixie stops at g++-14, and links the C++ runtime statically by default.
+
+## `build_switches.cmake` and the package options
+
+Switches that inject a global compile flag or definition, so each is
+declared once at the widest scope of a build. `module.cmake` includes
+the file.
+
+| Option | Default | Effect |
+|---|---|---|
+| `ENABLE_NO_EXCEPTIONS` | `OFF` | Builds the libraries and tools with `-fno-exceptions`. Error paths go through `throw_or_abort()` (see [STATUS_MODULE.md](STATUS_MODULE.md)), which logs and calls `std::terminate()` instead. The unit-test and functional-test binaries are not built, as their assertions need exceptions. |
+| `ENABLE_HARDENING` | `OFF` | Defines `STATUSBAR_HARDENED`, so `STATUSBAR_ASSERT()` traps on a violated precondition in every build type instead of becoming `[[assume]]` in release. |
+| `ENABLE_PACKET_QDISC_BYPASS` | `ON` | Opted-in raw TX sockets use `PACKET_QDISC_BYPASS`, which lowers stream TX latency and hides that egress from local capture. `OFF` defines `STATUSBAR_NO_QDISC_BYPASS`: all TX goes through the qdisc layer, and `RawnetContext` sockets open promiscuous, for a node that captures or monitors its own traffic. |
+
+Core's own top-level `CMakeLists.txt` adds two dependency opt-outs:
+`STATUSBAR_ENABLE_BPF` (`ON`; the `bpf` module) and
+`STATUSBAR_ENABLE_XDP` (`ON`; AF_XDP in `net`, which needs libbpf and
+libxdp on Linux).
 
 ## `module.cmake` — `statusbar_add_module()`
 
@@ -133,7 +188,11 @@ For non-`INTERFACE` modules, a static library is created with C++23 as
 a `PUBLIC` compile feature, extensions off, and an include directory
 of `PROJECT_SOURCE_DIR` at build time / `CMAKE_INSTALL_INCLUDEDIR` at
 install time (so consumers include as `statusbar/<module>/...`).
-`DEPS` link PUBLIC; `PRIVATE_DEPS` link PRIVATE.
+`DEPS` link PUBLIC; `PRIVATE_DEPS` link PRIVATE. In core, every target
+also carries `STATUSBAR_GENERATED_INCLUDE_DIR` (`<build>/generated`),
+the include root of generated headers such as
+`statusbar/logging/logging_config.hpp`
+(`statusbar_generated_includes()`).
 
 For `INTERFACE` modules, an INTERFACE library is created with the same
 include layout. `PRIVATE_DEPS` does not apply. The target is still
@@ -161,7 +220,8 @@ The functional binary is not built under `ENABLE_NO_EXCEPTIONS`. See
 package-level CMakeLists reads it for its install set. Under an
 aggregate build, an outer project reads the accumulated set instead.
 
-**Worked example.** From `core/statusbar/buffer/CMakeLists.txt`:
+**Worked example.** From `core/statusbar/buffer/CMakeLists.txt`
+(test list shortened):
 
 ```cmake
 statusbar_add_module(
@@ -174,15 +234,12 @@ statusbar_add_module(
   TESTS
   buffer_basic_test.cpp
   buffer_builder_test.cpp
-  buffer_compiled_test.cpp
-  buffer_deserializer_test.cpp
-  buffer_protocol_test.cpp
-  buffer_traits_test.cpp)
+  span_utils_test.cpp)
 ```
 
 The result: a static `statusbar-buffer` library aliased as
 `statusbar::buffer`, linking publicly against `statusbar-status`, with
-six test files registered into `STATUSBAR_TEST_FILES`.
+each test file registered into `STATUSBAR_TEST_FILES`.
 
 See "Aggregate-build interaction" below for the contract an
 aggregate-build consumer uses to read `STATUSBAR_TEST_FILES` and
@@ -190,7 +247,7 @@ aggregate-build consumer uses to read `STATUSBAR_TEST_FILES` and
 
 ## `sanitizers.cmake`
 
-Options for Clang sanitizers. Pulled in by the toolchain file.
+Options for the sanitizers. Included by `module.cmake`.
 
 | Option         | Default | Adds to `CMAKE_CXX_FLAGS`                                 | Adds to linker          |
 |----------------|---------|-----------------------------------------------------------|-------------------------|
@@ -209,7 +266,7 @@ Configure separate build dirs (e.g. `build-asan/`, `build-ubsan/`,
 
 ## `coverage.cmake`
 
-LLVM source-based coverage. Pulled in by the toolchain file.
+LLVM source-based coverage. Included by `module.cmake`.
 
 | Option            | Default | Effect                                                              |
 |-------------------|---------|---------------------------------------------------------------------|
@@ -227,14 +284,23 @@ the script registers three chained custom targets backed by
 | `coverage-report`  | Prints a text line-coverage report                                      |
 | `coverage-html`    | Generates an HTML report under `<build>/coverage/html/`                 |
 
-Each depends on the previous, so `cmake --build build-cov --target
-coverage-html` runs the whole pipeline (see the README's Coverage
-section for the full walkthrough).
+Each depends on the previous, so one target runs the whole pipeline.
+Use a build directory of its own:
+
+```
+cmake -S . -B build-cov -G Ninja --toolchain cmake/toolchain-clang.cmake \
+  -DENABLE_COVERAGE=ON
+cmake --build build-cov --target coverage-html
+open build-cov/coverage/html/index.html     # xdg-open on Linux
+```
+
+`*_test.cpp` and `test.hpp` are left out of the report by default;
+`-DSTATUSBAR_COVERAGE_IGNORE='<regex>'` sets another filter.
 
 ## `fuzzing.cmake`
 
-libFuzzer support via Clang's built-in `-fsanitize=fuzzer`. Pulled in
-by the toolchain file.
+libFuzzer support via Clang's built-in `-fsanitize=fuzzer`. Included
+by `module.cmake`.
 
 | Option           | Default                                        | Effect                                                           |
 |------------------|------------------------------------------------|------------------------------------------------------------------|
@@ -265,6 +331,109 @@ through the linker.
 `-fsanitize=fuzzer` itself is always available with Clang and is
 compatible with `-stdlib=libc++`, so no separate libFuzzer detection
 is needed.
+
+`statusbar_register_fuzz_targets()` adds two custom targets, both of
+which find every `*_fuzzer` executable in the build tree:
+`fuzz-smoke` runs each once on a random 256-byte seed, and `fuzz-all`
+runs each for longer against a corpus kept under
+`<build>/fuzz/corpus/<fuzzer>/` (on macOS, which has no libFuzzer
+driver, a batch of random inputs under ASan and UBSan instead). Core's
+fuzzers are the five netlink parsers in `net`, built on Linux only.
+
+## `clang_tidy.cmake`
+
+clang-tidy in two forms. `ENABLE_CLANG_TIDY=ON` (a toolchain option,
+above) runs it inside every compile: slow, but the findings sit beside
+the compiler's. The aggregate `clang-tidy` target runs it in parallel
+over an existing build's `compile_commands.json`:
+
+```
+cmake --build build                         # a normal build first
+cmake --build build --target clang-tidy
+```
+
+`statusbar_register_clang_tidy_target()` adds the target when it finds
+`clang-tidy` (the toolchain's own first, from `CMAKE_LLVM_PATH`, since
+one from another LLVM generation gives noisy findings) and `python3`.
+`run-clang-tidy-all.sh` runs 8 jobs, skips `*_test.cpp`, `*_tool.cpp`,
+`*_example.cpp` and `*_fuzzer.cpp`, and writes the findings to
+`<build>/clang-tidy-findings.txt`. The `.clang-tidy` file at the package
+root picks the checks.
+
+The same file builds the house check, `statusbar-block-statements`, as
+a clang-tidy plugin (the `statusbar-tidy-block-statements` target, not
+built by default; the aggregate target depends on it). It is compiled
+against the headers of the very clang-tidy that will load it, found from
+that binary's prefix, since a plugin built for another LLVM does not
+load, and against LLVM's own standard library rather than libc++. Those
+headers ship apart from clang-tidy (`libclang-tidy-dev` on Debian,
+`clang-tools-extra-devel` on Fedora); without them the configure prints
+one line and goes on without the plugin.
+
+## The block-statement gate
+
+`statusbar-block-statements` counts the statements written directly
+inside each `{ ... }` block and reports a block with more than
+`MaxStatements` (default 4). A nested block counts as one statement of
+its parent, so the measure is how much happens at one level;
+`readability-function-size` already bounds a function's total size. The
+diagnostic sits on the opening brace. Three things are exempt: a
+`switch` body (one block holding every case), a compiler-written member
+body (an implicit or defaulted function), and `*_test.cpp` /
+`*_fuzzer.cpp`, which are lists of cases.
+
+`check-block-statements.sh`, at core's root, is the gate. It fails only
+on a flagged block whose lines the change touches, so the rule can apply
+to an existing tree: the tree improves where it is worked on and blocks
+nobody anywhere else. It enforces `STATUSBAR_BLOCK_STATEMENTS_MAX`
+(default 6), above the check's 4, so the warning shows on the way past
+before the gate bites.
+
+```
+sh core/check-block-statements.sh                  # the staged C++ (the pre-commit hook)
+sh core/check-block-statements.sh --since main     # everything changed since a ref
+sh core/check-block-statements.sh a.cpp b.hpp      # these files, every line
+```
+
+It checks the repository the caller stands in, so core's copy serves
+every package, and it lints what the change holds (the staged blob, not
+the working tree) with the flags `compile_commands.json` records. A
+header is linted through a one-line file that includes it. The umbrella's
+`install-hooks.sh` writes a pre-commit hook that runs it.
+
+The fix for a flagged block is to split it: move a step into a function
+of its own. A suppression goes on the opening brace's line and must
+give a reason
+(`{  // NOLINT(statusbar-block-statements) <reason>`); a bare `NOLINT`
+on a touched line fails the gate, though clang-tidy itself would honour
+it.
+
+When the tools are missing (no plugin, no `compile_commands.json`, a
+clang-tidy that cannot load the plugin) the gate exits 0 and prints a
+line that begins `NOT CHECKED`; `STATUSBAR_BLOCK_STATEMENTS_STRICT=1`
+makes that a failure. Before it looks at any file it runs the plugin on
+a block over the limit, and fails if nothing is reported: a plugin built
+for one LLVM can load into another, list its check and count nothing.
+`STATUSBAR_BUILD_DIR`, `STATUSBAR_TIDY_PLUGIN` and `CLANG_TIDY_EXE`
+override what it finds. `tidy/run-tidy-tests.sh` asserts the exact
+lines the plugin reports against fixtures holding one case per
+exemption.
+
+## `embed_file.cmake`
+
+Run in script mode, it writes a C++ source holding the bytes of a file:
+
+```
+cmake -DINPUT=<file> -DOUTPUT=<file.cpp> -DSYMBOL=<name> -P embed_file.cmake
+```
+
+The source defines `extern unsigned char const <SYMBOL>[]` and
+`extern unsigned int const <SYMBOL>_len`. `net` embeds the compiled XDP
+filter object this way. The bytes are spelled out rather than pulled in
+with C23 `#embed` because a compiler cache keys on the preprocessed
+source and the files it names, and `#embed` names its file nowhere the
+cache looks: a changed object behind an unchanged `.cpp` came back from
+the cache with the old bytes. A generated source changes with its input.
 
 ## `logging.cmake`
 

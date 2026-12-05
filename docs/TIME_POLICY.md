@@ -74,11 +74,16 @@ The surface a told function presents:
   (`last_event_time_`) and tells it to each hook, so `on_connect(idx,
   stream, mac, now)`, `on_talker_listener(id, ready, now)`,
   `AemCommandResult::at` all carry the receive or tick that caused them.
-- **A wake is told on every clock its consumer needs.** A timer reports
-  its wake as `TimerWakeInfo{actual_time (GptpClock0::time_point), actual_raw
-  (MonotonicRawClock::time_point)}`, with `actual_time_ns()` for the bare count; the media tick tells gPTP to the
-  talkers and RAW to the transmit gate and the RX drain, and nothing under
-  it reads a clock.
+- **A wake is told on every clock its consumer needs.** Core's timer
+  reports each wake as a `realtime::TimerEvent<ClockT>`: the
+  `scheduled_time` on the schedule's clock, the wake `error`,
+  `wake_count` and `skipped_counts`, `wake_raw` (the
+  `CLOCK_MONOTONIC_RAW` instant the callback was entered), and the
+  schedule's `accuracy` and timeline `epoch`. avb's media tick builds
+  its own `TimerWakeInfo{actual_time (GptpClock0::time_point),
+  actual_raw (MonotonicRawClock::time_point)}` from that and tells gPTP
+  to the talkers and RAW to the transmit gate and the RX drain, and
+  nothing under it reads a clock.
 - **Control-plane adapters take the reactor's count.** `net::Pollable`
   hands `on_ready(int64_t now_ns)` / `tick(int64_t now_ns)` on the reactor's
   `steady_clock`; a handler wraps that once into `sm::TimePoint` at its

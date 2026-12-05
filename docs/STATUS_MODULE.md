@@ -75,12 +75,80 @@ Status configure(std::string_view port_str)
 
 ## Headers
 
-- `statusbar/status/status.hpp` — the only header. This is what consumers should `#include`.
+- `statusbar/status/status.hpp` — `Status`, `StatusValue<T>`, `success`, `failure`, `forward_failure`. What most code includes.
+- `statusbar/status/throw_or_abort.hpp` — `throw_or_abort()`, the one place an error value becomes a fatal failure.
+- `statusbar/status/catch_or_status.hpp` — `catch_or_status()` and `run_guarded()`, the way back from an exception to an error value.
+- `statusbar/status/statusbar_assert.hpp` — `STATUSBAR_ASSERT(expr)`, a checked precondition that is also an optimizer hint.
+
+## Exceptions and asserts
+
+The library compiles and runs with or without C++ exceptions
+(`ENABLE_NO_EXCEPTIONS`, see [BUILD_SYSTEM.md](BUILD_SYSTEM.md)). Two
+headers hold every `__cpp_exceptions` switch, so no other code writes
+`throw` or `try`:
+
+- **`throw_or_abort(ec, context)`** turns an error into a fatal failure.
+  With exceptions it throws `std::system_error(ec, context)`, which a
+  caller may catch. Without them it prints `fatal: <context>: <message>`
+  to stderr and calls `std::terminate()`, so an integrator can install a
+  `std::set_terminate()` handler (a watchdog reset, a crash capture).
+  Overloads take a `std::error_code`, a `std::errc`, or the
+  `std::unexpected` that `failure(...)` returns. It is `[[noreturn]]`.
+- **`catch_or_status(fn, ec_on_exception)`** calls `fn`, which returns a
+  `Status` or `StatusValue<T>`, and is `noexcept`: a
+  `std::system_error` that escapes `fn` comes back as `failure(e.code())`,
+  so an error that `throw_or_abort` threw round-trips to the same code,
+  and any other exception comes back as `ec_on_exception` (a
+  `std::error_code` or a `std::errc`). Without exceptions it just calls
+  `fn`.
+- **`run_guarded(thread_name, fn)`** is for every thread entry point. An
+  exception that escapes a thread's function calls `std::terminate()`,
+  and there is no caller to catch it; `run_guarded` catches it, prints
+  `<thread_name> exited via exception: <what>` with `fprintf` (which
+  cannot throw), and lets the thread end.
+
+```cpp
+#include "statusbar/status/catch_or_status.hpp"
+#include "statusbar/status/throw_or_abort.hpp"
+
+#include <thread>
+
+auto load_config() -> statusbar::Status;  // may throw from a third-party parser
+
+void run_worker()
+{
+    std::thread worker{[] {
+        statusbar::run_guarded("worker", [] {
+            auto const loaded = statusbar::catch_or_status(load_config, std::errc::io_error);
+            if (!loaded) {
+                statusbar::throw_or_abort(loaded.error(), "load_config");
+            }
+        });
+    }};
+    worker.join();
+}
+```
+
+**`STATUSBAR_ASSERT(expr)`** states a precondition. It has three modes:
+
+| Build | What it does |
+|---|---|
+| Debug (no `NDEBUG`) | `assert(expr)`, then `[[assume(expr)]]`. |
+| Release (`NDEBUG`) | `[[assume(expr)]]` only: the compiler may rely on `expr` and never evaluates it. A violation is undefined behaviour. |
+| Hardened (`ENABLE_HARDENING`, which defines `STATUSBAR_HARDENED`) | A real check that calls `__builtin_trap()` on a violation, in every build type. |
+
+The `[[assume]]` in the first two modes makes clang check that `expr`
+has no side effects (`-Wassume`, an error under
+`ENABLE_WARNINGS_AS_ERRORS`), so a predicate cannot change state in debug
+and vanish in release. The macro is variadic, so a predicate with a
+comma inside template arguments (`STATUSBAR_ASSERT(check<A, B>(x))`)
+works. The "unchecked" helpers across the library use it: their callers
+check first.
 
 ## Dependencies
 
 - **Statusbar modules:** none. `status` is the leaf of the dependency graph; every other module depends on it.
-- **System / external:** `<expected>`, `<system_error>`, `<type_traits>`, `<utility>`, `<cassert>` from the C++23 standard library.
+- **System / external:** `<expected>`, `<system_error>`, `<type_traits>`, `<utility>`, `<cassert>`, and for the helper headers `<exception>`, `<functional>` and `<cstdio>`, from the C++23 standard library.
 
 ## Notes & caveats
 

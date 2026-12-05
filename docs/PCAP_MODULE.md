@@ -115,10 +115,9 @@ int main()
 - `PcapngReader` only parses SHB, IDB, EPB, SPB; NRB / ISB / DSB / custom blocks are skipped.
 - `PcapngFileWriter` always writes one Ethernet IDB in native byte order; readers use the SHB magic for endianness.
 - `ReplayEvent::payload` aliases driver-owned storage that is invalidated on the next iteration — copy if you need to keep it.
-- `pcap_dump_tool.cpp` is a small command-line dumper executable, not part of the library surface.
 
 ## Further reading
 
 - [`ieee`](IEEE_MODULE.md) — `Eui48` / `EthernetFrame` used by the component overloads and `ReplayEvent`.
 - [`buffer`](BUFFER_MODULE.md) — helpers used inside the readers.
-- [`netdump`](NET_MODULE.md) — on-wire capture / dump utilities.
+- [`net`](NET_MODULE.md) — raw Ethernet capture and the ports whose frames end up in a capture.
