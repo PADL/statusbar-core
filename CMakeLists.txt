@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.31)
 project(
   statusbar-core
-  VERSION 3.1.0
+  VERSION 3.2.0
   LANGUAGES CXX)
 
 include(GNUInstallDirs)
