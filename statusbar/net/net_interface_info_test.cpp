@@ -80,6 +80,32 @@ TEST(interface_info, lo_has_no_link_speed_and_reports_it_as_unknown_not_zero)
     }
 }
 
+TEST(interface_info, lo_has_no_fec_and_refuses_the_request)
+{
+    auto const fec = link_fec("lo");
+    EXPECT_FALSE(fec.has_value());
+    if (!fec) {
+        EXPECT_EQ(fec.error(), std::make_error_code(std::errc::operation_not_supported));
+    }
+}
+
+TEST(interface_info, parse_active_fec_names_the_one_bit_set)
+{
+    EXPECT_EQ(parse_active_fec(uint32_t{1} << 0U), LinkFec::none);
+    EXPECT_EQ(parse_active_fec(uint32_t{1} << 2U), LinkFec::off);
+    EXPECT_EQ(parse_active_fec(uint32_t{1} << 3U), LinkFec::rs);
+    EXPECT_EQ(parse_active_fec(uint32_t{1} << 4U), LinkFec::baser);
+    EXPECT_EQ(parse_active_fec(uint32_t{1} << 5U), LinkFec::llrs);
+}
+
+TEST(interface_info, parse_active_fec_reports_no_bit_several_or_auto_as_unknown)
+{
+    EXPECT_EQ(parse_active_fec(0), LinkFec::unknown);
+    EXPECT_EQ(parse_active_fec(uint32_t{1} << 1U), LinkFec::unknown);  // AUTO is configuration, never active
+    EXPECT_EQ(parse_active_fec((uint32_t{1} << 3U) | (uint32_t{1} << 4U)), LinkFec::unknown);
+    EXPECT_EQ(parse_active_fec(uint32_t{1} << 31U), LinkFec::unknown);
+}
+
 TEST(interface_info, unknown_link_speed_is_network_down)
 {
     // Pinned so the sentinel cannot drift: callers compare against
