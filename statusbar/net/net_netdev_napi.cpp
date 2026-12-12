@@ -345,7 +345,7 @@ using NapiModes = std::array<NapiThreaded, std::tuple_size_v<decltype(QueueNapis
 void restore_each(NapiClient& client, QueueNapis const& napis, NapiModes const& modes)
 {
     for (size_t i = 0; i < napis.count; ++i) {
-        (void)client.set_threaded(napis.ids[i], modes[i]);
+        (void)client.set_threaded(napis.ids[i], modes[i]);  // refused: the NAPI keeps the mode it has
     }
 }
 
