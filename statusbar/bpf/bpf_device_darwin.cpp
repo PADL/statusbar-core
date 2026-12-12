@@ -155,7 +155,7 @@ auto BpfDeviceDarwin::process_packet(
 }
 
 auto BpfDeviceDarwin::capture_packets() -> StatusValue<int>
-{
+{  // NOLINT(statusbar-block-statements) a long function that waits for a split
     int packet_count = 0;
 
     // Use buffer size from filter params, or default
@@ -188,7 +188,7 @@ auto BpfDeviceDarwin::capture_packets() -> StatusValue<int>
 
     // Process all packets in the buffer
     ssize_t offset = 0;
-    while (offset < bytes_read) {
+    while (offset < bytes_read) {  // NOLINT(statusbar-block-statements) a long loop that waits for a split
         // Bounds check: Ensure we have room for bpf_hdr
         if (offset + static_cast<ssize_t>(sizeof(bpf_hdr)) > bytes_read) {
             mutable_statistics().buffer_overflows++;
@@ -213,6 +213,8 @@ auto BpfDeviceDarwin::capture_packets() -> StatusValue<int>
             packet_count++;
             mutable_statistics().packets_received++;
 
+            // A failure is a handler that threw: process_packet() has logged and counted it
+            // (callback_errors), and the packets behind this one are still delivered.
             (void)process_packet(
                 {.tv_sec = hdr->bh_tstamp.tv_sec, .tv_usec = hdr->bh_tstamp.tv_usec},
                 monotonic_time,

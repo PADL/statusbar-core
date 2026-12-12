@@ -109,7 +109,7 @@ auto BpfDeviceLinux::process_packet(std::span<uint8_t const> const ethernet_fram
 }
 
 auto BpfDeviceLinux::receive_pdus() -> Status
-{
+{  // NOLINT(statusbar-block-statements) a long function that waits for a split
     if (!is_valid()) {
         return failure(BpfError::invalid_file_descriptor);
     }
@@ -145,6 +145,8 @@ auto BpfDeviceLinux::receive_pdus() -> Status
     // Validate minimum Ethernet frame size
     if (bytes_read >= static_cast<ssize_t>(ETHERNET_HEADER_MIN_SIZE)) {
         mutable_statistics().packets_received++;
+        // A failure is a handler that threw: process_packet() has logged and counted it
+        // (callback_errors), and the read itself succeeded.
         (void)process_packet(std::span<uint8_t const>(buffer.get(), static_cast<size_t>(bytes_read)), timestamp_ns);
     }
 

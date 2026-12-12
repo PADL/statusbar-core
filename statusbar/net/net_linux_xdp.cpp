@@ -1326,6 +1326,9 @@ auto XdpContext::open(XdpConfig const& config) -> Status
             swap.emplace(std::move(*target));
             unpin_only(config.pin_path);
         } else {
+            // Not checked, and not shown to be safe: whether the attach below reports what a
+            // detach that failed here leaves on the interface has not been tried on hardware.
+            // Until it has, a failure shows only as that attach's own error, if it has one.
             (void)XdpProgram::detach(interface_.index, config.pin_path);
         }
         if (auto status = bpf_.load(config.filter_rules, config.default_action); !status) {

@@ -293,7 +293,7 @@ auto log_packet(std::span<uint8_t const> data, int64_t timestamp_ns, int64_t& fi
 /// Call in a loop with poll() gating for non-busy-wait operation.
 [[nodiscard]] auto poll_once(XdpContext& xdp, TapBridge& tap, bool bridge_mode, bool verbose, int64_t& first_timestamp_ns)
     -> statusbar::Status
-{
+{  // NOLINT(statusbar-block-statements) a long function that waits for a split
     using namespace statusbar;
 
     xdp.begin_cycle();
@@ -322,6 +322,8 @@ auto log_packet(std::span<uint8_t const> data, int64_t timestamp_ns, int64_t& fi
         // IMPORTANT: must access buffer BEFORE release, which frees
         // the UMEM frame (frame memory becomes invalid after release).
         if (bridge_mode && tap.valid()) {
+            // An example bridge: a frame its TAP will not take is dropped, as a full TAP queue
+            // drops one, and the frames behind it are still tried.
             (void)tap.forward_to_tap(maybe_guard->buffer());
         }
 
