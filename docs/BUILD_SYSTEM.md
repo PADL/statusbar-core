@@ -360,9 +360,10 @@ one from another LLVM generation gives noisy findings) and `python3`.
 `<build>/clang-tidy-findings.txt`. The `.clang-tidy` file at the package
 root picks the checks.
 
-The same file builds the house check, `statusbar-block-statements`, as
-a clang-tidy plugin (the `statusbar-tidy-block-statements` target, not
-built by default; the aggregate target depends on it). It is compiled
+The same file builds the house checks, `statusbar-block-statements` and
+`statusbar-discarded-status`, as one clang-tidy plugin (the
+`statusbar-tidy-block-statements` target, not built by default; the
+aggregate target depends on it). It is compiled
 against the headers of the very clang-tidy that will load it, found from
 that binary's prefix, since a plugin built for another LLVM does not
 load, and against LLVM's own standard library rather than libc++. Those
@@ -417,6 +418,51 @@ for one LLVM can load into another, list its check and count nothing.
 override what it finds. `tidy/run-tidy-tests.sh` asserts the exact
 lines the plugin reports against fixtures holding one case per
 exemption.
+
+## The discarded-status rule
+
+`statusbar-discarded-status`, in the same plugin, reports a `Status` or
+a `StatusValue<T>` cast to void with no comment that says why:
+
+```cpp
+(void)handler.register_vlan(vlan_id, now);                    // reported
+
+(void)handler.withdraw_vlan(vlan_id, now);  // nothing is declared for it
+
+// Refused: the stream stays Waiting, and this runs again at every tick.
+(void)declare_talker(stream, now);
+```
+
+The comment counts on any line of the cast, to the end of its last line,
+or on the line above when that line is a comment and nothing else. A
+comment that trails the statement above does not: it speaks of that
+statement. `(void)e`, `static_cast<void>(e)` and `void(e)` are all the
+cast. `*_test.cpp` and `*_fuzzer.cpp` are exempt.
+
+Both names are aliases of `std::expected` with `std::error_code` as the
+error type (`statusbar/status/status.hpp`), and the check matches that
+type with every alias resolved. So another alias of `Status`, or the
+`std::expected` written out, is found the same way, and an `expected`
+with another error type is not.
+
+The `Nodiscard` option, off by default, adds a cast to void of a call to
+any function declared `[[nodiscard]]`, whatever it returns.
+
+The gate is the block gate: `check-block-statements.sh` runs both checks
+in one pass of clang-tidy, with no other switch to set, and so does the
+pre-commit hook that runs it. It fails only for a cast that starts on a
+line the change touches, so the casts already in the tree wait until
+somebody works on them. The fix is to handle the result, or to write the
+reason beside the cast; a bare `NOLINT(statusbar-discarded-status)` on a
+touched line fails as a bare one of the block rule does.
+`STATUSBAR_DISCARDED_STATUS=0` leaves the rule out of a run.
+
+A plugin built before the rule existed lists no such check. The gate
+then prints a `NOT CHECKED` line for the casts and goes on counting
+blocks, or fails when `STATUSBAR_BLOCK_STATEMENTS_STRICT=1`; build the
+`statusbar-tidy-block-statements` target again. As for the block rule,
+the gate first runs the check on a cast it has to report and fails if
+nothing comes back.
 
 ## `embed_file.cmake`
 

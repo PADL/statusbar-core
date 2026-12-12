@@ -146,6 +146,7 @@ expect_gate "and names the clang-tidy it was run with" 1 "silent-tidy version 0.
 # and *.h of a change, and would refuse every cast these files exist to hold.
 CAST_FIXTURE="$DIR/tests/discarded_status_fixture.cc"
 CAST_FIXTURE_STD="$DIR/tests/discarded_status_std_fixture.cc"
+CAST_FIXTURE_HEADER="$DIR/tests/discarded_status_header_fixture.hh"
 
 # The lines the check fires on in @p 1, in order; @p 2 is a --config, or empty.
 cast_findings() {
@@ -186,6 +187,119 @@ if "$CLANG_TIDY" --checks='-*,misc-unused-using-decls' --quiet "$CAST_FIXTURE_ST
 else
     expect "the standard library's own std::expected is seen through the aliases" "19 20" "$(cast_findings "$CAST_FIXTURE_STD")"
 fi
+
+# The gate in files mode, where every line counts as touched: the same lines,
+# the header's cast at 21 through the one-line translation unit, and nothing
+# at all with the rule switched off. MAX is set past the fixture's longest
+# block so the block rule stays out of these.
+gate_cast_findings() {
+    file="$1"
+    shift
+    (cd "$DIR/.." && env STATUSBAR_BUILD_DIR="$TMP" STATUSBAR_TIDY_PLUGIN="$PLUGIN" CLANG_TIDY_EXE="$CLANG_TIDY" \
+        STATUSBAR_BLOCK_STATEMENTS_MAX=20 STATUSBAR_BLOCK_STATEMENTS_STRICT=1 "$@" "$GATE" "$file" 2>&1 || true) |
+        grep "statusbar-discarded-status\]" |
+        sed 's|^.*fixture[^:]*:\([0-9]*\):.*|\1|' |
+        tr '\n' ' ' | sed 's/ $//'
+}
+expect "the gate reports the casts of a file" "37 38 39 40 41 42 50 51 52 56 61" "$(gate_cast_findings "$CAST_FIXTURE")"
+expect "the gate reports a cast in a header" "21" "$(gate_cast_findings "$CAST_FIXTURE_HEADER")"
+expect "and not under the name of a file that includes the header" "" \
+    "$(gate_cast_findings "$DIR/tests/discarded_status_includer_fixture.cpp")"
+expect "STATUSBAR_DISCARDED_STATUS=0 leaves the rule out" "" "$(gate_cast_findings "$CAST_FIXTURE" STATUSBAR_DISCARDED_STATUS=0)"
+
+# A change, which is what the gate is for: a repository whose one file holds
+# an uncommented cast, committed, and a change that adds a second cast and a
+# bare NOLINT. Only what the change touches fails: the new cast at 7 and the
+# NOLINT at 8, not the cast at 6 that was there before. Once since a ref, once
+# staged.
+REPO_UNDER_TEST="$TMP/repo"
+mkdir -p "$REPO_UNDER_TEST" "$TMP/repo-build"
+cat > "$REPO_UNDER_TEST/casts.cpp" <<'CASTS'
+namespace std { class error_code {}; template <class T, class E> class expected {}; }
+auto do_it() -> std::expected<void, std::error_code>;
+
+void caller()
+{
+    (void)do_it();
+}
+CASTS
+cat > "$TMP/repo-build/compile_commands.json" <<EOF
+[{"directory": "$REPO_UNDER_TEST", "file": "$REPO_UNDER_TEST/casts.cpp",
+  "arguments": ["clang++", "-std=c++23", "-c", "casts.cpp"]}]
+EOF
+git_under_test() {
+    git -C "$REPO_UNDER_TEST" -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false "$@"
+}
+git_under_test init -q
+git_under_test add casts.cpp
+git_under_test commit -q --no-verify -m "one cast"
+sed -i.bak 's|^}$|    (void)do_it();\
+    (void)do_it();  // NOLINT(statusbar-discarded-status)\
+}|' "$REPO_UNDER_TEST/casts.cpp"
+rm -f "$REPO_UNDER_TEST/casts.cpp.bak"
+change_findings() {
+    (cd "$REPO_UNDER_TEST" && env STATUSBAR_BUILD_DIR="$TMP/repo-build" STATUSBAR_TIDY_PLUGIN="$PLUGIN" \
+        CLANG_TIDY_EXE="$CLANG_TIDY" STATUSBAR_BLOCK_STATEMENTS_STRICT=1 "$GATE" "$@" 2>&1 || true) |
+        grep '^casts.cpp:' | sed 's|^casts.cpp:\([0-9]*\):.*|\1|' | tr '\n' ' ' | sed 's/ $//'
+}
+expect "since a ref, only the cast and the bare NOLINT the change adds fail" "8 7" "$(change_findings --since HEAD)"
+git_under_test add casts.cpp
+expect "staged, the same two" "8 7" "$(change_findings)"
+git_under_test commit -q --no-verify -m "two more"
+echo 'void another() {}' >> "$REPO_UNDER_TEST/casts.cpp"
+expect "a change that touches no cast passes, whatever the file holds" "" "$(change_findings --since HEAD)"
+
+# The gate with a plugin built before the rule existed: stood in for by a
+# clang-tidy that lists no such check and is the real one otherwise. The
+# blocks are still counted; the casts are NOT CHECKED, which passes, or fails
+# a strict gate.
+cat > "$TMP/no-cast-rule-tidy" <<NOCAST
+#! /bin/sh
+case " \$* " in
+    *"statusbar-discarded-status --list-checks "*)
+        echo "Enabled checks:"
+        exit 0
+        ;;
+esac
+exec "$CLANG_TIDY" "\$@"
+NOCAST
+chmod +x "$TMP/no-cast-rule-tidy"
+# As expect_gate, on the casts fixture and with the block limit out of the way.
+expect_cast_gate() {
+    name="$1"
+    want_rc="$2"
+    want_text="$3"
+    shift 3
+    rc=0
+    out=$(cd "$DIR/.." && env STATUSBAR_BUILD_DIR="$TMP" STATUSBAR_BLOCK_STATEMENTS_MAX=20 STATUSBAR_TIDY_PLUGIN="$PLUGIN" \
+        "$@" "$GATE" "$CAST_FIXTURE" 2>&1) || rc=$?
+    if [ "$rc" = "$want_rc" ] && printf '%s\n' "$out" | grep -q "$want_text"; then
+        echo "PASS: $name"
+    else
+        echo "FAIL: $name — expected exit $want_rc and '$want_text', got exit $rc and: $out" >&2
+        fail=1
+    fi
+}
+expect_cast_gate "a plugin without the rule is said and passes" 0 "NOT CHECKED: .* has no statusbar-discarded-status" \
+    CLANG_TIDY_EXE="$TMP/no-cast-rule-tidy" STATUSBAR_BLOCK_STATEMENTS_STRICT=0
+expect_cast_gate "a plugin without the rule fails a strict gate" 1 "has no statusbar-discarded-status" \
+    CLANG_TIDY_EXE="$TMP/no-cast-rule-tidy" STATUSBAR_BLOCK_STATEMENTS_STRICT=1
+expect_cast_gate "the gate says what to do about a cast" 1 "casts a Status to void and no comment says why" \
+    CLANG_TIDY_EXE="$CLANG_TIDY" STATUSBAR_BLOCK_STATEMENTS_STRICT=1
+
+# A clang-tidy that counts blocks, lists the second rule and reports no cast:
+# the gate fails whatever it is told, as it does for a block rule that does
+# not fire.
+cat > "$TMP/no-cast-found-tidy" <<NOFIND
+#! /bin/sh
+case " \$* " in
+    *"--checks=-*,statusbar-discarded-status --quiet "*) exit 0 ;;
+esac
+exec "$CLANG_TIDY" "\$@"
+NOFIND
+chmod +x "$TMP/no-cast-found-tidy"
+expect_cast_gate "a rule that lists and does not fire fails the gate" 1 "does not report a Status cast to void" \
+    CLANG_TIDY_EXE="$TMP/no-cast-found-tidy" STATUSBAR_BLOCK_STATEMENTS_STRICT=0
 
 if [ "$fail" -ne 0 ]; then
     echo "" >&2

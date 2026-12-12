@@ -2,7 +2,8 @@
 # Copyright 2026 Jeff Koftinoff <jeff.koftinoff@statusbar.com>
 # SPDX-License-Identifier: MIT
 
-# Gate for the statusbar-block-statements house rule.
+# Gate for the house rules the clang-tidy plugin carries:
+# statusbar-block-statements, and with it statusbar-discarded-status.
 #
 #   default:        check the staged C++ (what the pre-commit hook runs)
 #   --since <ref>:  check everything changed since <ref>
@@ -48,11 +49,25 @@
 # looked at: a plugin built against one LLVM and loaded into the clang-tidy
 # of another can list its check and then report nothing, which would pass
 # every block there is.
+#
+# The second rule, statusbar-discarded-status, rides the same run of
+# clang-tidy: a Status or StatusValue cast to void with no comment on the
+# cast's own lines or alone on the line above. It fails the gate only for a
+# cast that starts on a line this change touches, so the casts already in the
+# tree wait until somebody works on them. The fix is to handle the result, or
+# to say beside the cast why it may be discarded; a bare
+# NOLINT(statusbar-discarded-status) on a touched line fails as a bare one of
+# the block rule does. STATUSBAR_DISCARDED_STATUS=0 leaves the rule out. A
+# plugin built before the rule existed has no such check: the gate says NOT
+# CHECKED for it and goes on with the blocks, or fails when strict. Like the
+# block rule it is tried, on a cast it has to report, before any file is
+# looked at.
 
 set -e
 
 MAX="${STATUSBAR_BLOCK_STATEMENTS_MAX:-6}"
 STRICT="${STATUSBAR_BLOCK_STATEMENTS_STRICT:-0}"
+DISCARDED="${STATUSBAR_DISCARDED_STATUS:-1}"
 
 mode=staged
 since_ref=""
@@ -197,6 +212,45 @@ if ! printf '%s\n' "$fired" | grep -q '\[statusbar-block-statements\]'; then
     exit 1
 fi
 
+# ---- the second rule, when it is asked for and the plugin has it ----------
+# After the block rule's own proofs, so a plugin that cannot count blocks is
+# reported as that whatever else is wrong with it.
+checks='-*,statusbar-block-statements'
+discarded_unavailable() {
+    if [ "$STRICT" = "1" ]; then
+        echo "check-block-statements: $1" >&2
+        exit 1
+    fi
+    echo "check-block-statements: NOT CHECKED: $1" >&2
+    echo "check-block-statements: no cast to void of this change was looked at; the blocks are still counted" >&2
+    DISCARDED=0
+}
+if [ "$DISCARDED" = "1" ]; then
+    listed=$("$CLANG_TIDY" -load="$PLUGIN" --checks='-*,statusbar-discarded-status' --list-checks 2>&1 || true)
+    if ! printf '%s\n' "$listed" | grep -q '^[[:space:]]*statusbar-discarded-status$'; then
+        discarded_unavailable "$PLUGIN has no statusbar-discarded-status (build the statusbar-tidy-block-statements target again, or say STATUSBAR_DISCARDED_STATUS=0)"
+    fi
+fi
+if [ "$DISCARDED" = "1" ]; then
+    # Its own std::expected, so the probe needs no header and no -isysroot.
+    probe="$TMP/statusbar-discarded-status-probe.cpp"
+    {
+        echo 'namespace std { class error_code {}; template <class T, class E> class expected {}; }'
+        echo 'auto statusbar_discarded_status_probe() -> std::expected<void, std::error_code>;'
+        echo 'void statusbar_discarded_status_caller()'
+        echo '{'
+        echo '    (void)statusbar_discarded_status_probe();'
+        echo '}'
+    } > "$probe"
+    fired=$("$CLANG_TIDY" -load="$PLUGIN" --checks='-*,statusbar-discarded-status' --quiet "$probe" -- -std=c++17 2>&1 || true)
+    if ! printf '%s\n' "$fired" | grep -q '\[statusbar-discarded-status\]'; then
+        echo "check-block-statements: $CLANG_TIDY lists statusbar-discarded-status of $PLUGIN and does not report a Status cast to void" >&2
+        echo "check-block-statements: it would pass every cast. Build the statusbar-tidy-block-statements target again, or name the clang-tidy it was built for in CLANG_TIDY_EXE" >&2
+        exit 1
+    fi
+    checks="$checks,statusbar-discarded-status"
+fi
+
 # The compile command for a source file, from compile_commands.json: prints the
 # directory to run in, then the flags shell-quoted on one line -- without the
 # compiler, the source, the output and the dependency-file flags. For a
@@ -297,6 +351,8 @@ skipped() {
 }
 
 fail=0
+fail_blocks=0
+fail_casts=0
 unchecked=0
 for f in $files; do
     ranges=$(touched_ranges "$f")
@@ -309,7 +365,7 @@ for f in $files; do
     content_of "$f" > "$copy"
 
     # A suppression without a reason, on a line this change touches.
-    bare=$(awk -v ranges="$ranges" -v name="$f" '
+    bare=$(awk -v ranges="$ranges" -v name="$f" -v discarded="$DISCARDED" '
         BEGIN { n = split(ranges, r, ";") }
         {
             for (i = 1; i <= n; i++) {
@@ -317,6 +373,9 @@ for f in $files; do
                 if (NR >= b[1] && NR <= b[2]) {
                     if ($0 ~ /NOLINT(NEXTLINE)?\(statusbar-block-statements\)[[:space:]]*$/) {
                         printf "%s:%d: NOLINT(statusbar-block-statements) with no reason\n", name, NR
+                    }
+                    if (discarded == 1 && $0 ~ /NOLINT(NEXTLINE)?\(statusbar-discarded-status\)[[:space:]]*$/) {
+                        printf "%s:%d: NOLINT(statusbar-discarded-status) with no reason\n", name, NR
                     }
                     break
                 }
@@ -346,7 +405,7 @@ for f in $files; do
     esac
     report="$TMP/report.txt"
     (cd "$run_dir" && "$CLANG_TIDY" -load="$PLUGIN" \
-        --checks='-*,statusbar-block-statements' \
+        --checks="$checks" \
         --config="{CheckOptions: {statusbar-block-statements.MaxStatements: $MAX}}" \
         --header-filter='.*' \
         --quiet "$tu" -- -I"$TMP" -iquote "$REPO/$(dirname "$f")" "$@") > "$report" 2>&1 || true
@@ -367,6 +426,9 @@ for f in $files; do
     # above, reports a block in any header it includes too (a header under
     # test only ever appears that way); the file under test is always reported
     # at its path in the copy, which is what the name is matched on.
+    #
+    # A cast to void the second rule reports has no extent to match: it is
+    # kept when the line it starts on is one this change touches.
     kept=$(grep -E ':[0-9]+:[0-9]+: (warning|note): ' "$report" | awk -v ranges="$ranges" -v want="$copy" -v name="$f" '
         BEGIN { n = split(ranges, r, ";"); start = 0 }
         function touched(lo, hi,    i, b) {
@@ -390,6 +452,14 @@ for f in $files; do
             file = substr($0, 1, RSTART - 1)
             line = substr($0, RSTART + 1)
             sub(/:.*/, "", line)
+            if (index($0, "[statusbar-discarded-status]")) {
+                if (file == want && touched(line + 0, line + 0)) {
+                    kept_cast = $0
+                    sub(/^[^:]*:/, name ":", kept_cast)
+                    print kept_cast
+                }
+                next
+            }
             if (index($0, "[statusbar-block-statements]")) {
                 flush(start)
                 if (file == want) { start = line + 0; text = $0 }
@@ -401,13 +471,26 @@ for f in $files; do
     if [ -n "$kept" ]; then
         echo "$kept" >&2
         fail=1
+        if printf '%s\n' "$kept" | grep -q '\[statusbar-block-statements\]'; then
+            fail_blocks=1
+        fi
+        if printf '%s\n' "$kept" | grep -q '\[statusbar-discarded-status\]'; then
+            fail_casts=1
+        fi
     fi
 done
 
-if [ "$fail" -ne 0 ]; then
+if [ "$fail_blocks" -ne 0 ]; then
     echo "" >&2
     echo "check-block-statements: a block you touched holds more than $MAX statements." >&2
     echo "Split it, or mark the brace: { // NOLINT(statusbar-block-statements) <reason>" >&2
+fi
+if [ "$fail_casts" -ne 0 ]; then
+    echo "" >&2
+    echo "check-block-statements: a line you touched casts a Status to void and no comment says why." >&2
+    echo "Handle the result, or say on the cast's line or the line above why it may be discarded." >&2
+fi
+if [ "$fail" -ne 0 ]; then
     exit 1
 fi
 if [ "$unchecked" -ne 0 ]; then
