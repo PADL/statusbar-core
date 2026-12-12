@@ -163,6 +163,8 @@ BpfDeviceLinux::BpfDeviceLinux(std::string const& network_device, FilterParams f
 BpfDeviceLinux::~BpfDeviceLinux() noexcept
 {
     if (is_valid()) {
+        // A destructor has nobody to tell, and the socket closes on the next line: the
+        // kernel drops its memberships with it.
         (void)set_promiscuous(file_descriptor(), interface_index_, false);
         close_bpf_device(file_descriptor());
     }

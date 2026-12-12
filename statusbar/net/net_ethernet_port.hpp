@@ -213,6 +213,8 @@ class EthernetTxGuard
     ~EthernetTxGuard()
     {
         if (!committed_) {
+            // A destructor has nobody to tell. The handle is the one the port gave this guard,
+            // the only kind a cancel takes; a port that refuses it has lost the slot already.
             (void)port_.tx_cancel(handle_);
         }
     }
@@ -275,6 +277,8 @@ class EthernetRxGuard
     ~EthernetRxGuard()
     {
         if (!released_) {
+            // A destructor has nobody to tell. The handle is the one the port gave this guard,
+            // the only kind a release takes; a port that refuses it has lost the slot already.
             (void)port_.rx_release(handle_);
         }
     }

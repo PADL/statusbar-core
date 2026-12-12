@@ -632,6 +632,8 @@ auto configure_netlink(int fd) noexcept -> void
 
 VlanLinkClient::~VlanLinkClient()
 {
+    // Best effort at the end of the client's life: a destructor has nobody to tell. A caller
+    // that needs to know the links went calls remove_created_links() itself, and reads it.
     (void)remove_created_links();
     if (fd_ >= 0) {
         ::close(fd_);

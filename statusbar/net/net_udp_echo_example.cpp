@@ -59,6 +59,8 @@ class EchoUdpPollable : public Pollable
         auto result = create_udp_socket(bind_addr, true, dscp);
         if (result) {
             fd_ = result->release();
+            // fcntl() refuses these flags only for a descriptor that is not open, and
+            // create_udp_socket() just returned this one.
             (void)set_nonblocking(fd_);
         }
     }

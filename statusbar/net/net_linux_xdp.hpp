@@ -2038,6 +2038,8 @@ class XdpContext
     ///        possible", and clears any time already set on the frame
     void tx_set_launch_time(uint64_t const handle, int64_t const launch_time_ns) noexcept
     {
+        // The silent form, by design (see above): a caller that can act on the answer calls
+        // try_tx_set_launch_time() and keeps it.
         static_cast<void>(try_tx_set_launch_time(handle, launch_time_ns));
     }
 

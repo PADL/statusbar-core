@@ -32,6 +32,8 @@ constexpr int SEND_FLAGS = 0;
 
 void set_accepted_options(int fd, TcpServerOptions const& options, int family)
 {
+    // fcntl() refuses these flags only for a descriptor that is not open, and accept() just
+    // returned this one.
     (void)set_nonblocking(fd);
     // TCP_NODELAY and DSCP are TCP and IP notions. On an AF_UNIX connection
     // there is no Nagle to disable and no IP header to mark, so they are
@@ -42,6 +44,8 @@ void set_accepted_options(int fd, TcpServerOptions const& options, int family)
         (void)::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
     }
     if (options.dscp >= 0 && !is_local) {
+        // The mark is a request to the network. A connection the kernel would not mark still
+        // carries its data, and there is nobody to tell of one connection among many.
         (void)set_dscp(fd, family, uint8_t(options.dscp));
     }
 #if defined(SO_NOSIGPIPE)
@@ -173,6 +177,36 @@ enum class PathVerdict
     unusable,  ///< not a socket, or a symlink: not ours to remove either
 };
 
+/// connect() of @p fd to @p addr: 0 when it was answered, the errno when it was not.
+auto connect_errno(int const fd, SocketAddress const& addr) noexcept -> int
+{
+    return ::connect(fd, addr.sockaddr(), addr.length()) == 0 ? 0 : errno;
+}
+
+/// Whether anybody listens at @p addr, the address of a socket file: asked with one connect.
+auto probe_socket_path(SocketAddress const& addr, int const sock_type) -> PathVerdict
+{
+    // The listener's own socket type, so a live peer answers the probe
+    // outright instead of through an error code. It is not what makes the
+    // verdict safe -- that is the ECONNREFUSED rule below, which refuses to
+    // call anything else stale whatever type is at the path.
+    int const probe = ::socket(AF_UNIX, sock_type, 0);
+    if (probe < 0) {
+        return PathVerdict::unusable;
+    }
+    // fcntl() refuses these flags only for a descriptor that is not open, and socket() just
+    // returned this one. Left blocking, the connect below would still answer: the peer is local.
+    (void)set_nonblocking(probe);
+    int const err = connect_errno(probe, addr);
+    ::close(probe);
+    // 0 is somebody answering: occupied. ECONNREFUSED is the one answer
+    // that means nobody is listening. ENOENT means it vanished under us,
+    // which is just as good. Everything else -- EAGAIN from a full backlog,
+    // EPROTOTYPE from a live socket of the other type, a permission error --
+    // is a reason to leave the path alone.
+    return (err == ECONNREFUSED || err == ENOENT) ? PathVerdict::stale : PathVerdict::occupied;
+}
+
 auto inspect_socket_path(std::string const& path, int sock_type) -> PathVerdict
 {
     struct stat st{};
@@ -192,30 +226,7 @@ auto inspect_socket_path(std::string const& path, int sock_type) -> PathVerdict
     if (!probe_addr) {
         return PathVerdict::unusable;
     }
-    // The listener's own socket type, so a live peer answers the probe
-    // outright instead of through an error code. It is not what makes the
-    // verdict safe -- that is the ECONNREFUSED rule below, which refuses to
-    // call anything else stale whatever type is at the path.
-    int const probe = ::socket(AF_UNIX, sock_type, 0);
-    if (probe < 0) {
-        return PathVerdict::unusable;
-    }
-    (void)set_nonblocking(probe);
-    int const rc = ::connect(probe, probe_addr->sockaddr(), probe_addr->length());
-    int const err = (rc == 0) ? 0 : errno;
-    ::close(probe);
-
-    if (rc == 0) {
-        return PathVerdict::occupied;  // somebody answered
-    }
-    // ECONNREFUSED is the one answer that means nobody is listening. ENOENT
-    // means it vanished under us, which is just as good. Everything else --
-    // EAGAIN from a full backlog, EPROTOTYPE from a live socket of the other
-    // type, a permission error -- is a reason to leave the path alone.
-    if (err == ECONNREFUSED || err == ENOENT) {
-        return PathVerdict::stale;
-    }
-    return PathVerdict::occupied;
+    return probe_socket_path(*probe_addr, sock_type);
 }
 
 struct LocalListener
@@ -502,6 +513,8 @@ void TcpConnectionPool::open_tcp_listener(SocketAddress const& bind_addr)
 auto TcpConnectionPool::register_listener(int fd) -> bool
 {
     listener_ = FileDescriptor{fd};
+    // fcntl() refuses these flags only for a descriptor that is not open, and this is the
+    // listener the caller just made.
     (void)set_nonblocking(listener_.get());
     if (mux_.add(listener_.get(), LISTENER_TAG, true, false)) {
         return true;
