@@ -56,8 +56,8 @@ function(statusbar_build_tidy_plugin clang_tidy_exe out_plugin)
     message(
       STATUS
         "clang-tidy headers not under ${_tidy_prefix}/include — house checks "
-        "(statusbar-block-statements, statusbar-discarded-status) skipped; install clang-tools-extra-devel "
-        "to enable them")
+        "(statusbar-block-statements, statusbar-discarded-status) skipped; install libclang-dev "
+        "(Debian, Ubuntu) or clang-tools-extra-devel (Fedora) to enable them")
     return()
   endif()
 

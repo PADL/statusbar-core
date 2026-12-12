@@ -367,9 +367,11 @@ aggregate target depends on it). It is compiled
 against the headers of the very clang-tidy that will load it, found from
 that binary's prefix, since a plugin built for another LLVM does not
 load, and against LLVM's own standard library rather than libc++. Those
-headers ship apart from clang-tidy (`libclang-tidy-dev` on Debian,
-`clang-tools-extra-devel` on Fedora); without them the configure prints
-one line and goes on without the plugin.
+headers ship apart from clang-tidy (in `libclang-dev` on Debian and
+Ubuntu, `clang-tools-extra-devel` on Fedora; Homebrew's `llvm` has them);
+without them the configure prints one line and goes on without the
+plugin. The umbrella's `dev-setup.sh` installs them and says when they are
+missing.
 
 ## The block-statement gate
 
