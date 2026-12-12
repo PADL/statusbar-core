@@ -123,6 +123,60 @@ TEST(config_store, cli_flag_without_value)
     EXPECT_TRUE(config.get_boolean("debug", false));
 }
 
+// --config names a file to load among the overrides. One that does not load is not passed over:
+// the store keeps the first such file and the error of its load, and goes on with the rest of the
+// command line. With no --config, or one that loads, the status is success.
+TEST(config_store, cli_config_file_that_does_not_load_is_kept_with_its_error)
+{
+    char const* args[] = {"prog", "--config=/no/such/dir/first.toml", "--debug=true", "--config", "/no/such/dir/second.toml"};
+    Config config;
+    EXPECT_TRUE(config.cli_config_status().has_value());
+
+    auto remaining = config.apply_cli_overrides(5, args);
+
+    EXPECT_EQ(remaining.size(), 1U);
+    EXPECT_TRUE(config.get_boolean("debug", false));  // the options after the file are still taken
+    EXPECT_FALSE(config.cli_config_status().has_value());
+    EXPECT_EQ(config.cli_config_refused(), "/no/such/dir/first.toml");  // the first one, not the last
+
+    char const* plain[] = {"prog", "--debug=true"};
+    Config untroubled;
+    (void)untroubled.apply_cli_overrides(2, plain);
+    EXPECT_TRUE(untroubled.cli_config_status().has_value());
+    EXPECT_TRUE(untroubled.cli_config_refused().empty());
+}
+
+// An argument that begins with "-" and a digit is a number, not an option: alone it is positional,
+// and after an option given no "=value" it is that option's value.
+TEST(config_store, cli_a_negative_number_is_a_value_and_never_an_option)
+{
+    char const* args[] = {"prog", "-5", "--offset", "-7", "-v"};
+    Config config;
+
+    auto remaining = config.apply_cli_overrides(5, args);
+
+    EXPECT_EQ(remaining.size(), 2U);
+    EXPECT_EQ(remaining[1], "-5");
+    EXPECT_EQ(config.get_integer("offset", 0), -7);
+    EXPECT_TRUE(config.get_boolean("v", false));
+    EXPECT_FALSE(config.contains("5"));
+}
+
+// The same through the overload that is told the argument specs, which is the one the tools use.
+TEST(config_store, cli_config_file_that_does_not_load_is_kept_when_specs_are_given)
+{
+    char const* args[] = {"prog", "--config=/no/such/dir/only.toml", "--name=x"};
+    ArgumentSpecs specs;
+    specs.add<std::string>("name", "a name", std::string{});
+    Config config;
+
+    (void)config.apply_cli_overrides(3, args, specs);
+
+    EXPECT_FALSE(config.cli_config_status().has_value());
+    EXPECT_EQ(config.cli_config_refused(), "/no/such/dir/only.toml");
+    EXPECT_EQ(config.get_string("name", ""), "x");
+}
+
 TEST(config_store, cli_preserves_positional)
 {
     // Note: --verbose without = consumes the next non-flag argument as its value
@@ -1307,6 +1361,23 @@ TEST(config_cli_parse, parse_cli_args_with_typed_args)
     EXPECT_EQ(port_val, 9090);
     EXPECT_TRUE(verbose_val);
     EXPECT_TRUE(rate_val > 95999.0 && rate_val < 96001.0);
+}
+
+// A tool given --config=<file> that does not load fails its parse, as it does for --config-load:
+// the file was asked for, and running without it would be running on other settings than asked.
+TEST(config_cli_parse, parse_cli_args_fails_on_a_config_file_that_does_not_load)
+{
+    ArgumentSpecs specs;
+    specs.add<std::string>("name", "a name", std::string{});
+    char const* args[] = {"prog", "--no-default-config", "--config=/no/such/dir/tool.toml", "--name=x"};
+    auto status = statusbar::config::parse_cli_args(4, const_cast<char**>(args), specs, nullptr);
+    EXPECT_FALSE(status.has_value());
+    EXPECT_FALSE(statusbar::config::handled_builtin_command(status));
+
+    char const* without[] = {"prog", "--no-default-config", "--name=x"};
+    ArgumentSpecs specs2;
+    specs2.add<std::string>("name", "a name", std::string{});
+    EXPECT_TRUE(statusbar::config::parse_cli_args(3, const_cast<char**>(without), specs2, nullptr).has_value());
 }
 
 TEST(config_cli_parse, parse_cli_args_help_is_handled_builtin)

@@ -338,6 +338,14 @@ class Config
     /// Get list of loaded configuration files
     [[nodiscard]] auto loaded_files() const -> std::vector<std::string> const& { return loaded_files_; }
 
+    /// Success, or the error of the first file a `--config` option named that did not load.
+    /// apply_cli_overrides() goes on with the rest of the command line whatever a file does, so
+    /// a caller that means the file to be in force reads this after it; cli_config_refused()
+    /// names the file.
+    [[nodiscard]] auto cli_config_status() const noexcept -> Status const& { return cli_config_status_; }
+    /// The first `--config` file that did not load; empty when every one did.
+    [[nodiscard]] auto cli_config_refused() const noexcept -> std::string const& { return cli_config_refused_; }
+
     /// Parse a CLI value string into a typed Value
     /// Forwards to statusbar::toml::parse_value_string()
     /// @param s String representation to parse
@@ -345,6 +353,10 @@ class Config
 
   private:
     void set_value(std::string_view key, toml::Value value);
+
+    /// A `--config` option's file, loaded where it stands among the overrides. The first one that
+    /// does not load is kept, with its error (cli_config_status).
+    void load_cli_config(std::string_view path);
 
     /// Merge source table into dest table (source values override dest)
     static void merge_table(toml::Table& dest, toml::Table const& source);
@@ -360,6 +372,8 @@ class Config
 
     toml::Table root_;
     std::vector<std::string> loaded_files_;
+    Status cli_config_status_{};
+    std::string cli_config_refused_;
 };
 
 }  // namespace statusbar::config

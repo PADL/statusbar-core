@@ -271,41 +271,54 @@ auto dump_config_and_exit(Config& config, args::ArgumentSpecs& specs) -> Status
     return failure(ConfigError::builtin_handled);
 }
 
-}  // namespace
-
-auto parse_cli_args(int argc, char* argv[], args::ArgumentSpecs& specs, HelpCallback help_callback, std::string_view program_name)
-    -> Status
+/// The settings the files and the command line give, in @p config: the default file and the
+/// --config-load files, then the command line's overrides. A file that does not load, whether
+/// --config-load or --config named it, and an option nobody knows are said on stderr and are the
+/// failure: the tool does not run on other settings than it was asked for.
+auto gather_settings(
+    Config& config,
+    int argc,
+    char* argv[],
+    args::ArgumentSpecs const& specs,
+    std::string_view program_name,
+    ConfigFileOptions const& opts) -> Status
 {
-    add_builtin_options(specs);
-
-    Config config;
-    auto const opts = scan_config_file_args(argc, argv);
-
     if (auto status = load_config_files(config, program_name, opts); !status) {
         return status;
     }
     warn_unknown_file_keys(config, specs, !opts.load_files.empty());
-
+    // What is left are the positional arguments, which this wrapper has no use for.
     (void)config.apply_cli_overrides(argc, argv, specs);
-    if (auto status = validate_cli_args(argc, argv, specs); !status) {
-        return status;
+    if (auto const& loaded = config.cli_config_status(); !loaded) {
+        std::println(stderr, "Error: Failed to load config file '{}': {}", config.cli_config_refused(), loaded.error().message());
+        return failure(loaded.error());
     }
+    return validate_cli_args(argc, argv, specs);
+}
 
+/// --completion and --help, which answer and end the run: builtin_handled when one was asked for.
+auto answer_completion_or_help(Config const& config, args::ArgumentSpecs const& specs, char* argv[], HelpCallback help_callback)
+    -> Status
+{
     if (handle_completion(config, specs, argv[0])) {
         return failure(ConfigError::builtin_handled);
     }
-    if (config.get_boolean("help", false)) {
-        if (help_callback != nullptr) {
-            help_callback(argv[0], specs);
-        }
-        return failure(ConfigError::builtin_handled);
+    if (!config.get_boolean("help", false)) {
+        return success();
     }
-
-    auto apply_result = specs.apply(config.root());
-    if (!apply_result) {
-        return apply_result;
+    if (help_callback != nullptr) {
+        help_callback(argv[0], specs);
     }
+    return failure(ConfigError::builtin_handled);
+}
 
+/// The settings handed to their specs, and then --config-save, --config-full-save or
+/// --config-dump when one was asked for: each of those writes and ends the run.
+auto apply_then_save_or_dump(Config& config, args::ArgumentSpecs& specs, ConfigFileOptions const& opts) -> Status
+{
+    if (auto applied = specs.apply(config.root()); !applied) {
+        return applied;
+    }
     if (!opts.save_file.empty()) {
         return save_config_and_exit(config, specs, opts.save_file, false, "Configuration saved to");
     }
@@ -315,8 +328,25 @@ auto parse_cli_args(int argc, char* argv[], args::ArgumentSpecs& specs, HelpCall
     if (config.get_boolean("config-dump", false)) {
         return dump_config_and_exit(config, specs);
     }
-
     return success();
+}
+
+}  // namespace
+
+auto parse_cli_args(int argc, char* argv[], args::ArgumentSpecs& specs, HelpCallback help_callback, std::string_view program_name)
+    -> Status
+{
+    add_builtin_options(specs);
+
+    Config config;
+    auto const opts = scan_config_file_args(argc, argv);
+    if (auto status = gather_settings(config, argc, argv, specs, program_name, opts); !status) {
+        return status;
+    }
+    if (auto status = answer_completion_or_help(config, specs, argv, help_callback); !status) {
+        return status;
+    }
+    return apply_then_save_or_dump(config, specs, opts);
 }
 
 }  // namespace statusbar::config

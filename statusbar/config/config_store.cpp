@@ -52,59 +52,76 @@ auto Config::load_string(std::string_view toml) -> Status
     return success();
 }
 
+namespace {
+
+/// One option of a command line: its key, and its value ("true" for a flag given none).
+struct CliOption
+{
+    std::string key;
+    std::string value;
+};
+
+/// @p arg without its "--" or "-", or nothing when it is not an option: a positional argument, or
+/// a negative number.
+[[nodiscard]] auto cli_option_name(std::string_view const arg) noexcept -> std::optional<std::string_view>
+{
+    if (arg.starts_with("--")) {
+        return arg.substr(2);
+    }
+    if (arg.starts_with("-") && arg.size() > 1 && std::isdigit(static_cast<unsigned char>(arg[1])) == 0) {
+        return arg.substr(1);
+    }
+    return std::nullopt;
+}
+
+/// Whether @p arg, the argument after an option given no "=value", is that option's value:
+/// anything but another option. A negative number is a value.
+[[nodiscard]] auto is_cli_value(std::string_view const arg) noexcept -> bool
+{
+    return !arg.starts_with("-") || (arg.size() > 1 && std::isdigit(static_cast<unsigned char>(arg[1])) != 0);
+}
+
+/// The option at argv[i], or nothing when argv[i] is not one. `--key=value` and `--key value` both
+/// give the value; a value taken from the next argument moves @p i onto it. A flag with no value
+/// is "true".
+[[nodiscard]] auto cli_option_at(int const argc, char const* const* const argv, int& i) -> std::optional<CliOption>
+{
+    auto const name = cli_option_name(argv[i]);
+    if (!name) {
+        return std::nullopt;
+    }
+    if (size_t const eq = name->find('='); eq != std::string_view::npos) {
+        return CliOption{.key = std::string{name->substr(0, eq)}, .value = std::string{name->substr(eq + 1)}};
+    }
+    std::string key{*name};
+    bool const value_follows = i + 1 < argc && is_cli_value(argv[i + 1]);
+    return CliOption{.key = std::move(key), .value = value_follows ? std::string{argv[++i]} : std::string{"true"}};
+}
+
+}  // namespace
+
+void Config::load_cli_config(std::string_view const path)
+{
+    Status const loaded = load_file(path);
+    if (!loaded && cli_config_status_.has_value()) {
+        cli_config_status_ = loaded;
+        cli_config_refused_ = std::string{path};
+    }
+}
+
 auto Config::apply_cli_overrides(int argc, char const* const* argv) -> std::vector<std::string>
 {
     std::vector<std::string> remaining;
-
     for (int i = 0; i < argc; ++i) {
-        std::string_view arg{argv[i]};
-
-        // Check for -- or - prefix
-        if (arg.starts_with("--")) {
-            arg = arg.substr(2);
-        } else if (arg.starts_with("-") && arg.size() > 1 && std::isdigit(static_cast<unsigned char>(arg[1])) == 0) {
-            arg = arg.substr(1);
+        auto const option = cli_option_at(argc, argv, i);
+        if (!option) {
+            remaining.emplace_back(argv[i]);
+        } else if (option->key == "config") {
+            load_cli_config(option->value);  // one more file, where it stands among the overrides
         } else {
-            remaining.emplace_back(arg);
-            continue;
+            set_from_string(option->key, option->value);
         }
-
-        // Find = sign
-        size_t const eq = arg.find('=');
-        std::string key;
-        std::string value_str;
-
-        if (eq != std::string_view::npos) {
-            key = std::string{arg.substr(0, eq)};
-            value_str = std::string{arg.substr(eq + 1)};
-        } else {
-            key = std::string{arg};
-            // Check if next arg is the value
-            if (i + 1 < argc) {
-                std::string_view const next{argv[i + 1]};
-                if (!next.starts_with("-") || (next.size() > 1 && std::isdigit(static_cast<unsigned char>(next[1])) != 0)) {
-                    value_str = std::string{next};
-                    ++i;
-                } else {
-                    // Boolean flag with no value - set to true
-                    value_str = "true";
-                }
-            } else {
-                // Boolean flag at end - set to true
-                value_str = "true";
-            }
-        }
-
-        // Handle special --config argument to load additional files
-        if (key == "config") {
-            (void)load_file(value_str);
-            continue;
-        }
-
-        // Parse the value and set it
-        set_from_string(key, value_str);
     }
-
     return remaining;
 }
 
@@ -130,54 +147,18 @@ namespace {
 auto Config::apply_cli_overrides(int argc, char const* const* argv, args::ArgumentSpecs const& specs) -> std::vector<std::string>
 {
     std::vector<std::string> remaining;
-
     for (int i = 0; i < argc; ++i) {
-        std::string_view arg{argv[i]};
-
-        if (arg.starts_with("--")) {
-            arg = arg.substr(2);
-        } else if (arg.starts_with("-") && arg.size() > 1 && std::isdigit(static_cast<unsigned char>(arg[1])) == 0) {
-            arg = arg.substr(1);
+        auto const option = cli_option_at(argc, argv, i);
+        if (!option) {
+            remaining.emplace_back(argv[i]);
+        } else if (option->key == "config") {
+            load_cli_config(option->value);  // one more file, where it stands among the overrides
+        } else if (auto const type = find_spec_type(specs, option->key); type.has_value() && args::is_string_shaped(*type)) {
+            set_string(option->key, option->value);
         } else {
-            remaining.emplace_back(arg);
-            continue;
-        }
-
-        size_t const eq = arg.find('=');
-        std::string key;
-        std::string value_str;
-
-        if (eq != std::string_view::npos) {
-            key = std::string{arg.substr(0, eq)};
-            value_str = std::string{arg.substr(eq + 1)};
-        } else {
-            key = std::string{arg};
-            if (i + 1 < argc) {
-                std::string_view const next{argv[i + 1]};
-                if (!next.starts_with("-") || (next.size() > 1 && std::isdigit(static_cast<unsigned char>(next[1])) != 0)) {
-                    value_str = std::string{next};
-                    ++i;
-                } else {
-                    value_str = "true";
-                }
-            } else {
-                value_str = "true";
-            }
-        }
-
-        if (key == "config") {
-            (void)load_file(value_str);
-            continue;
-        }
-
-        auto const type = find_spec_type(specs, key);
-        if (type.has_value() && args::is_string_shaped(*type)) {
-            set_string(key, value_str);
-        } else {
-            set_from_string(key, value_str);
+            set_from_string(option->key, option->value);
         }
     }
-
     return remaining;
 }
 
