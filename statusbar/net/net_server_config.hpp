@@ -64,13 +64,27 @@ struct ServerConfig
         return SocketAddress::from_string(bind_host, std::to_string(port), SocketStream);
     }
 
+    /// The command line applied to @p config. A `--config` file it names
+    /// that does not load ends the run with its error: the server would
+    /// otherwise start on its defaults with nothing said. What is left of
+    /// the command line is not this helper's to read.
+    static void apply_cli_or_exit(statusbar::config::Config& config, int argc, char** argv)
+    {
+        (void)config.apply_cli_overrides(argc, argv);  // the arguments left over: a server takes none
+        if (auto const& loaded = config.cli_config_status(); !loaded) {
+            std::println(
+                stderr, "Error: Failed to load config file '{}': {}", config.cli_config_refused(), loaded.error().message());
+            std::exit(1);
+        }
+    }
+
     /// Parse CLI args, extract server config, exit on --help or errors.
     /// Returns (Config, ServerConfig) pair.
     [[nodiscard]] static auto parse_or_exit(int argc, char** argv, std::string_view usage_header = "")
         -> std::pair<statusbar::config::Config, ServerConfig>
     {
         statusbar::config::Config config;
-        (void)config.apply_cli_overrides(argc, argv);
+        apply_cli_or_exit(config, argc, argv);
 
         if (config.get_boolean("help", false)) {
             if (!usage_header.empty()) {
