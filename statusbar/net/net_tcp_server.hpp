@@ -178,6 +178,8 @@ class TcpConnectionPool
         bool in_use{false};
         bool want_read{true};
         bool want_write{false};
+        /// The multiplexer refused the last change of interest (watch()).
+        bool unwatched{false};
 
         /// Take an accepted descriptor; interest starts as read-only.
         void open(int accepted_fd, SocketAddress const& from, int64_t now_ns) noexcept
@@ -186,16 +188,23 @@ class TcpConnectionPool
             peer = from;
             last_activity_ns = now_ns;
             in_use = true;
-            want_read = true;
-            want_write = false;
+            reset_interest();
         }
 
         void close() noexcept
         {
             fd.close();
             in_use = false;
+            reset_interest();
+        }
+
+        /// The interest an accepted connection starts with, and a closed
+        /// slot is left with: reads on, no write owed, the multiplexer told.
+        void reset_interest() noexcept
+        {
             want_read = true;
             want_write = false;
+            unwatched = false;
         }
     };
 
@@ -209,6 +218,15 @@ class TcpConnectionPool
     /// After a send: note the activity and arm or disarm write interest
     /// according to whether anything is still unsent.
     void finish_write(size_t slot, bool unsent);
+    /// Tells the multiplexer what the slot wants now (want_read,
+    /// want_write). A refusal leaves the kernel watching for what the slot
+    /// wanted before, so its handler would wait for a wake that cannot
+    /// come: the slot is marked and close_unwatched() closes it.
+    void watch(size_t slot);
+    /// Closes every slot watch() marked, firing on_closed() for each. Run
+    /// from tick() and on_ready(), the pool's own turns, so a connection is
+    /// not closed from inside the handler call that changed its interest.
+    void close_unwatched(int64_t now_ns);
 
     /// The constructor's two halves, one per address family: bind, then
     /// hand the listener to register_listener(). Each leaves the pool
@@ -232,6 +250,8 @@ class TcpConnectionPool
     std::vector<uint32_t> free_;  ///< free slot indices, sized at construction
     size_t active_{0};
     int64_t last_now_ns_{0};
+    /// Some slot is marked unwatched: close_unwatched() has work to do.
+    bool any_unwatched_{false};
 };
 
 }  // namespace statusbar::net

@@ -605,7 +605,7 @@ void TcpConnectionPool::finish_write(size_t slot, bool unsent)
     s.last_activity_ns = last_now_ns_;
     if (unsent != s.want_write) {
         s.want_write = unsent;
-        (void)mux_.modify(s.fd.get(), uint32_t(slot), s.want_read, unsent);
+        watch(slot);
     }
 }
 
@@ -614,9 +614,29 @@ void TcpConnectionPool::set_read_interest(size_t slot, bool want_read)
     if (!slot_ok(slot) || slots_[slot].want_read == want_read) {
         return;
     }
+    slots_[slot].want_read = want_read;
+    watch(slot);
+}
+
+void TcpConnectionPool::watch(size_t slot)
+{
     auto& s = slots_[slot];
-    s.want_read = want_read;
-    (void)mux_.modify(s.fd.get(), uint32_t(slot), want_read, s.want_write);
+    if (!mux_.modify(s.fd.get(), uint32_t(slot), s.want_read, s.want_write)) {
+        s.unwatched = true;
+        any_unwatched_ = true;
+    }
+}
+
+void TcpConnectionPool::close_unwatched(int64_t now_ns)
+{
+    if (!std::exchange(any_unwatched_, false)) {
+        return;
+    }
+    for (size_t slot = 0; slot < slots_.size(); ++slot) {
+        if (slots_[slot].in_use && slots_[slot].unwatched) {
+            close_slot(slot, now_ns);
+        }
+    }
 }
 
 auto TcpConnectionPool::read_interest(size_t slot) const noexcept -> bool
@@ -645,6 +665,7 @@ auto TcpConnectionPool::is_open(size_t slot) const noexcept -> bool
 void TcpConnectionPool::on_ready(int64_t now_ns)
 {
     last_now_ns_ = now_ns;
+    close_unwatched(now_ns);
     // Drain until the multiplexer is empty. Connection events dispatch as
     // they appear; accepts run after each batch so an event for a slot the
     // handler closed mid-batch can never land on a same-batch replacement.
@@ -681,6 +702,7 @@ void TcpConnectionPool::on_ready(int64_t now_ns)
 void TcpConnectionPool::tick(int64_t now_ns)
 {
     last_now_ns_ = now_ns;
+    close_unwatched(now_ns);
     if (options_.idle_timeout_ns <= 0) {
         return;
     }
