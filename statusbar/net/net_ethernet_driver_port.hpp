@@ -25,8 +25,13 @@
 ///
 /// One frame buffer each way: tx_start() takes the transmit buffer until
 /// tx_commit() or tx_cancel() gives it back, and rx_start() the receive
-/// buffer until rx_release(). A caller with more than one sending thread
-/// serialises them (AnyEthernetPort::tx_rx_independent() is false for it).
+/// buffer until rx_release(). The transmit side holds a lock of its own for
+/// that time, a kernel mutex on Zephyr, so a second sending thread waits for
+/// the first and lends it its priority; receiving takes no lock. A caller
+/// need not serialise the two (AnyEthernetPort::tx_rx_independent() is true
+/// for it), and on one core must not with a spin lock: a receive held on a
+/// low-priority thread would leave a higher sending thread spinning for ever.
+/// The thread that called tx_start() calls tx_commit() or tx_cancel().
 
 #include "statusbar/ieee/ieee.hpp"
 #include "statusbar/net/net_ethernet_port.hpp"

@@ -21,6 +21,7 @@
 #include <string_view>
 #include <utility>
 
+#include <zephyr/kernel.h>
 #include <zephyr/net/ethernet.h>
 #include <zephyr/net/net_if.h>
 #include <zephyr/net/net_pkt.h>
@@ -28,6 +29,13 @@
 namespace statusbar::net {
 
 namespace {
+
+/// Held from tx_start() to tx_commit() or tx_cancel(): one thread fills and
+/// sends at a time, and no receive waits on it. A kernel mutex, so a thread
+/// that waits for it lends its priority to the one that holds it: on one
+/// core a spinning waiter of higher priority would never let the holder
+/// finish. Every driver port shares it; a board has the one.
+K_MUTEX_DEFINE(transmit_lock);
 
 /// The interface named @p name, or the stack's default one for an empty name.
 [[nodiscard]] auto find_interface(std::string_view const name) noexcept -> ::net_if*
@@ -142,7 +150,9 @@ auto EthernetDriverPort::tx_start(int64_t const /*launch_time_ns*/) noexcept -> 
     if (packet_ == nullptr) {
         return failure(NetError::not_connected);
     }
+    (void)k_mutex_lock(&transmit_lock, K_FOREVER);  // waits for ever, so it never fails
     if (tx_out_) {
+        (void)k_mutex_unlock(&transmit_lock);  // this thread locked it just now
         return failure(NetError::buffer_full);
     }
     tx_out_ = true;
@@ -155,10 +165,10 @@ auto EthernetDriverPort::tx_commit(uint64_t const handle, size_t const frame_len
         return failure(NetError::invalid_handle);
     }
     tx_out_ = false;
-    if (frame_length > tx_buffer_.size()) {
-        return failure(NetError::invalid_argument);
-    }
-    return send_frame(std::span<uint8_t const>{tx_buffer_}.first(frame_length));
+    Status const sent = frame_length > tx_buffer_.size() ? failure(NetError::invalid_argument)
+                                                         : send_frame(std::span<uint8_t const>{tx_buffer_}.first(frame_length));
+    (void)k_mutex_unlock(&transmit_lock);  // tx_start() locked it on this thread
+    return sent;
 }
 
 auto EthernetDriverPort::tx_cancel(uint64_t const handle) noexcept -> Status
@@ -167,6 +177,7 @@ auto EthernetDriverPort::tx_cancel(uint64_t const handle) noexcept -> Status
         return failure(NetError::invalid_handle);
     }
     tx_out_ = false;
+    (void)k_mutex_unlock(&transmit_lock);  // tx_start() locked it on this thread
     return success();
 }
 
