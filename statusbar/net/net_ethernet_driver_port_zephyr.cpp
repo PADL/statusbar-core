@@ -4,11 +4,9 @@
 /// EthernetDriverPort on Zephyr (net_ethernet_driver_port.hpp), compiled
 /// when STATUSBAR_ETHERNET_PORTS=driver (cmake/platform_choices.cmake). The
 /// sending is the talker's of the statusbar zephyr repository's nanoavb
-/// entity, which sent 28.8 million frames in an hour with none lost; the
-/// receiving is the zephyr RawnetContext (net_rawnet_zephyr.cpp), which
-/// needs CONFIG_NET_SOCKETS_PACKET and CONFIG_NET_SOCKETS_PACKET_DGRAM.
+/// entity, made never to wait; the receiving is a rule of the stack's packet
+/// filter, which needs CONFIG_NET_PKT_FILTER, filling each port's ring.
 
-#include "statusbar/buffer/span_utils.hpp"
 #include "statusbar/ieee/ieee_ethernet.hpp"
 #include "statusbar/net/net_error.hpp"
 #include "statusbar/net/net_ethernet_driver_port.hpp"
@@ -17,6 +15,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <new>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -25,17 +24,57 @@
 #include <zephyr/net/ethernet.h>
 #include <zephyr/net/net_if.h>
 #include <zephyr/net/net_pkt.h>
+#include <zephyr/net/net_pkt_filter.h>
 
 namespace statusbar::net {
 
 namespace {
 
 /// Held from tx_start() to tx_commit() or tx_cancel(): one thread fills and
-/// sends at a time, and no receive waits on it. A kernel mutex, so a thread
-/// that waits for it lends its priority to the one that holds it: on one
-/// core a spinning waiter of higher priority would never let the holder
-/// finish. Every driver port shares it; a board has the one.
+/// sends at a time. Taken without waiting: a second sender is refused and
+/// counted. Every driver port shares it; a board has the one.
 K_MUTEX_DEFINE(transmit_lock);
+
+constexpr size_t TYPE_AT = 12;             // the 802.1Q tag's TPID
+constexpr size_t INNER_TYPE_AT = 16;       // the ethertype behind the tag
+constexpr size_t SUBTYPE_AT = 18;          // the AVTPDU's subtype
+constexpr uint8_t STREAM_SUBTYPES = 0x80;  // IEEE 1722-2016 4.4.3.2: 0x00 to 0x7F carry streams
+
+/// The ports the receive filter offers frames to, by slot; at most one per AVB interface.
+std::array<std::atomic<EthernetDriverPort*>, 2> receivers{};
+
+/// The receive filter's test: true for a stream frame a port took (into its ring, or counted
+/// dropped), which the rule then drops from the stack. The driver's thread.
+auto take_stream_frame(::npf_test* /*test*/, ::net_pkt* pkt) -> bool
+{
+    for (auto& receiver : receivers) {
+        auto* const port = receiver.load(std::memory_order_acquire);
+        if (port != nullptr && port->take_received(pkt)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+::npf_test stream_test{.fn = take_stream_frame};
+
+/// The rule: a stream frame a port took goes no further. A rule ends in an array of its tests,
+/// so it is made in room for the rule and its one test.
+alignas(::npf_rule) std::array<std::byte, sizeof(::npf_rule) + sizeof(::npf_test*)> stream_rule_room{};
+::npf_rule* stream_rule{nullptr};
+
+/// The rule first, then the stack's own accept-everything rule: with any rule in the list a frame
+/// that matches none is dropped.
+void install_rules() noexcept
+{
+    if (stream_rule != nullptr) {
+        return;
+    }
+    stream_rule = new (stream_rule_room.data())::npf_rule{.result = NET_DROP, .nb_tests = 1};
+    stream_rule->tests[0] = &stream_test;
+    npf_insert_recv_rule(stream_rule);
+    npf_append_recv_rule(&npf_default_ok);
+}
 
 /// The interface named @p name, or the stack's default one for an empty name.
 [[nodiscard]] auto find_interface(std::string_view const name) noexcept -> ::net_if*
@@ -71,6 +110,35 @@ K_MUTEX_DEFINE(transmit_lock);
     return mac;
 }
 
+/// Whether @p pkt holds a tagged stream frame of @p ethertype.
+[[nodiscard]] auto is_stream_frame(::net_pkt* const pkt, uint16_t const ethertype) noexcept -> bool
+{
+    std::array<uint8_t, SUBTYPE_AT + 1> head{};
+    if (net_buf_linearize(head.data(), head.size(), pkt->frags, 0, head.size()) != head.size()) {
+        return false;
+    }
+    auto const at = [&head](size_t const i) { return static_cast<uint16_t>((head[i] << 8U) | head[i + 1]); };
+    return at(TYPE_AT) == ieee::VlanTag::ETHERTYPE && at(INNER_TYPE_AT) == ethertype && head[SUBTYPE_AT] < STREAM_SUBTYPES;
+}
+
+/// @p pkt's hardware receive timestamp in nanoseconds, 0 when the driver gave none.
+[[nodiscard]] auto hardware_ns(::net_pkt* const pkt) noexcept -> int64_t
+{
+    if (!net_pkt_is_rx_timestamping(pkt)) {
+        return 0;
+    }
+    ::net_ptp_time const* const time = net_pkt_timestamp(pkt);
+    return (static_cast<int64_t>(time->second) * 1'000'000'000) + time->nanosecond;
+}
+
+/// One writer: a load and a store raise the peak.
+void raise_to(std::atomic<uint32_t>& peak, uint32_t const value) noexcept
+{
+    if (value > peak.load(std::memory_order_relaxed)) {
+        peak.store(value, std::memory_order_relaxed);
+    }
+}
+
 }  // namespace
 
 EthernetDriverPort::~EthernetDriverPort() noexcept
@@ -94,28 +162,30 @@ auto EthernetDriverPort::operator=(EthernetDriverPort&& other) noexcept -> Ether
 
 void EthernetDriverPort::take_from(EthernetDriverPort& other) noexcept
 {
-    iface_ = std::exchange(other.iface_, nullptr);
-    packet_ = std::exchange(other.packet_, nullptr);
-    rx_ = std::move(other.rx_);
-    take_state_from(other);
+    bool const was_receiving = other.receiving_;
+    other.stop_receiving();
+    take_interface_from(other);
+    if (was_receiving) {
+        (void)start_receiving();  // the slot the other port left is free: this cannot fail
+    }
 }
 
-void EthernetDriverPort::take_state_from(EthernetDriverPort& other) noexcept
+void EthernetDriverPort::take_interface_from(EthernetDriverPort& other) noexcept
 {
+    iface_ = std::exchange(other.iface_, nullptr);
+    packet_ = std::exchange(other.packet_, nullptr);
     mac_ = other.mac_;
     interface_index_ = other.interface_index_;
-    tx_out_ = std::exchange(other.tx_out_, false);
-    rx_out_ = std::exchange(other.rx_out_, false);
+    ethertype_ = other.ethertype_;
 }
 
 auto EthernetDriverPort::open(EthernetDriverPortConfig const& config) noexcept -> Status
 {
     close();
+    ethertype_ = config.ethertype;
     Status opened = open_transmit(config.interface_name);
     if (opened) {
-        // The stack hands a packet socket a tagged frame as ethertype 802.1Q, its tag still in front
-        // of the payload: stream frames are tagged, so that is the ethertype received.
-        opened = rx_.open(config.interface_name, ieee::VlanTag::ETHERTYPE);
+        opened = start_receiving();
     }
     if (!opened) {
         close();
@@ -135,9 +205,31 @@ auto EthernetDriverPort::open_transmit(std::string_view const interface_name) no
     return success();
 }
 
+auto EthernetDriverPort::start_receiving() noexcept -> Status
+{
+    install_rules();
+    for (auto& receiver : receivers) {
+        EthernetDriverPort* empty = nullptr;
+        if (receiver.compare_exchange_strong(empty, this, std::memory_order_acq_rel)) {
+            receiving_ = true;
+            return success();
+        }
+    }
+    return failure(NetError::buffer_full);
+}
+
+void EthernetDriverPort::stop_receiving() noexcept
+{
+    for (auto& receiver : receivers) {
+        EthernetDriverPort* self = this;
+        (void)receiver.compare_exchange_strong(self, nullptr, std::memory_order_acq_rel);  // not this port's: left as it is
+    }
+    receiving_ = false;
+}
+
 void EthernetDriverPort::close() noexcept
 {
-    rx_.close();
+    stop_receiving();
     if (packet_ != nullptr) {
         net_pkt_unref(packet_);
         packet_ = nullptr;
@@ -152,9 +244,12 @@ auto EthernetDriverPort::tx_start(int64_t const /*launch_time_ns*/) noexcept -> 
     if (packet_ == nullptr) {
         return failure(NetError::not_connected);
     }
-    (void)k_mutex_lock(&transmit_lock, K_FOREVER);  // waits for ever, so it never fails
+    if (k_mutex_lock(&transmit_lock, K_NO_WAIT) != 0) {
+        tx_drops_.fetch_add(1, std::memory_order_relaxed);
+        return failure(NetError::buffer_full);
+    }
     if (tx_out_) {
-        (void)k_mutex_unlock(&transmit_lock);  // this thread locked it just now
+        (void)k_mutex_unlock(&transmit_lock);  // this thread locked it just now, a second time
         return failure(NetError::buffer_full);
     }
     tx_out_ = true;
@@ -188,12 +283,15 @@ auto EthernetDriverPort::send_frame(std::span<uint8_t const> const frame) noexce
     if (!fill_packet(frame)) {
         return failure(NetError::buffer_full);
     }
+    // No interface lock: a sender waiting at the driver's best-effort gate holds it. The driver
+    // takes sends from more than one thread (net_ethernet_driver_port.hpp).
     ::device const* const dev = net_if_get_device(iface_);
     auto const* const api = static_cast<::ethernet_api const*>(dev->api);
-    net_if_tx_lock(iface_);
-    int const sent = api->send(dev, packet_);
-    net_if_tx_unlock(iface_);
-    return sent < 0 ? failure(NetError::send_failed) : success();
+    if (api->send(dev, packet_) < 0) {
+        tx_drops_.fetch_add(1, std::memory_order_relaxed);
+        return failure(NetError::send_failed);
+    }
+    return success();
 }
 
 auto EthernetDriverPort::fill_packet(std::span<uint8_t const> const frame) noexcept -> bool
@@ -210,38 +308,64 @@ auto EthernetDriverPort::fill_packet(std::span<uint8_t const> const frame) noexc
     return written;
 }
 
+auto EthernetDriverPort::take_received(::net_pkt* const pkt) noexcept -> bool
+{
+    if (net_pkt_iface(pkt) != iface_ || !is_stream_frame(pkt, ethertype_)) {
+        return false;
+    }
+    if (frames_held() >= RX_RING_FRAMES) {
+        rx_ring_drops_.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    }
+    put_in_ring(pkt);
+    return true;
+}
+
+auto EthernetDriverPort::frames_held() const noexcept -> uint32_t
+{
+    return rx_head_.load(std::memory_order_relaxed) - rx_tail_.load(std::memory_order_acquire);
+}
+
+void EthernetDriverPort::put_in_ring(::net_pkt* const pkt) noexcept
+{
+    uint32_t const head = rx_head_.load(std::memory_order_relaxed);
+    fill_slot(rx_ring_.at(head % RX_RING_FRAMES), pkt);
+    received_.fetch_add(1, std::memory_order_relaxed);
+    raise_to(rx_ring_peak_, frames_held() + 1);
+    rx_head_.store(head + 1, std::memory_order_release);
+}
+
+void EthernetDriverPort::fill_slot(ReceivedFrame& slot, ::net_pkt* const pkt) noexcept
+{
+    size_t const length = std::min(net_pkt_get_len(pkt), slot.bytes.size());
+    slot.length = static_cast<uint16_t>(net_buf_linearize(slot.bytes.data(), slot.bytes.size(), pkt->frags, 0, length));
+    slot.hardware_ns = hardware_ns(pkt);
+}
+
 auto EthernetDriverPort::rx_start(RxTimePoint const now) noexcept -> StatusValue<std::optional<EthernetRxSlot>>
 {
-    if (!rx_.valid()) {
+    if (!receiving_) {
         return failure(NetError::not_connected);
     }
     if (rx_out_) {
         return failure(NetError::buffer_full);
     }
-    auto const frame_length = receive_frame();
-    if (!frame_length || *frame_length == 0) {
-        return frame_length ? success(std::optional<EthernetRxSlot>{}) : failure(frame_length.error());
+    uint32_t const tail = rx_tail_.load(std::memory_order_relaxed);
+    if (tail == rx_head_.load(std::memory_order_acquire)) {
+        return success(std::optional<EthernetRxSlot>{});
     }
-    rx_out_ = true;
-    return success(std::optional<EthernetRxSlot>{EthernetRxSlot{
-        .handle = 0,
-        .buffer = make_const_span(rx_buffer_).first(*frame_length),
-        .timestamp_ns = rx_timestamp_ns(now),
-    }});
+    return success(std::optional<EthernetRxSlot>{give_frame(rx_ring_.at(tail % RX_RING_FRAMES), now)});
 }
 
-auto EthernetDriverPort::receive_frame() noexcept -> StatusValue<size_t>
+auto EthernetDriverPort::give_frame(ReceivedFrame const& slot, RxTimePoint const now) noexcept -> EthernetRxSlot
 {
-    // The context hands back the payload with the L2 header taken off; the
-    // header goes back in front so the slot holds a whole frame.
-    ieee::EthernetFrame header{};
-    auto const received = rx_.recv(&header.src_mac, &header.dest_mac, std::span<uint8_t>{rx_buffer_}.subspan(ETHERNET_HEADER_SIZE));
-    if (!received || *received <= 0) {
-        bool const nothing = !received ? received.error() == NetError::would_block : true;
-        return nothing ? success(size_t{0}) : failure(received.error());
-    }
-    header.ethertype = rx_.ethertype();
-    return success(ieee::store_unchecked(std::span<uint8_t>{rx_buffer_}, header) + static_cast<size_t>(*received));
+    rx_out_ = true;
+    rx_hardware_ns_ = slot.hardware_ns;
+    return EthernetRxSlot{
+        .handle = 0,
+        .buffer = std::span<uint8_t const>{slot.bytes}.first(slot.length),
+        .timestamp_ns = rx_timestamp_ns(now),
+    };
 }
 
 auto EthernetDriverPort::rx_release(uint64_t const handle) noexcept -> Status
@@ -250,7 +374,18 @@ auto EthernetDriverPort::rx_release(uint64_t const handle) noexcept -> Status
         return failure(NetError::invalid_handle);
     }
     rx_out_ = false;
+    rx_tail_.store(rx_tail_.load(std::memory_order_relaxed) + 1, std::memory_order_release);
     return success();
+}
+
+auto EthernetDriverPort::counters() const noexcept -> Counters
+{
+    return Counters{
+        .received = received_.load(std::memory_order_relaxed),
+        .rx_ring_drops = rx_ring_drops_.load(std::memory_order_relaxed),
+        .rx_ring_peak = rx_ring_peak_.load(std::memory_order_relaxed),
+        .tx_drops = tx_drops_.load(std::memory_order_relaxed),
+    };
 }
 
 }  // namespace statusbar::net
