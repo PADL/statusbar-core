@@ -206,7 +206,10 @@ offload comes and goes, taking the link down for seconds. Nothing is
 steered to the socket's queue, and gPTP event traffic (priority 7,
 `PTP_PRIORITY`) can have a queue of its own (`LaunchTimeQueue::ptp_queue`;
 `rest_below` puts the other traffic below the socket's queue, for a NIC
-like ice that weights every queue the same). The call is idempotent: a
+like ice that weights every queue the same). `fit_ptp_queue()` drops a
+PTP queue the layout has no room for, and `adjacent_ptp_queue()` names the
+usual one: the next queue under the socket's with `rest_below`, else two
+past it. The call is idempotent: a
 restarting talker finds its own root and etf and leaves them, because
 rewriting them is what costs the link. `launch_time_mode(wanted, driver)`
 turns the driver's answer into `on`, `off` (remove an etf an earlier run

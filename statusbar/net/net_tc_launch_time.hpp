@@ -115,6 +115,14 @@ struct LaunchTimeQueue
 ///         socket's queue and the rest with at least one queue for the rest.
 [[nodiscard]] auto launch_time_mqprio(LaunchTimeQueue const& queue) noexcept -> StatusValue<MqprioQdisc>;
 
+/// The PTP queue next to socket queue @p queue on the side of the rest: the one below it with @p rest_below,
+/// else two past it, the queue between left idle. Nullopt where there is no such queue number.
+[[nodiscard]] auto adjacent_ptp_queue(std::uint16_t queue, bool rest_below) noexcept -> std::optional<std::uint16_t>;
+
+/// @p queue with its `ptp_queue` cleared where launch_time_mqprio() refuses the layout with it, PTP then sharing
+/// the rest; otherwise unchanged. Whether the socket's queue itself fits is launch_time_mqprio()'s to say.
+[[nodiscard]] auto fit_ptp_queue(LaunchTimeQueue queue) noexcept -> LaunchTimeQueue;
+
 /// The class the socket's queue hangs on: `major:(queue + 1)`.
 [[nodiscard]] constexpr auto launch_time_class(LaunchTimeQueue const& queue) noexcept -> std::uint32_t
 {

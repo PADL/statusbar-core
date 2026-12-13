@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string_view>
 #include <system_error>
 #include <vector>
@@ -276,6 +277,42 @@ TEST(tc_launch_time, with_rest_below_a_layout_with_nothing_under_the_socket_is_r
 
     tc::LaunchTimeQueue ptp_on_the_socket{.major = MAJOR, .queue = 3, .tx_queues = 4, .ptp_queue = 3, .rest_below = true};
     EXPECT_FALSE(tc::launch_time_mqprio(ptp_on_the_socket).has_value());
+}
+
+TEST(tc_launch_time, the_adjacent_ptp_queue_is_two_past_the_socket_or_the_next_one_under_it)
+{
+    EXPECT_TRUE(tc::adjacent_ptp_queue(0, false) == std::optional<std::uint16_t>{2});
+    EXPECT_TRUE(tc::adjacent_ptp_queue(1, false) == std::optional<std::uint16_t>{3});
+    EXPECT_TRUE(tc::adjacent_ptp_queue(11, true) == std::optional<std::uint16_t>{10});
+    EXPECT_FALSE(tc::adjacent_ptp_queue(0, true).has_value());
+    EXPECT_FALSE(tc::adjacent_ptp_queue(UINT16_MAX - 1, false).has_value());
+}
+
+// The PTP queue stays where the layout has room for it and goes where it does not; nothing else changes.
+TEST(tc_launch_time, a_ptp_queue_without_room_is_cleared_and_the_rest_kept)
+{
+    EXPECT_TRUE(tc::fit_ptp_queue(four_queues()).ptp_queue == std::optional<std::uint16_t>{2});
+    auto tight = four_queues();
+    tight.tx_queues = 3;
+    auto const fitted = tc::fit_ptp_queue(tight);
+    EXPECT_FALSE(fitted.ptp_queue.has_value());
+    EXPECT_TRUE(fitted.persistent_root && fitted.major == MAJOR && fitted.tx_queues == 3);
+    EXPECT_TRUE(tc::launch_time_mqprio(fitted).has_value());
+
+    tc::LaunchTimeQueue const top{.major = MAJOR, .queue = 2, .tx_queues = 3, .ptp_queue = 1, .rest_below = true};
+    EXPECT_TRUE(tc::fit_ptp_queue(top).ptp_queue == std::optional<std::uint16_t>{1});
+    tc::LaunchTimeQueue const on_the_socket{.major = MAJOR, .queue = 2, .tx_queues = 4, .ptp_queue = 2};
+    EXPECT_FALSE(tc::fit_ptp_queue(on_the_socket).ptp_queue.has_value());
+}
+
+// A socket's queue that cannot be laid out loses its PTP queue too, and stays refused.
+TEST(tc_launch_time, a_socket_queue_without_room_keeps_no_ptp_queue)
+{
+    tc::LaunchTimeQueue const last{.major = MAJOR, .queue = 1, .tx_queues = 2, .ptp_queue = 3};
+    EXPECT_FALSE(tc::fit_ptp_queue(last).ptp_queue.has_value());
+    EXPECT_FALSE(tc::launch_time_mqprio(tc::fit_ptp_queue(last)).has_value());
+    tc::LaunchTimeQueue const bottom{.major = MAJOR, .queue = 0, .tx_queues = 3, .ptp_queue = 0, .rest_below = true};
+    EXPECT_FALSE(tc::launch_time_mqprio(tc::fit_ptp_queue(bottom)).has_value());
 }
 
 // The whole point of the class numbering: each class's queues past the one
