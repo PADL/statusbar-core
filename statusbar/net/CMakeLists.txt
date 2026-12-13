@@ -19,6 +19,7 @@ statusbar_add_module(
   net_dpll.cpp
   net_error.cpp
   ${net_ethernet_backends_source}
+  net_ethernet_driver_port.cpp
   ${net_interface_address_source}
   net_interface_info.cpp
   net_linux_mmap.cpp
@@ -26,6 +27,7 @@ statusbar_add_module(
   net_message_reactor.cpp
   net_netdev_features.cpp
   net_netlink.cpp
+  net_owned_interface.cpp
   net_phc.cpp
   ${net_rawnet_source}
   net_rawnet_port.cpp
@@ -58,6 +60,7 @@ statusbar_add_module(
   net_zephyr_eth_concept_test.cpp
   net_compiled_rule_test.cpp
   net_dpll_test.cpp
+  net_ethernet_driver_port_test.cpp
   net_ethernet_port_test.cpp
   net_group_membership_test.cpp
   net_link_monitor_test.cpp
@@ -67,6 +70,7 @@ statusbar_add_module(
   net_launch_order_test.cpp
   net_netdev_features_test.cpp
   net_netlink_test.cpp
+  net_owned_interface_test.cpp
   net_phc_test.cpp
   net_tc_launch_time_test.cpp
   net_tc_qdisc_test.cpp

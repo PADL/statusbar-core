@@ -84,8 +84,10 @@ statusbar_platform_choice(STATUSBAR_STOP_TOKEN std "std;zephyr"
 
 # What a RawnetContext is (net_rawnet.cpp): posix is an AF_PACKET socket on
 # Linux and a BPF device on Darwin; zephyr is a cooked packet socket
-# (net_rawnet_zephyr.cpp).
-statusbar_platform_choice(STATUSBAR_RAWNET posix "posix;zephyr"
+# (net_rawnet_zephyr.cpp); owner takes the frames the application that drives
+# the MAC delivers to net::owned_interface() and sends through it, with no
+# network stack (net_rawnet_owner.cpp, net_owned_interface.hpp).
+statusbar_platform_choice(STATUSBAR_RAWNET posix "posix;zephyr;owner"
                           "What a RawnetContext is")
 
 # The short critical section itc::CriticalSectionGuard takes
@@ -104,16 +106,18 @@ statusbar_platform_choice(STATUSBAR_ATOMIC64 native "native;lock"
 # Which back ends net::AnyEthernetPort carries (net_any_ethernet_port.hpp), a
 # header choice and a source choice: sockets is the operating system's packet
 # sockets, rawnet, PACKET_MMAP and AF_XDP (net_ethernet_backends.hpp and .cpp);
-# driver hands each frame straight to the network driver, on a stack that lets a
-# caller do that (net_ethernet_backends_driver.hpp and .cpp, and the port in
-# net_ethernet_driver_port_zephyr.cpp). Every build carries the test port.
+# driver hands each frame to the application that drives the MAC, through the
+# functions it registers (net_ethernet_backends_driver.hpp and .cpp, the port in
+# net_ethernet_driver_port.hpp). Every build carries the test port.
 statusbar_platform_choice(STATUSBAR_ETHERNET_PORTS sockets "sockets;driver"
                           "The Ethernet back ends a port carries")
 # How an interface's hardware address is read (net_interface_address.cpp): posix
 # asks the kernel through a socket; zephyr reads the stack's interface
-# (net_interface_address_zephyr.cpp).
-statusbar_platform_choice(STATUSBAR_INTERFACE_ADDRESS posix "posix;zephyr"
-                          "How an interface's hardware address is read")
+# (net_interface_address_zephyr.cpp); owner is the address the application that
+# drives the MAC gave net::owned_interface() (net_interface_address_owner.cpp).
+statusbar_platform_choice(
+  STATUSBAR_INTERFACE_ADDRESS posix "posix;zephyr;owner"
+  "How an interface's hardware address is read")
 
 # The headers the choices pick, written under DIR, the build's generated include
 # root.
@@ -143,7 +147,10 @@ function(statusbar_platform_sources core_root out_var)
       "${dir}/net/${rawnet}" "${dir}/realtime/${realtime_clock}"
       "${dir}/net/${ethernet_backends}" "${dir}/net/${interface_address}")
   if(STATUSBAR_ETHERNET_PORTS STREQUAL "driver")
-    list(APPEND sources "${dir}/net/net_ethernet_driver_port_zephyr.cpp")
+    list(APPEND sources "${dir}/net/net_ethernet_driver_port.cpp")
+  endif()
+  if(STATUSBAR_RAWNET STREQUAL "owner")
+    list(APPEND sources "${dir}/net/net_owned_interface.cpp")
   endif()
   if(STATUSBAR_ATOMIC64 STREQUAL "lock")
     list(APPEND sources "${dir}/itc/itc_atomic64_lock.cpp")

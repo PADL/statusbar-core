@@ -36,11 +36,11 @@ auto AnyEthernetPort::backend() const noexcept -> std::optional<EthernetBackend>
 
 auto AnyEthernetPort::tx_rx_independent() const noexcept -> bool
 {
-    // The driver port's send and receive share nothing, and its sends take
-    // a lock of their own from tx_start() to tx_commit(): a caller need not
-    // serialise them. A caller that did, with a spin lock, would deadlock a
-    // single core: a receive on a low-priority thread holding it, a send on
-    // a higher one spinning for it.
+    // The driver port's send and receive share nothing, and a second
+    // tx_start() while its buffer is lent is refused, not waited for: a
+    // caller need not serialise them. A caller that did, with a spin lock,
+    // would deadlock a single core: a receive on a low-priority thread
+    // holding it, a send on a higher one spinning for it.
     return as<EthernetDriverPort>() != nullptr;
 }
 
