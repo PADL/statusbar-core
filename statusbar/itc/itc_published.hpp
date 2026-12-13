@@ -9,8 +9,15 @@
 /// wrapper that documents the publish/read contract. It is NOT a
 /// triple buffer — the triple buffer earns its third slot only for
 /// multi-field structs.
+///
+/// A scalar of up to 64 bits. Where the processor has no 64-bit atomics
+/// (ARMv7-M), core's STATUSBAR_ATOMIC64=lock choice makes each access to a
+/// 64-bit one a short critical section (itc_atomic64_lock.cpp): it masks
+/// interrupts for a few instructions and never waits for another thread,
+/// so a real-time thread may still publish and read.
 
 #include <atomic>
+#include <cstdint>
 #include <type_traits>
 
 namespace statusbar::itc {
@@ -20,7 +27,7 @@ class Published
 {
   public:
     static_assert(std::is_trivially_copyable_v<T>, "Published<T> requires trivially copyable T");
-    static_assert(std::atomic<T>::is_always_lock_free, "Published<T> requires a lock-free std::atomic<T>");
+    static_assert(sizeof(T) <= sizeof(std::uint64_t), "Published<T> requires a scalar of at most 64 bits");
 
     Published() noexcept = default;
     explicit Published(T initial) noexcept
