@@ -42,6 +42,32 @@ function(statusbar_choice_source out_var base option)
   endif()
 endfunction()
 
+# A choice may pick a header too, where what differs between platforms is a type
+# a portable header must name (the back ends a port holds, say). The portable
+# header includes <base>_chosen.hpp from the build's generated include root,
+# which statusbar_choice_header() writes to include <base>.hpp for the default
+# choice and <base>_<choice>.hpp for any other, so the header of a choice not
+# taken is never read. The file is rewritten only when it changes.
+function(statusbar_choice_header dir subdir base option)
+  get_property(default GLOBAL PROPERTY ${option}_DEFAULT)
+  if("${${option}}" STREQUAL "${default}")
+    set(chosen "${base}.hpp")
+  else()
+    set(chosen "${base}_${${option}}.hpp")
+  endif()
+  set(out "${dir}/statusbar/${subdir}/${base}_chosen.hpp")
+  set(text
+      "// Written by statusbar_choice_header() for ${option}=${${option}}.\n#pragma once\n#include \"statusbar/${subdir}/${chosen}\"\n"
+  )
+  set(old "")
+  if(EXISTS "${out}")
+    file(READ "${out}" old)
+  endif()
+  if(NOT old STREQUAL text)
+    file(WRITE "${out}" "${text}")
+  endif()
+endfunction()
+
 # How the monotonic, monotonic raw and UTC clocks are read and how a thread
 # sleeps to a deadline (realtime_clock.cpp): posix is clock_gettime and
 # clock_nanosleep (mach_wait_until on Darwin); zephyr is the kernel's cycle
@@ -75,6 +101,27 @@ statusbar_platform_choice(STATUSBAR_CRITICAL_SECTION std "std;zephyr"
 statusbar_platform_choice(STATUSBAR_ATOMIC64 native "native;lock"
                           "How 64-bit atomics are done")
 
+# Which back ends net::AnyEthernetPort carries (net_any_ethernet_port.hpp), a
+# header choice and a source choice: sockets is the operating system's packet
+# sockets, rawnet, PACKET_MMAP and AF_XDP (net_ethernet_backends.hpp and .cpp);
+# driver hands each frame straight to the network driver, on a stack that lets a
+# caller do that (net_ethernet_backends_driver.hpp and .cpp, and the port in
+# net_ethernet_driver_port_zephyr.cpp). Every build carries the test port.
+statusbar_platform_choice(STATUSBAR_ETHERNET_PORTS sockets "sockets;driver"
+                          "The Ethernet back ends a port carries")
+# How an interface's hardware address is read (net_interface_address.cpp): posix
+# asks the kernel through a socket; zephyr reads the stack's interface
+# (net_interface_address_zephyr.cpp).
+statusbar_platform_choice(STATUSBAR_INTERFACE_ADDRESS posix "posix;zephyr"
+                          "How an interface's hardware address is read")
+
+# The headers the choices pick, written under DIR, the build's generated include
+# root.
+function(statusbar_platform_headers dir)
+  statusbar_choice_header(${dir} net net_ethernet_backends
+                          STATUSBAR_ETHERNET_PORTS)
+endfunction()
+
 # The chosen platform files, as absolute paths under CORE_ROOT/statusbar, for a
 # build that compiles core's sources itself instead of through core's own
 # CMakeLists (a Zephyr application does). Core's modules list the same files by
@@ -87,8 +134,17 @@ function(statusbar_platform_sources core_root out_var)
   statusbar_choice_source(rawnet net_rawnet STATUSBAR_RAWNET)
   statusbar_choice_source(realtime_clock realtime_clock
                           STATUSBAR_REALTIME_CLOCK)
-  set(sources "${dir}/itc/${critical_section}" "${dir}/itc/${stop_token}"
-              "${dir}/net/${rawnet}" "${dir}/realtime/${realtime_clock}")
+  statusbar_choice_source(ethernet_backends net_ethernet_backends
+                          STATUSBAR_ETHERNET_PORTS)
+  statusbar_choice_source(interface_address net_interface_address
+                          STATUSBAR_INTERFACE_ADDRESS)
+  set(sources
+      "${dir}/itc/${critical_section}" "${dir}/itc/${stop_token}"
+      "${dir}/net/${rawnet}" "${dir}/realtime/${realtime_clock}"
+      "${dir}/net/${ethernet_backends}" "${dir}/net/${interface_address}")
+  if(STATUSBAR_ETHERNET_PORTS STREQUAL "driver")
+    list(APPEND sources "${dir}/net/net_ethernet_driver_port_zephyr.cpp")
+  endif()
   if(STATUSBAR_ATOMIC64 STREQUAL "lock")
     list(APPEND sources "${dir}/itc/itc_atomic64_lock.cpp")
   endif()

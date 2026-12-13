@@ -1,0 +1,56 @@
+// Copyright 2026 Jeff Koftinoff <jeff.koftinoff@statusbar.com>
+// SPDX-License-Identifier: MIT
+
+/// What AnyEthernetPort does that depends on the back ends it carries, for
+/// STATUSBAR_ETHERNET_PORTS=driver (cmake/platform_choices.cmake): the
+/// driver port and the test port.
+
+#include "statusbar/net/net_any_ethernet_port.hpp"
+#include "statusbar/net/net_error.hpp"
+
+namespace statusbar::net {
+
+auto driver_config_from(AnyEthernetPortConfig const& config) noexcept -> EthernetDriverPortConfig
+{
+    return EthernetDriverPortConfig{
+        .interface_name = config.interface_name,
+        .ethertype = config.ethertype,
+    };
+}
+
+auto AnyEthernetPort::open_backend(EthernetBackend const backend, AnyEthernetPortConfig const& config) -> Status
+{
+    if (backend != EthernetBackend::driver) {
+        return failure(NetError::not_supported);
+    }
+    return port_.emplace<EthernetDriverPort>().open(driver_config_from(config));
+}
+
+auto AnyEthernetPort::backend() const noexcept -> std::optional<EthernetBackend>
+{
+    if (std::holds_alternative<EthernetDriverPort>(port_)) {
+        return EthernetBackend::driver;
+    }
+    return std::nullopt;
+}
+
+auto AnyEthernetPort::tx_rx_independent() const noexcept -> bool
+{
+    // The driver port's send and receive share nothing, but more than one
+    // thread may send: its one frame buffer is taken between tx_start() and
+    // tx_commit(). The caller's lock (StreamPort's Guard) keeps them apart.
+    return false;
+}
+
+auto AnyEthernetPort::describe() const -> std::string
+{
+    if (as<EthernetDriverPort>() != nullptr) {
+        return "driver (frames to the network driver)";
+    }
+    if (as<TestPortContext>() != nullptr) {
+        return "test (in process)";
+    }
+    return "closed";
+}
+
+}  // namespace statusbar::net

@@ -42,6 +42,7 @@ extern unsigned int const xdp_filter_bpf_o_len;
 #include "statusbar/net/net_ethernet_port.hpp"
 #include "statusbar/net/net_posix_util.hpp"
 #include "statusbar/net/net_tcam_bpf_abi.h"
+#include "statusbar/net/net_xdp_modes.hpp"
 #include "statusbar/status/status.hpp"
 #include "statusbar/status/throw_or_abort.hpp"
 
@@ -155,39 +156,6 @@ enum class XdpAction : uint8_t
     /// needs to know a frame was delivered must not use this.
     redirect_tap,
 };
-
-/// How the AF_XDP socket binds to the queue.
-///
-/// Zero-copy is the difference between a socket that can carry a media stream
-/// and one that cannot: in copy mode every frame is memcpy'd between UMEM and
-/// the driver. It needs driver support, so demanding it unconditionally fails
-/// on hardware that would otherwise work, and never asking for it gives up the
-/// performance on hardware that has it. Hence three answers, not two.
-enum class XdpBindMode : uint8_t
-{
-    /// Take what the driver offers: zero-copy where available, copy otherwise.
-    auto_ = 0,
-    /// Insist on zero-copy; fail rather than fall back to copying.
-    zero_copy,
-    /// Insist on copy mode, even where zero-copy is available.
-    copy,
-};
-
-/// Where the XDP program runs.
-enum class XdpAttachMode : uint8_t
-{
-    /// In the driver (XDP_FLAGS_DRV_MODE). Faster, and needs driver support.
-    native = 0,
-    /// In the stack (XDP_FLAGS_SKB_MODE). Slower, and available everywhere -
-    /// on veth pairs, which is how this gets tested at all, and on NICs whose
-    /// driver has no XDP support.
-    generic,
-};
-
-// Both zero values are the sensible default, so a caller can leave the
-// XdpConfig fields default-initialised and mean it.
-static_assert(XdpBindMode{} == XdpBindMode::auto_);
-static_assert(XdpAttachMode{} == XdpAttachMode::native);
 
 /// Counters for the AF_XDP socket, so the hot path is diagnosable at all.
 ///

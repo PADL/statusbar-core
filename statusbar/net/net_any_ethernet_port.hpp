@@ -27,6 +27,14 @@
 ///             the only one that can carry a launch time. On a NIC
 ///             without one (the Pi's macb, say) it runs in generic mode
 ///             and gains little over rawnet.
+///   driver  - frames handed straight to the network driver, where the
+///             platform's stack allows it (net_ethernet_driver_port.hpp).
+///
+/// Which of them a build carries is a platform choice,
+/// STATUSBAR_ETHERNET_PORTS (cmake/platform_choices.cmake): `sockets`, the
+/// default, is rawnet, mmap and xdp; `driver` is the driver port alone. A
+/// name the build does not carry fails to open with NetError::not_supported.
+/// Every build carries the in-process test port.
 ///
 /// The one thing the backends do not agree on is threads. The concept
 /// says a port is single-threaded. rawnet's two sockets share nothing,
@@ -41,93 +49,25 @@
 /// ring write it leads to.
 
 #include "statusbar/ieee/ieee.hpp"
-#include "statusbar/net/net_compiled_rule.hpp"
+#include "statusbar/net/net_any_ethernet_port_config.hpp"
 #include "statusbar/net/net_ethernet_port.hpp"
-#include "statusbar/net/net_linux_mmap.hpp"
-#include "statusbar/net/net_linux_xdp.hpp"
-#include "statusbar/net/net_rawnet_port.hpp"
-#include "statusbar/net/net_test_port.hpp"
 #include "statusbar/status/status.hpp"
 
-#include <array>
+// The back ends this build carries: the build writes the _chosen header from
+// STATUSBAR_ETHERNET_PORTS (cmake/platform_choices.cmake), and a source tree
+// read without it carries the default set.
+#if __has_include("statusbar/net/net_ethernet_backends_chosen.hpp")
+#    include "statusbar/net/net_ethernet_backends_chosen.hpp"
+#else
+#    include "statusbar/net/net_ethernet_backends.hpp"
+#endif
+
 #include <cstddef>
 #include <cstdint>
 #include <optional>
-#include <span>
 #include <string>
-#include <string_view>
-#include <variant>
 
 namespace statusbar::net {
-
-enum class EthernetBackend : uint8_t
-{
-    rawnet = 0,
-    mmap,
-    xdp,
-};
-
-/// The names as a config file or a command line spells them, in enum order.
-inline constexpr std::array<std::string_view, 3> ETHERNET_BACKEND_NAMES{"rawnet", "mmap", "xdp"};
-
-/// The names joined for a usage line: "rawnet|mmap|xdp".
-inline constexpr std::string_view ETHERNET_BACKEND_CHOICES = "rawnet|mmap|xdp";
-
-/// A backend by name, or nullopt for a name that is not one. Exact and
-/// lower-case: a config file that says "XDP" is asked to say "xdp".
-[[nodiscard]] constexpr auto parse_ethernet_backend(std::string_view const name) noexcept -> std::optional<EthernetBackend>
-{
-    for (size_t i = 0; i < ETHERNET_BACKEND_NAMES.size(); ++i) {
-        if (ETHERNET_BACKEND_NAMES[i] == name) {
-            return static_cast<EthernetBackend>(i);
-        }
-    }
-    return std::nullopt;
-}
-
-[[nodiscard]] constexpr auto ethernet_backend_name(EthernetBackend const backend) noexcept -> std::string_view
-{
-    auto const index = static_cast<size_t>(backend);
-    return index < ETHERNET_BACKEND_NAMES.size() ? ETHERNET_BACKEND_NAMES[index] : std::string_view{"?"};
-}
-
-/// What every backend needs, plus what only some of them take. A field a
-/// backend has no use for is ignored by it, not refused: the same config
-/// serves whichever backend the string names.
-struct AnyEthernetPortConfig
-{
-    std::string_view interface_name;
-    /// The ethertype the port carries. rawnet and mmap filter on it in the
-    /// kernel; xdp steers by `xdp_filter_rules` instead and ignores it.
-    uint16_t ethertype{0};
-    /// skb->priority for transmitted frames (rawnet, mmap). 0 leaves the
-    /// socket default.
-    int priority{0};
-    /// Slots per ring (mmap TX and RX, xdp RX and TX; xdp's fill and
-    /// completion rings get twice this).
-    size_t ring_size{256};
-    // xdp only.
-    uint32_t xdp_queue_id{0};
-    /// Which frames the XDP program steers into the socket; everything else
-    /// goes on to the kernel. Required for xdp: with no rules the socket
-    /// receives nothing. The span must outlive open().
-    std::span<CompiledRule<tcam_default_window_bytes> const> xdp_filter_rules{};
-    XdpAttachMode xdp_attach_mode{XdpAttachMode::native};
-    XdpBindMode xdp_bind_mode{XdpBindMode::auto_};
-    /// See XdpConfig::tx_launch_time.
-    bool xdp_tx_launch_time{false};
-};
-
-/// The backend configs an AnyEthernetPortConfig stands for, one per backend:
-/// what open() hands the backend it was asked for. Public so a caller that
-/// opens a backend itself - an XdpContext for a port whose rules it then
-/// changes, say - configures it the way the port would have, from the one
-/// config its users already read.
-[[nodiscard]] auto rawnet_config_from(AnyEthernetPortConfig const& config) noexcept -> RawnetPortConfig;
-[[nodiscard]] auto mmap_config_from(AnyEthernetPortConfig const& config) noexcept -> MmapConfig;
-/// The xdp ring sizes follow `ring_size`: RX and TX rings of that many
-/// slots, fill and completion rings of twice as many.
-[[nodiscard]] auto xdp_config_from(AnyEthernetPortConfig const& config) noexcept -> XdpConfig;
 
 class AnyEthernetPort
 {
@@ -198,7 +138,7 @@ class AnyEthernetPort
     }
 
   private:
-    using Port = std::variant<std::monostate, RawnetPort, MmapContext, XdpContext, TestPortContext>;
+    using Port = EthernetBackendPort;
 
     [[nodiscard]] auto open_backend(EthernetBackend backend, AnyEthernetPortConfig const& config) -> Status;
 

@@ -1,8 +1,13 @@
 # Copyright 2026 Jeff Koftinoff <jeff.koftinoff@statusbar.com>
 # SPDX-License-Identifier: MIT
 
-# What a RawnetContext is (cmake/platform_choices.cmake).
+# What a RawnetContext is, which back ends a port carries and how an interface's
+# address is read (cmake/platform_choices.cmake).
 statusbar_choice_source(net_rawnet_source net_rawnet STATUSBAR_RAWNET)
+statusbar_choice_source(net_ethernet_backends_source net_ethernet_backends
+                        STATUSBAR_ETHERNET_PORTS)
+statusbar_choice_source(net_interface_address_source net_interface_address
+                        STATUSBAR_INTERFACE_ADDRESS)
 
 statusbar_add_module(
   NAME
@@ -13,6 +18,8 @@ statusbar_add_module(
   net_bpf_port.cpp
   net_dpll.cpp
   net_error.cpp
+  ${net_ethernet_backends_source}
+  ${net_interface_address_source}
   net_interface_info.cpp
   net_linux_mmap.cpp
   net_linux_xdp.cpp

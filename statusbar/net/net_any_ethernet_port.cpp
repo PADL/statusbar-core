@@ -10,11 +10,13 @@ namespace statusbar::net {
 namespace {
 
 // Every forwarded call has the same shape: closed is not_connected (or the
-// closed value), anything else goes to the backend.
+// closed value), anything else goes to the backend. The forwarding is the
+// same whichever back ends the build carries (net_ethernet_backends*.cpp
+// opens and describes them); the test port is in every set.
 template <typename Variant, typename Fn>
-auto on_port(Variant& port, Fn&& fn) -> decltype(fn(std::declval<RawnetPort&>()))
+auto on_port(Variant& port, Fn&& fn) -> decltype(fn(std::declval<TestPortContext&>()))
 {
-    using Result = decltype(fn(std::declval<RawnetPort&>()));
+    using Result = decltype(fn(std::declval<TestPortContext&>()));
     return std::visit(
         [&](auto& backend) -> Result {
             if constexpr (std::is_same_v<std::decay_t<decltype(backend)>, std::monostate>) {
@@ -28,42 +30,6 @@ auto on_port(Variant& port, Fn&& fn) -> decltype(fn(std::declval<RawnetPort&>())
 
 }  // namespace
 
-auto rawnet_config_from(AnyEthernetPortConfig const& config) noexcept -> RawnetPortConfig
-{
-    return RawnetPortConfig{
-        .interface_name = config.interface_name,
-        .ethertype = config.ethertype,
-        .priority = config.priority,
-    };
-}
-
-auto mmap_config_from(AnyEthernetPortConfig const& config) noexcept -> MmapConfig
-{
-    return MmapConfig{
-        .interface_name = config.interface_name,
-        .ethertype = config.ethertype,
-        .priority = config.priority < 0 ? 0U : static_cast<uint32_t>(config.priority),
-        .rx_queue_size = config.ring_size,
-        .tx_queue_size = config.ring_size,
-    };
-}
-
-auto xdp_config_from(AnyEthernetPortConfig const& config) noexcept -> XdpConfig
-{
-    return XdpConfig{
-        .interface_name = config.interface_name,
-        .filter_rules = config.xdp_filter_rules,
-        .queue_id = config.xdp_queue_id,
-        .rx_ring_size = config.ring_size,
-        .tx_ring_size = config.ring_size,
-        .fill_ring_size = config.ring_size * 2,
-        .completion_ring_size = config.ring_size * 2,
-        .tx_launch_time = config.xdp_tx_launch_time,
-        .bind_mode = config.xdp_bind_mode,
-        .attach_mode = config.xdp_attach_mode,
-    };
-}
-
 auto AnyEthernetPort::open(EthernetBackend const backend, AnyEthernetPortConfig const& config) -> Status
 {
     close();
@@ -72,19 +38,6 @@ auto AnyEthernetPort::open(EthernetBackend const backend, AnyEthernetPortConfig 
         close();
     }
     return status;
-}
-
-auto AnyEthernetPort::open_backend(EthernetBackend const backend, AnyEthernetPortConfig const& config) -> Status
-{
-    switch (backend) {
-        case EthernetBackend::rawnet:
-            return port_.emplace<RawnetPort>().open(rawnet_config_from(config));
-        case EthernetBackend::mmap:
-            return port_.emplace<MmapContext>().open(mmap_config_from(config));
-        case EthernetBackend::xdp:
-            return port_.emplace<XdpContext>().open(xdp_config_from(config));
-    }
-    return failure(NetError::invalid_argument);
 }
 
 auto AnyEthernetPort::open_test(TestPortConfig const& config) -> Status
@@ -96,45 +49,6 @@ auto AnyEthernetPort::open_test(TestPortConfig const& config) -> Status
 void AnyEthernetPort::close() noexcept
 {
     port_.emplace<std::monostate>();
-}
-
-auto AnyEthernetPort::backend() const noexcept -> std::optional<EthernetBackend>
-{
-    switch (port_.index()) {
-        case 1:
-            return EthernetBackend::rawnet;
-        case 2:
-            return EthernetBackend::mmap;
-        case 3:
-            return EthernetBackend::xdp;
-        default:
-            return std::nullopt;
-    }
-}
-
-auto AnyEthernetPort::tx_rx_independent() const noexcept -> bool
-{
-    return std::holds_alternative<RawnetPort>(port_);
-}
-
-auto AnyEthernetPort::describe() const -> std::string
-{
-    if (auto const* xdp = as<XdpContext>(); xdp != nullptr) {
-        std::string out{"xdp ("};
-        out += xdp->attach_mode() == XdpAttachMode::native ? "native" : "generic";
-        out += xdp->zero_copy() ? ", zero-copy)" : ", copy)";
-        return out;
-    }
-    if (as<MmapContext>() != nullptr) {
-        return "mmap (PACKET_MMAP rings)";
-    }
-    if (as<RawnetPort>() != nullptr) {
-        return "rawnet (AF_PACKET, two sockets)";
-    }
-    if (as<TestPortContext>() != nullptr) {
-        return "test (in process)";
-    }
-    return "closed";
 }
 
 auto AnyEthernetPort::valid() const noexcept -> bool
