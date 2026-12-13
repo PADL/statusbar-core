@@ -16,12 +16,17 @@
 /// time on the wire, and tx_flush() has nothing to do. Nothing on the path
 /// allocates, logs or waits for a buffer. No promiscuous mode is asked for.
 ///
-/// Receiving: a RawnetContext on the port's ethertype (on Zephyr, a cooked
+/// Receiving: a RawnetContext on the 802.1Q ethertype (on Zephyr, a cooked
 /// packet socket filtered by ethertype in the stack), the frame's header put
-/// back in front as RawnetPort does, so a slot holds a whole frame. A stream
-/// frame tagged for a VLAN reaches it only when the stack takes the tag off,
-/// which on Zephyr needs CONFIG_NET_VLAN with the VLAN enabled on the
-/// interface; the header put back is untagged.
+/// back in front as RawnetPort does, so a slot holds the whole frame as it
+/// came, tag and all; a reader finds the payload behind the tag
+/// (avtp_payload_offset). Stream frames are tagged for their SR class's
+/// VLAN, and a stack without VLAN support (Zephyr without CONFIG_NET_VLAN)
+/// hands a packet socket every tagged frame under that ethertype, whatever
+/// it carries, so the reader drops what is not its own. Untagged frames of
+/// the port's ethertype do not reach it. With CONFIG_NET_VLAN the stack moves
+/// a tagged frame onto a VLAN interface this socket is not bound to: a build
+/// with the driver port leaves it off.
 ///
 /// One frame buffer each way: tx_start() takes the transmit buffer until
 /// tx_commit() or tx_cancel() gives it back, and rx_start() the receive

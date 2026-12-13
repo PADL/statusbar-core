@@ -113,7 +113,9 @@ auto EthernetDriverPort::open(EthernetDriverPortConfig const& config) noexcept -
     close();
     Status opened = open_transmit(config.interface_name);
     if (opened) {
-        opened = rx_.open(config.interface_name, config.ethertype);
+        // The stack hands a packet socket a tagged frame as ethertype 802.1Q, its tag still in front
+        // of the payload: stream frames are tagged, so that is the ethertype received.
+        opened = rx_.open(config.interface_name, ieee::VlanTag::ETHERTYPE);
     }
     if (!opened) {
         close();
