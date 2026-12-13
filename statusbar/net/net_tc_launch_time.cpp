@@ -162,6 +162,22 @@ auto launch_time_mqprio(LaunchTimeQueue const& queue) noexcept -> StatusValue<Mq
     return root;
 }
 
+auto adjacent_ptp_queue(std::uint16_t const queue, bool const rest_below) noexcept -> std::optional<std::uint16_t>
+{
+    if (rest_below) {
+        return queue > 0 ? std::optional{static_cast<std::uint16_t>(queue - 1)} : std::nullopt;
+    }
+    return queue < UINT16_MAX - 1 ? std::optional{static_cast<std::uint16_t>(queue + 2)} : std::nullopt;
+}
+
+auto fit_ptp_queue(LaunchTimeQueue queue) noexcept -> LaunchTimeQueue
+{
+    if (!layout_is_possible(queue) || !ptp_queue_is_possible(queue)) {
+        queue.ptp_queue = std::nullopt;
+    }
+    return queue;
+}
+
 auto launch_time_etf(LaunchTimeQueue const& queue) noexcept -> EtfQdisc
 {
     return EtfQdisc{
