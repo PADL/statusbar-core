@@ -225,6 +225,9 @@ interface and parent, never a single-qdisc get, which the kernel would
 announce to every `tc monitor` as a change. The request builders are pure
 functions tested without privilege, `parse_qdisc` and `parse_ack` are
 fuzzed, and `TcControl` is the interface a caller's tests record against.
+`tc::with_interface_tc(interface, settle)` serves a caller that knows the
+interface only by name: it looks up the index and the TX queue count, opens
+a client and hands all three to `settle`.
 
 **Frames that carry a time.** `XdpConfig::tx_launch_time` registers the
 UMEM with room for TX metadata; then `tx_start(launch_time_ns)` or

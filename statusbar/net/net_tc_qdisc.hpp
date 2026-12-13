@@ -48,6 +48,7 @@
 /// Linux only: the module does not exist elsewhere rather than stub out.
 
 #include "statusbar/net/net_error.hpp"
+#include "statusbar/net/net_interface_info.hpp"
 #include "statusbar/status/status.hpp"
 
 #include <array>
@@ -57,6 +58,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
 
 namespace statusbar::net::tc {
 
@@ -486,6 +488,22 @@ class TcClient final : public TcControl
     std::uint32_t next_seq_{1};
     std::string last_message_;
 };
+
+/// @p settle called as `settle(tc, ifindex, tx_queues)` over a TcClient of its own on the interface named
+/// @p interface (net::interface_index(), net::tx_queue_count()). Errors: either lookup's, the socket's
+/// (TcClient::open()), else @p settle's own result. For a caller that knows the interface only by name.
+template <typename Settle>
+[[nodiscard]] auto with_interface_tc(std::string_view const interface, Settle const& settle)
+    -> std::invoke_result_t<Settle const&, TcControl&, int, std::uint16_t>
+{
+    auto const ifindex = interface_index(interface);
+    auto const tx_queues = tx_queue_count(interface);
+    if (!ifindex || !tx_queues) {
+        return failure(ifindex ? tx_queues.error() : ifindex.error());
+    }
+    TcClient tc;
+    return tc.open().and_then([&] { return settle(static_cast<TcControl&>(tc), *ifindex, *tx_queues); });
+}
 
 /// What is installed at @p parent of @p ifindex: nullopt for nothing (the kernel's bad
 /// handle, an answer and not a failure), else the query's failure.
