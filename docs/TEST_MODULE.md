@@ -148,7 +148,7 @@ assertion to pass.
   is the unit tests and `default-functional` the functional ones.
 - **Before a commit, if you want it.** The pre-commit hook checks
   formatting and the block rule. The umbrella's
-  `install-hooks.sh --functional` adds a
+  `scripts/install-hooks.sh --functional` adds a
   third step, core's `run-functional-tests.sh`, which builds the repo's
   configured build directory and runs `ctest -L functional` when the
   staged change touches C++ or CMake. It is off unless asked for.

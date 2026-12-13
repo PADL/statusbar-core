@@ -3,7 +3,8 @@
 # SPDX-License-Identifier: MIT
 
 # Run a repository's functional tests before a commit. What the pre-commit
-# hook runs when it was installed with `install-hooks.sh --functional`.
+# hook runs when it was installed with the umbrella's
+# `scripts/install-hooks.sh --functional`.
 #
 #   default:    build, then run the functional tests, when the staged change
 #               touches C++ or CMake

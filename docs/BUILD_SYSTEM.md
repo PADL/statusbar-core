@@ -370,7 +370,7 @@ load, and against LLVM's own standard library rather than libc++. Those
 headers ship apart from clang-tidy (in `libclang-dev` on Debian and
 Ubuntu, `clang-tools-extra-devel` on Fedora; Homebrew's `llvm` has them);
 without them the configure prints one line and goes on without the
-plugin. The umbrella's `dev-setup.sh` installs them and says when they are
+plugin. The umbrella's `scripts/dev-setup.sh` installs them and says when they are
 missing.
 
 ## The block-statement gate
@@ -402,7 +402,7 @@ It checks the repository the caller stands in, so core's copy serves
 every package, and it lints what the change holds (the staged blob, not
 the working tree) with the flags `compile_commands.json` records. A
 header is linted through a one-line file that includes it. The umbrella's
-`install-hooks.sh` writes a pre-commit hook that runs it.
+`scripts/install-hooks.sh` writes a pre-commit hook that runs it.
 
 The fix for a flagged block is to split it: move a step into a function
 of its own. Do not add a `NOLINT(statusbar-block-statements)` mark,
@@ -528,7 +528,7 @@ becomes the dependent's default, and asking for the other one is a
 umbrella:
 
 ```sh
-BUILD_DIR=build-nolog STATUSBAR_SKIP_FUNCTIONAL_TESTS=1 ./local-build.sh -DSTATUSBAR_LOGGING=OFF
+BUILD_DIR=build-nolog STATUSBAR_SKIP_FUNCTIONAL_TESTS=1 ./scripts/local-build.sh -DSTATUSBAR_LOGGING=OFF
 ```
 
 and core alone with `local-build-alternatives.sh`.
