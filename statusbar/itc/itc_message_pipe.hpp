@@ -70,6 +70,12 @@ inline constexpr size_t cache_line_bytes = 64;
 //                          path returns directly into the optional via
 //                          mandatory copy elision.
 //
+//   For Policy::Fifo, additionally, in place (no copy of the message):
+//     claim() -> Msg*    — the next free slot to fill, or nullptr when full.
+//     commit()           — hand the claimed slot to the consumer.
+//     front() -> Msg const* — the oldest message, or nullptr when empty.
+//     pop()              — give front()'s slot back to the producer.
+//
 //   For Policy::Timestamped, additionally:
 //     can_consume_due(now_ns)         — emptiness + activation-time check.
 //     try_consume_due(now_ns)         — std::optional<Msg> version of the
@@ -294,6 +300,22 @@ struct MessagePipe<Msg, N, Policy::Fifo>
         return true;
     }
 
+    // In place, for a message too big to copy twice: the producer fills the
+    // next free slot through claim() and makes it the consumer's with
+    // commit(). A slot claimed holds whatever its last message left there.
+    // nullptr when the pipe is full.
+    [[nodiscard]] auto claim() noexcept -> Msg*
+    {
+        size_t const t = tail_.load(std::memory_order_relaxed);
+        if (t - head_.load(std::memory_order_acquire) >= N) {
+            return nullptr;
+        }
+        return &slots_[t & mask_];
+    }
+
+    // Precondition: claim() gave a slot since the last commit().
+    void commit() noexcept { tail_.store(tail_.load(std::memory_order_relaxed) + 1, std::memory_order_release); }
+
     // ── Consumer side ────────────────────────────────────────────────────
 
     [[nodiscard]] auto can_consume() const noexcept -> bool { return !empty(); }
@@ -306,6 +328,20 @@ struct MessagePipe<Msg, N, Policy::Fifo>
         head_.store(h + 1, std::memory_order_release);
         return m;
     }
+
+    // In place: the oldest message, read where it lies until pop() gives its
+    // slot back to the producer. nullptr when the pipe is empty.
+    [[nodiscard]] auto front() const noexcept -> Msg const*
+    {
+        size_t const h = head_.load(std::memory_order_relaxed);
+        if (h == tail_.load(std::memory_order_acquire)) {
+            return nullptr;
+        }
+        return &slots_[h & mask_];
+    }
+
+    // Precondition: front() gave a message since the last pop().
+    void pop() noexcept { head_.store(head_.load(std::memory_order_relaxed) + 1, std::memory_order_release); }
 
     [[nodiscard]] auto try_consume() noexcept -> std::optional<Msg>
     {

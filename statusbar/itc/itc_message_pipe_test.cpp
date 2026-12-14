@@ -83,6 +83,25 @@ constexpr auto publish_timed = [](TimedPipe<int, 4>& pipe, int const v) {
     return pipe.try_publish(static_cast<uint64_t>(v) * 1000U, v);
 };
 constexpr auto consume_timed_due = [](TimedPipe<int, 4>& pipe) { return pipe.try_consume_due(UINT64_MAX); };
+/// The in-place calls: the value written into a claimed slot, and read where it lies.
+constexpr auto publish_in_place = [](QueuedPipe<int, 4>& pipe, int const v) {
+    int* const slot = pipe.claim();
+    if (slot == nullptr) {
+        return false;
+    }
+    *slot = v;
+    pipe.commit();
+    return true;
+};
+constexpr auto consume_in_place = [](QueuedPipe<int, 4>& pipe) -> std::optional<int> {
+    int const* const front = pipe.front();
+    if (front == nullptr) {
+        return std::nullopt;
+    }
+    int const v = *front;
+    pipe.pop();
+    return v;
+};
 
 /// How many of @p tries publishes of 0, 1, 2, ... @p pipe takes before it refuses one.
 template <typename Pipe, typename Publish>
@@ -163,6 +182,42 @@ TEST(sync_message_pipe, timed_a_full_ring_after_many_laps_still_holds_back_until
     EXPECT_FALSE(pipe.try_consume_due(399'999U).has_value());
     EXPECT_TRUE(pipe.peek_activation_time() == std::optional<uint64_t>{400'000U});
     EXPECT_TRUE(pipe.try_consume_due(400'000U) == std::optional<int>{400});
+}
+
+// In place: capacity, order over many laps of a full ring, and either side's calls mixed.
+TEST(sync_message_pipe, fifo_in_place_holds_exactly_its_capacity)
+{
+    QueuedPipe<int, 4> pipe;
+    EXPECT_TRUE(pipe.front() == nullptr);
+    EXPECT_EQ(publishes_taken(pipe, 10, publish_in_place), 4);
+    EXPECT_TRUE(pipe.claim() == nullptr);
+    EXPECT_TRUE(consume_in_place(pipe) == std::optional<int>{0});
+    EXPECT_TRUE(pipe.claim() != nullptr);
+}
+
+TEST(sync_message_pipe, fifo_in_place_order_holds_across_many_laps_of_the_full_ring)
+{
+    QueuedPipe<int, 4> pipe;
+    EXPECT_TRUE(streams_in_order_while_full(pipe, 4, 100, publish_in_place, consume_in_place));
+    EXPECT_TRUE(consume_fifo(pipe) == std::optional<int>{400});
+    QueuedPipe<int, 4> copied_in;
+    EXPECT_TRUE(streams_in_order_while_full(copied_in, 4, 3, publish_fifo, consume_in_place));
+    QueuedPipe<int, 4> copied_out;
+    EXPECT_TRUE(streams_in_order_while_full(copied_out, 4, 3, publish_in_place, consume_fifo));
+}
+
+// A slot claimed and not committed is not the consumer's yet; claiming again before the commit
+// gives the same slot.
+TEST(sync_message_pipe, fifo_a_claim_is_seen_only_once_committed)
+{
+    QueuedPipe<int, 4> pipe;
+    int* const slot = pipe.claim();
+    *slot = 7;
+    EXPECT_TRUE(pipe.front() == nullptr);
+    EXPECT_TRUE(pipe.claim() == slot);
+    pipe.commit();
+    EXPECT_TRUE(pipe.front() != nullptr);
+    EXPECT_EQ(*pipe.front(), 7);
 }
 
 TEST(sync_message_pipe, fifo_wraps_around_correctly)
