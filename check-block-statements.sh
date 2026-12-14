@@ -44,6 +44,13 @@
 # but it always says so, in a line that begins NOT CHECKED. Say
 # STATUSBAR_BLOCK_STATEMENTS_STRICT=1 to make that a failure instead.
 #
+# A source of a platform choice the build did not take (a Zephyr file in a
+# Linux build, say) is compiled only for that platform, so this build cannot
+# parse it. The build lists such files in statusbar-other-platform-sources.txt
+# (cmake/platform_choices.cmake); the gate says OTHER PLATFORM for each one
+# and goes on, strict or not. Run the gate in a build that takes the choice
+# to count its blocks.
+#
 # A gate that runs and cannot count is another matter, and always fails. The
 # plugin is tried on a block that is over the limit before any file is
 # looked at: a plugin built against one LLVM and loaded into the clang-tidy
@@ -342,6 +349,14 @@ content_of() {
     fi
 }
 
+# Whether $1 is a source of a platform choice the build did not take.
+other_platform() {
+    list="$BUILD_DIR/statusbar-other-platform-sources.txt"
+    [ -f "$list" ] || return 1
+    path=$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$REPO/$1")
+    grep -Fxq "$path" "$list"
+}
+
 # A file the gate could not check: says so, and fails only when strict.
 skipped() {
     echo "check-block-statements: NOT CHECKED: $1" >&2
@@ -384,6 +399,11 @@ for f in $files; do
     if [ -n "$bare" ]; then
         echo "$bare" >&2
         fail=1
+    fi
+
+    if other_platform "$f"; then
+        echo "check-block-statements: OTHER PLATFORM: $f is compiled only for a platform choice this build did not take" >&2
+        continue
     fi
 
     if ! flags=$(compile_flags "$f"); then

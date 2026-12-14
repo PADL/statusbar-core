@@ -27,19 +27,56 @@ function(statusbar_platform_choice name default choices help)
   endif()
 endfunction()
 
-# The source file OPTION's choice compiles for BASE: BASE.cpp for the default,
+# The sources of the choices a build did not take, one absolute path a line, in
+# statusbar-other-platform-sources.txt at the top of the build. The block gate
+# (check-block-statements.sh) reads it: a file listed there is compiled only for
+# another platform, so a build cannot parse it, and the gate says so instead of
+# counting it as a file it failed to check. The list starts empty once per
+# configure.
+set(STATUSBAR_OTHER_PLATFORM_SOURCES
+    "${CMAKE_BINARY_DIR}/statusbar-other-platform-sources.txt")
+get_property(statusbar_other_platform_started GLOBAL
+             PROPERTY STATUSBAR_OTHER_PLATFORM_STARTED)
+if(NOT statusbar_other_platform_started)
+  file(WRITE "${STATUSBAR_OTHER_PLATFORM_SOURCES}" "")
+  set_property(GLOBAL PROPERTY STATUSBAR_OTHER_PLATFORM_STARTED TRUE)
+endif()
+
+# The source file of CHOICE of OPTION for BASE: BASE.cpp for the default,
 # BASE_<choice>.cpp for any other.
-function(statusbar_choice_source out_var base option)
+function(statusbar_choice_file out_var base option choice)
   get_property(default GLOBAL PROPERTY ${option}_DEFAULT)
-  if("${${option}}" STREQUAL "${default}")
+  if("${choice}" STREQUAL "${default}")
     set(${out_var}
         "${base}.cpp"
         PARENT_SCOPE)
   else()
     set(${out_var}
-        "${base}_${${option}}.cpp"
+        "${base}_${choice}.cpp"
         PARENT_SCOPE)
   endif()
+endfunction()
+
+# The source file OPTION's choice compiles for BASE. The files of the choices
+# not taken that sit beside it in the calling directory are added to the list of
+# other platforms' sources.
+function(statusbar_choice_source out_var base option)
+  statusbar_choice_file(chosen ${base} ${option} "${${option}}")
+  get_property(
+    choices
+    CACHE ${option}
+    PROPERTY STRINGS)
+  foreach(choice IN LISTS choices)
+    statusbar_choice_file(other ${base} ${option} "${choice}")
+    set(path "${CMAKE_CURRENT_SOURCE_DIR}/${other}")
+    if(NOT other STREQUAL chosen AND EXISTS "${path}")
+      file(REAL_PATH "${path}" path)
+      file(APPEND "${STATUSBAR_OTHER_PLATFORM_SOURCES}" "${path}\n")
+    endif()
+  endforeach()
+  set(${out_var}
+      "${chosen}"
+      PARENT_SCOPE)
 endfunction()
 
 # A choice may pick a header too, where what differs between platforms is a type
