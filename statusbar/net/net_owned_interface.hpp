@@ -17,13 +17,19 @@
 /// ethertype would. A context's descriptor is readable while it holds a
 /// frame, so a MessageReactor waits on it as on a socket.
 ///
-/// Memory is fixed: POOL_FRAMES frames held at once, shared by up to
-/// CONTEXTS contexts, each holding up to QUEUE of them. A frame no context
-/// has room for, or that finds the pool full, is counted and dropped.
-/// Nothing here waits, allocates or reads a clock, and nothing is thread
-/// safe: one thread delivers, takes, opens and closes.
+/// Frames are held in blocks of the owner's mem::Pools (mem_pools.hpp),
+/// each in the smallest block it fits, so a 60-octet ADP frame does not
+/// hold 1,522 octets. An owner that received a frame into a block hands
+/// the block over and nothing is copied; a frame's readers read it where
+/// it is (oldest()), and a send is built in a block and handed to the
+/// owner whole. Up to POOL_FRAMES frames are held at once, shared by up
+/// to CONTEXTS contexts, each holding up to QUEUE of them. A frame no
+/// context has room for, or that finds no block or no slot, is counted
+/// and dropped. Nothing here waits, allocates or reads a clock, and
+/// nothing is thread safe: one thread delivers, takes, opens and closes.
 
 #include "statusbar/ieee/ieee.hpp"
+#include "statusbar/mem/mem_pools.hpp"
 #include "statusbar/sg14/inplace_function.h"
 #include "statusbar/status/status.hpp"
 
@@ -40,8 +46,12 @@ struct OwnedInterfaceConfig
 {
     ieee::Eui48 address{};
     int interface_index{1};
-    /// Sends one whole frame, header and all; never waits.
-    sg14::inplace_function<Status(std::span<uint8_t const>), 32> send;
+    /// The blocks frames are held in, received and sent: the owner's, and
+    /// outliving every use of the interface.
+    mem::Pools* frames{nullptr};
+    /// Sends one whole frame, header and all, the first @p length octets
+    /// of the block, which is the owner's from then on; never waits.
+    sg14::inplace_function<Status(mem::PoolBlock&&, size_t), 32> send;
     /// A descriptor poll() can wait on, not readable until raised.
     sg14::inplace_function<StatusValue<int>(), 32> open_signal;
     /// The descriptor readable, or not, or closed.
@@ -63,7 +73,7 @@ class OwnedInterface
     {
         uint32_t delivered{0};   ///< frames at least one context took
         uint32_t unwanted{0};    ///< frames no receiving context's ethertype or subtypes wanted
-        uint32_t pool_full{0};   ///< frames dropped: no frame of the pool free
+        uint32_t pool_full{0};   ///< frames dropped: no block or no slot free
         uint32_t queue_full{0};  ///< copies a context had no room for
         uint32_t sent{0};
         uint32_t send_refused{0};
@@ -85,12 +95,25 @@ class OwnedInterface
 
     /// Offers @p frame, a whole received frame, to every receiving context
     /// of its ethertype (the one after an 802.1Q tag, if it has one): how
-    /// many took a copy.
+    /// many took it. The frame is copied into a block first.
     auto deliver(std::span<uint8_t const> frame) noexcept -> size_t;
+    /// The same for the frame in the first @p length octets of @p block,
+    /// one of the configured pools' blocks: held where it is, not copied,
+    /// and given back to its pools when no context holds it.
+    auto deliver(mem::PoolBlock&& block, size_t length) noexcept -> size_t;
+    /// The oldest frame context @p fd holds, where it is, until pop(): none
+    /// when it holds none.
+    [[nodiscard]] auto oldest(int fd) const noexcept -> StatusValue<std::optional<std::span<uint8_t const>>>;
+    /// Context @p fd lets go of its oldest frame.
+    void pop(int fd) noexcept;
     /// The oldest frame context @p fd holds, copied into @p into and given
     /// back: its length, or none when it holds none.
     [[nodiscard]] auto take(int fd, std::span<uint8_t> into) noexcept -> StatusValue<std::optional<size_t>>;
-    /// @p frame to the owner's send.
+    /// A block for a frame of @p length octets to send; empty when none.
+    [[nodiscard]] auto block_for(size_t length) const noexcept -> mem::PoolBlock;
+    /// The frame in the first @p length octets of @p block to the owner's send.
+    [[nodiscard]] auto send(mem::PoolBlock&& block, size_t length) noexcept -> Status;
+    /// @p frame copied into a block, to the owner's send.
     [[nodiscard]] auto send(std::span<uint8_t const> frame) noexcept -> Status;
 
     [[nodiscard]] auto counters() const noexcept -> Counters const& { return counters_; }
@@ -101,9 +124,9 @@ class OwnedInterface
   private:
     struct Frame
     {
+        mem::PoolBlock block;
         uint16_t length{0};
         uint8_t holders{0};
-        std::array<uint8_t, FRAME_OCTETS> octets{};
     };
 
     struct Context
@@ -119,6 +142,7 @@ class OwnedInterface
     };
 
     [[nodiscard]] auto find(int fd) noexcept -> Context*;
+    [[nodiscard]] auto find(int fd) const noexcept -> Context const*;
     [[nodiscard]] auto free_context() noexcept -> Context*;
     [[nodiscard]] auto free_frame() noexcept -> std::optional<uint8_t>;
     [[nodiscard]] static auto wants(Context const& c, uint16_t ethertype, std::optional<uint8_t> subtype) noexcept -> bool;
@@ -126,10 +150,15 @@ class OwnedInterface
     auto share(uint8_t frame, uint16_t ethertype, std::optional<uint8_t> subtype) noexcept -> size_t;
     void put(Context& c, uint8_t frame) noexcept;
     void note_unwanted(uint16_t ethertype, std::optional<uint8_t> subtype) noexcept;
-    [[nodiscard]] auto store(std::span<uint8_t const> frame) noexcept -> std::optional<uint8_t>;
-    [[nodiscard]] auto copy_oldest(Context const& c, std::span<uint8_t> into) const noexcept -> size_t;
+    /// Whether a context wants @p frame and has room; when none wants it, counted.
+    [[nodiscard]] auto wanted(std::span<uint8_t const> frame) noexcept -> bool;
+    /// The frame in @p block, @p length octets, held and shared: how many contexts took it.
+    auto hold(mem::PoolBlock&& block, size_t length) noexcept -> size_t;
+    [[nodiscard]] auto store(mem::PoolBlock&& block, size_t length) noexcept -> std::optional<uint8_t>;
+    [[nodiscard]] auto oldest_of(Context const& c) const noexcept -> std::span<uint8_t const>;
     void pop(Context& c) noexcept;
     void release(uint8_t frame) noexcept;
+    void release_if_unheld(uint8_t frame) noexcept;
     void drop_held(Context& c) noexcept;
 
     OwnedInterfaceConfig config_{};

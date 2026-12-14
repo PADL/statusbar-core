@@ -52,6 +52,7 @@ statusbar_add_module(
   statusbar-realtime
   statusbar-status
   statusbar-itc
+  statusbar-mem
   TESTS
   net_any_ethernet_port_test.cpp
   net_cbpf_emit_test.cpp

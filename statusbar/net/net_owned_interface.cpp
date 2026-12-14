@@ -58,6 +58,12 @@ auto OwnedInterface::find(int const fd) noexcept -> Context*
     return found != contexts_.end() ? &*found : nullptr;
 }
 
+auto OwnedInterface::find(int const fd) const noexcept -> Context const*
+{
+    auto const found = std::ranges::find_if(contexts_, [fd](Context const& c) { return fd >= 0 && c.fd == fd; });
+    return found != contexts_.end() ? &*found : nullptr;
+}
+
 auto OwnedInterface::free_context() noexcept -> Context*
 {
     auto const found = std::ranges::find_if(contexts_, [](Context const& c) { return c.fd < 0; });
@@ -118,7 +124,7 @@ auto OwnedInterface::wanting(uint16_t const ethertype, std::optional<uint8_t> co
 
 auto OwnedInterface::free_frame() noexcept -> std::optional<uint8_t>
 {
-    auto const found = std::ranges::find_if(pool_, [](Frame const& f) { return f.holders == 0; });
+    auto const found = std::ranges::find_if(pool_, [](Frame const& f) { return !f.block; });
     if (found == pool_.end()) {
         return std::nullopt;
     }
@@ -127,17 +133,45 @@ auto OwnedInterface::free_frame() noexcept -> std::optional<uint8_t>
 
 auto OwnedInterface::deliver(std::span<uint8_t const> const frame) noexcept -> size_t
 {
-    if (frame.size() < HEADER_OCTETS || frame.size() > FRAME_OCTETS) {
+    if (frame.size() < HEADER_OCTETS || frame.size() > FRAME_OCTETS || !wanted(frame)) {
         return 0;
     }
+    mem::PoolBlock block = block_for(frame.size());
+    if (block) {
+        std::ranges::copy(frame, block.bytes().begin());
+    }
+    return hold(std::move(block), frame.size());
+}
+
+auto OwnedInterface::deliver(mem::PoolBlock&& block, size_t const length) noexcept -> size_t
+{
+    mem::PoolBlock held = std::move(block);  // given back on every path that does not hold it
+    bool const fits = length >= HEADER_OCTETS && length <= FRAME_OCTETS && length <= held.bytes().size();
+    if (!fits || !wanted(std::span<uint8_t const>{held.bytes()}.first(length))) {
+        return 0;
+    }
+    return hold(std::move(held), length);
+}
+
+auto OwnedInterface::wanted(std::span<uint8_t const> const frame) noexcept -> bool
+{
     uint16_t const ethertype = ethertype_of(frame);
     auto const subtype = subtype_of(frame);
-    if (wanting(ethertype, subtype) == 0) {
-        note_unwanted(ethertype, subtype);
+    if (wanting(ethertype, subtype) > 0) {
+        return true;
+    }
+    note_unwanted(ethertype, subtype);
+    return false;
+}
+
+auto OwnedInterface::hold(mem::PoolBlock&& block, size_t const length) noexcept -> size_t
+{
+    auto const slot = store(std::move(block), length);
+    if (!slot) {
         return 0;
     }
-    auto const slot = store(frame);
-    return slot ? share(*slot, ethertype, subtype) : 0;
+    auto const frame = std::span<uint8_t const>{pool_[*slot].block.bytes()}.first(length);
+    return share(*slot, ethertype_of(frame), subtype_of(frame));
 }
 
 void OwnedInterface::note_unwanted(uint16_t const ethertype, std::optional<uint8_t> const subtype) noexcept
@@ -146,15 +180,14 @@ void OwnedInterface::note_unwanted(uint16_t const ethertype, std::optional<uint8
     ++(full ? counters_.queue_full : counters_.unwanted);
 }
 
-auto OwnedInterface::store(std::span<uint8_t const> const frame) noexcept -> std::optional<uint8_t>
+auto OwnedInterface::store(mem::PoolBlock&& block, size_t const length) noexcept -> std::optional<uint8_t>
 {
     auto const slot = free_frame();
-    if (!slot) {
+    if (!block || !slot) {
         ++counters_.pool_full;
         return std::nullopt;
     }
-    pool_[*slot].length = static_cast<uint16_t>(frame.size());
-    std::ranges::copy(frame, pool_[*slot].octets.begin());
+    pool_[*slot] = Frame{.block = std::move(block), .length = static_cast<uint16_t>(length), .holders = 0};
     return slot;
 }
 
@@ -169,6 +202,7 @@ auto OwnedInterface::share(uint8_t const frame, uint16_t const ethertype, std::o
     }
     ++counters_.delivered;
     frames_peak_ = std::max(frames_peak_, frames_held());
+    release_if_unheld(frame);  // every context's queue was full
     return given;
 }
 
@@ -184,26 +218,42 @@ void OwnedInterface::put(Context& c, uint8_t const frame) noexcept
     config_.raise(c.fd);
 }
 
-auto OwnedInterface::take(int const fd, std::span<uint8_t> const into) noexcept -> StatusValue<std::optional<size_t>>
+auto OwnedInterface::oldest(int const fd) const noexcept -> StatusValue<std::optional<std::span<uint8_t const>>>
 {
-    Context* const c = find(fd);
+    Context const* const c = find(fd);
     if (c == nullptr) {
         return failure(NetError::not_connected);
     }
     if (c->count == 0) {
-        return success(std::optional<size_t>{});
+        return success(std::optional<std::span<uint8_t const>>{});
     }
-    size_t const length = copy_oldest(*c, into);
-    pop(*c);
+    return success(std::optional<std::span<uint8_t const>>{oldest_of(*c)});
+}
+
+void OwnedInterface::pop(int const fd) noexcept
+{
+    Context* const c = find(fd);
+    if (c != nullptr && c->count > 0) {
+        pop(*c);
+    }
+}
+
+auto OwnedInterface::take(int const fd, std::span<uint8_t> const into) noexcept -> StatusValue<std::optional<size_t>>
+{
+    auto const frame = oldest(fd);
+    if (!frame || !*frame) {
+        return frame.transform([](auto const&) { return std::optional<size_t>{}; });
+    }
+    size_t const length = std::min((*frame)->size(), into.size());
+    std::copy_n((*frame)->begin(), length, into.begin());
+    pop(fd);
     return success(std::optional<size_t>{length});
 }
 
-auto OwnedInterface::copy_oldest(Context const& c, std::span<uint8_t> const into) const noexcept -> size_t
+auto OwnedInterface::oldest_of(Context const& c) const noexcept -> std::span<uint8_t const>
 {
     Frame const& f = pool_[c.queue[c.head]];
-    size_t const length = std::min<size_t>(f.length, into.size());
-    std::copy_n(f.octets.begin(), length, into.begin());
-    return length;
+    return std::span<uint8_t const>{f.block.bytes()}.first(f.length);
 }
 
 void OwnedInterface::pop(Context& c) noexcept
@@ -220,6 +270,14 @@ void OwnedInterface::release(uint8_t const frame) noexcept
     if (pool_[frame].holders > 0) {
         --pool_[frame].holders;
     }
+    release_if_unheld(frame);
+}
+
+void OwnedInterface::release_if_unheld(uint8_t const frame) noexcept
+{
+    if (pool_[frame].holders == 0) {
+        pool_[frame] = Frame{};  // the block goes back to its pools
+    }
 }
 
 void OwnedInterface::drop_held(Context& c) noexcept
@@ -232,19 +290,38 @@ void OwnedInterface::drop_held(Context& c) noexcept
 
 auto OwnedInterface::frames_held() const noexcept -> size_t
 {
-    return static_cast<size_t>(std::ranges::count_if(pool_, [](Frame const& f) { return f.holders > 0; }));
+    return static_cast<size_t>(std::ranges::count_if(pool_, [](Frame const& f) { return static_cast<bool>(f.block); }));
 }
 
 // ------------------------------------------------------------ send
 
-auto OwnedInterface::send(std::span<uint8_t const> const frame) noexcept -> Status
+auto OwnedInterface::block_for(size_t const length) const noexcept -> mem::PoolBlock
+{
+    return config_.frames != nullptr ? mem::PoolBlock::allocate(*config_.frames, length) : mem::PoolBlock{};
+}
+
+auto OwnedInterface::send(mem::PoolBlock&& block, size_t const length) noexcept -> Status
 {
     if (!configured()) {
         return failure(NetError::not_connected);
     }
-    Status sent = config_.send(frame);
+    mem::PoolBlock held = std::move(block);
+    if (!held || length > held.bytes().size()) {
+        ++counters_.send_refused;
+        return failure(held ? NetError::invalid_argument : NetError::buffer_full);
+    }
+    Status sent = config_.send(std::move(held), length);
     ++(sent ? counters_.sent : counters_.send_refused);
     return sent;
+}
+
+auto OwnedInterface::send(std::span<uint8_t const> const frame) noexcept -> Status
+{
+    mem::PoolBlock block = block_for(frame.size());
+    if (block) {
+        std::ranges::copy(frame, block.bytes().begin());
+    }
+    return send(std::move(block), frame.size());
 }
 
 }  // namespace statusbar::net
