@@ -26,6 +26,7 @@
 
 #include "statusbar/net/net_error.hpp"
 #include "statusbar/net/net_rawnet.hpp"
+#include "statusbar/net/net_rawnet_filter.hpp"
 
 #include <algorithm>
 #include <array>
@@ -315,14 +316,21 @@ auto RawnetContext::leave_multicast(Eui48 const& /*multicast_mac*/) const noexce
     return transmit_only_ ? failure(NetError::invalid_argument) : success();
 }
 
-auto RawnetContext::set_subtype_filter(std::span<uint8_t const> /*subtypes*/) const noexcept -> Status
+auto RawnetContext::set_subtype_filter(std::span<uint8_t const> const subtypes) const noexcept -> Status
 {
+    // The arguments are judged first, as on the other backends; past them,
     // Zephyr has no kernel filter to attach.
+    if (subtypes.empty() || subtypes.size() > rawnet_filter::MAX_SUBTYPES) {
+        return failure(NetError::invalid_argument);
+    }
     return failure(NetError::not_supported);
 }
 
 auto RawnetContext::set_priority(int const priority) noexcept -> Status
 {
+    if (priority < 0) {
+        return failure(NetError::invalid_argument);
+    }
     if (fd_ < 0) {
         return failure(NetError::not_connected);
     }

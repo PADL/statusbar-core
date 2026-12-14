@@ -261,6 +261,11 @@ auto RawnetContext::leave_multicast(Eui48 const& /*multicast_mac*/) const noexce
 
 auto RawnetContext::set_subtype_filter(std::span<uint8_t const> const subtypes) const noexcept -> Status
 {
+    // The arguments are judged before the socket, as on the other
+    // backends, so a closed context with a bad set reports the set.
+    if (subtypes.empty() || subtypes.size() > OwnedInterface::MAX_SUBTYPES) {
+        return failure(NetError::invalid_argument);
+    }
     if (fd_ < 0) {
         return failure(NetError::not_connected);
     }
@@ -269,10 +274,10 @@ auto RawnetContext::set_subtype_filter(std::span<uint8_t const> const subtypes) 
 
 auto RawnetContext::set_priority(int const priority) noexcept -> Status
 {
-    if (fd_ < 0) {
-        return failure(NetError::not_connected);
+    if (priority < 0) {
+        return failure(NetError::invalid_argument);
     }
-    return priority < 0 ? failure(NetError::invalid_argument) : success();
+    return fd_ < 0 ? failure(NetError::not_connected) : success();
 }
 
 }  // namespace statusbar::net
