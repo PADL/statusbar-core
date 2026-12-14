@@ -442,6 +442,30 @@ TEST(sm_base, type_name_reflection)
     EXPECT_EQ(type_name<without_uct::Def>, "Def");
 }
 
+// A name is its own copy, ended by a NUL. A view into the compiler's
+// signature string would be followed by ']' or ';' instead.
+constexpr auto ends_in_nul(std::string_view name) -> bool
+{
+    return std::string_view{name.data(), name.size() + 1}.back() == '\0';
+}
+static_assert(ends_in_nul(enum_name<with_uct::Def::State::Start>));
+static_assert(ends_in_nul(type_name<with_uct::Def>));
+static_assert(ends_in_nul(function_name<&with_uct::initialize>));
+
+TEST(sm_base, names_are_their_own_copies)
+{
+    std::string_view const state = enum_name<with_uct::Def::State::Running>;
+    std::string_view const type = type_name<without_uct::Def>;
+    std::string_view const action = function_name<&with_uct::start_running>;
+
+    EXPECT_EQ(state, "Running");
+    EXPECT_EQ(type, "Def");
+    EXPECT_EQ(action, "start_running");
+    EXPECT_TRUE(ends_in_nul(state));
+    EXPECT_TRUE(ends_in_nul(type));
+    EXPECT_TRUE(ends_in_nul(action));
+}
+
 TEST(sm_base, has_uct_concept)
 {
     // with_uct::Def::Event has UCT member

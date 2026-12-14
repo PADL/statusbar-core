@@ -3,6 +3,7 @@
 // Copyright 2026 Jeff Koftinoff <jeff.koftinoff@statusbar.com>
 // SPDX-License-Identifier: MIT
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <source_location>
@@ -77,6 +78,27 @@ consteval auto extract_name(std::string_view full) -> std::string_view
     return full;
 }
 
+/// A name's characters with a terminating NUL, copied at compile time.
+///
+/// The *_impl functions below return a view into the compiler's whole
+/// function signature string. Kept as it is, that view makes the program
+/// keep the whole signature, about 180 bytes, for a name of about 20. The
+/// copy is what the program keeps instead.
+template <size_t Length>
+consteval auto copy_name(std::string_view name) -> std::array<char, Length + 1>
+{
+    std::array<char, Length + 1> chars{};
+    std::copy_n(name.begin(), Length, chars.begin());
+    return chars;
+}
+
+/// The view of a copied name, without its NUL.
+template <size_t Size>
+constexpr auto view_of(std::array<char, Size> const& chars) noexcept -> std::string_view
+{
+    return {chars.data(), Size - 1};
+}
+
 /// Implementation for enum_name - extracts name from source_location
 /// Handles both Clang ("[... Value = Foo::Bar]") and GCC ("[... V = Foo::Bar; ...]") formats.
 template <auto Value>
@@ -95,9 +117,13 @@ consteval auto enum_name_impl() -> std::string_view
     return extract_name(name.substr(start, end - start));
 }
 
+/// The characters of enum_name<Value>, held once for the program.
+template <auto Value>
+inline constexpr auto enum_name_chars = copy_name<enum_name_impl<Value>().size()>(enum_name_impl<Value>());
+
 /// Compile-time enum value to name conversion
 template <auto Value>
-constexpr std::string_view enum_name = enum_name_impl<Value>();  // NOLINT(modernize-avoid-c-style-cast)
+constexpr std::string_view enum_name = view_of(enum_name_chars<Value>);
 
 /// Implementation for type_name - extracts type name from source_location
 template <typename T>
@@ -116,9 +142,13 @@ consteval auto type_name_impl() -> std::string_view
     return extract_name(name.substr(start, end - start));
 }
 
+/// The characters of type_name<T>, held once for the program.
+template <typename T>
+inline constexpr auto type_name_chars = copy_name<type_name_impl<T>().size()>(type_name_impl<T>());
+
 /// Compile-time type to name conversion
 template <typename T>
-constexpr std::string_view type_name = type_name_impl<T>();
+constexpr std::string_view type_name = view_of(type_name_chars<T>);
 
 /// Implementation for function_name - extracts function pointer name from source_location
 template <auto FnPtr>
@@ -141,9 +171,13 @@ consteval auto function_name_impl() -> std::string_view
     return extract_name(full);
 }
 
+/// The characters of function_name<FnPtr>, held once for the program.
+template <auto FnPtr>
+inline constexpr auto function_name_chars = copy_name<function_name_impl<FnPtr>().size()>(function_name_impl<FnPtr>());
+
 /// Compile-time function pointer to name conversion
 template <auto FnPtr>
-constexpr std::string_view function_name = function_name_impl<FnPtr>();
+constexpr std::string_view function_name = view_of(function_name_chars<FnPtr>);
 
 /// Auto-generate array of enum names for enum E with Count values
 template <typename E, E Count, typename = std::make_index_sequence<static_cast<size_t>(Count)>>
