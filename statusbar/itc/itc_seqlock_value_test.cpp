@@ -52,44 +52,57 @@ TEST(seqlock_value, default_constructs_to_zero)
 
 // One writer, several concurrent readers: every observed snapshot must be a
 // consistent whole value (b == derive(a)); a seqlock tear would break the invariant.
+//
+// The readers start once the writer has stored, and the writer stores until
+// every reader has finished, so all the reads fall inside the writes however
+// the threads are scheduled. With a fixed number of stores and no gate,
+// either side could run its whole loop before the other started, and the
+// test would then check nothing.
 TEST(seqlock_value, concurrent_readers_never_tear)
 {
     itc::SeqlockValue<Pair> v{Pair{.a = 0, .b = derive(0)}};
-    std::atomic<bool> writer_done{false};
+    constexpr int k_readers = 3;
+    constexpr std::uint64_t k_reads_each = 100000;
+    std::atomic<int> readers_done{0};
     std::atomic<std::uint64_t> torn{0};
     std::atomic<std::uint64_t> reads{0};
+    std::atomic<bool> writer_started{false};
 
-    constexpr std::uint64_t k_writes = 500000;
     std::thread writer([&] {
-        for (std::uint64_t i = 1; i <= k_writes; ++i) {
+        std::uint64_t i = 1;
+        v.store(Pair{.a = i, .b = derive(i)});
+        writer_started.store(true, std::memory_order_release);
+        while (readers_done.load(std::memory_order_acquire) < k_readers) {
+            ++i;
             v.store(Pair{.a = i, .b = derive(i)});
         }
-        writer_done.store(true, std::memory_order_release);
     });
 
     std::vector<std::thread> readers;
-    readers.reserve(3);
-    for (int r = 0; r < 3; ++r) {
+    readers.reserve(k_readers);
+    for (int r = 0; r < k_readers; ++r) {
         readers.emplace_back([&] {
-            while (!writer_done.load(std::memory_order_acquire)) {
-                for (int k = 0; k < 1000; ++k) {
-                    auto const p = v.load();
-                    if (p.b != derive(p.a)) {
-                        torn.fetch_add(1, std::memory_order_relaxed);
-                    }
-                    reads.fetch_add(1, std::memory_order_relaxed);
-                }
+            while (!writer_started.load(std::memory_order_acquire)) {
+                std::this_thread::yield();
             }
+            for (std::uint64_t k = 0; k < k_reads_each; ++k) {
+                auto const p = v.load();
+                if (p.b != derive(p.a)) {
+                    torn.fetch_add(1, std::memory_order_relaxed);
+                }
+                reads.fetch_add(1, std::memory_order_relaxed);
+            }
+            readers_done.fetch_add(1, std::memory_order_release);
         });
     }
 
-    writer.join();
     for (auto& t : readers) {
         t.join();
     }
+    writer.join();
 
     EXPECT_EQ(torn.load(), std::uint64_t{0});
-    EXPECT_TRUE(reads.load() > 0);
+    EXPECT_EQ(reads.load(), std::uint64_t{k_readers} * k_reads_each);
 }
 
 TEST_MAIN(statusbar_itc, itc_seqlock_value_test)
