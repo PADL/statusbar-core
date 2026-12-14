@@ -3,9 +3,10 @@
 # mem
 
 Memory helpers that keep allocation and residency under the caller's
-control: an allocator-aware `make_unique`, and a file mapping (whole or a
-page-aligned region, read-only or writable)
-with page-range locking for real-time readers.
+control: an allocator-aware `make_unique`; fixed pools of blocks in size
+classes, taken and given back from any thread without a lock; and a file
+mapping (whole or a page-aligned region, read-only or writable) with
+page-range locking for real-time readers.
 
 ## Overview
 
@@ -13,6 +14,31 @@ with page-range locking for real-time readers.
 storage taken from a caller-supplied `std::pmr::memory_resource` and
 returned to that same resource on destruction; the deleter carries the
 resource, so the `PmrUniquePtr` it returns is self-contained.
+
+`Pools` is a set of size classes over storage the caller hands in. Each
+`PoolClass` cuts its storage into equal blocks and keeps one bit per
+block. An allocation takes the smallest class whose blocks fit; when that
+class is full it spills into the next class up, and when every class that
+fits is full it fails and is counted. Nothing falls back to the heap. A
+block goes back to the class whose storage holds its address, so blocks
+carry no header. Taking a block is a compare-and-swap on a 32-bit bitmap
+word (the free bit found with a count of trailing zeros), giving it back
+an atomic AND, so any thread may take and any thread may give back at
+once, and a bitmap has no ABA problem. A block given back twice, or an
+address that is not a block's start, is refused and counted. Each class
+counts what it gave, what spilled into it, what came back, and how many
+of its blocks were taken at once at most.
+
+`Pools` is a `std::pmr::memory_resource` too, so pmr containers can live
+in it. `pool_make_unique<T>()` makes a `T` in a block and returns a
+`PoolPtr<T>` that gives it back; `PoolBlock` owns a block of bytes, for a
+frame. `PoolBlock::let_go()` and `PoolBlock::adopt()` pass a block through
+a queue whose messages must be plain values (an `itc::MessagePipe`): the
+sender lets go, the receiver adopts, and the bytes are not copied.
+
+The pools are a re-implementation of Jeff Koftinoff's 2014 `pools` C
+library (size classes, spill-up, ownership by address range), lock-free
+and without its heap fallback.
 
 `MappedFile` maps a whole file read-only (`mmap` with `PROT_READ`,
 `MAP_SHARED`), or with `MapOptions` a page-aligned region of it,
@@ -51,8 +77,58 @@ holds, whose first write after each writeback faults).
   `dont_need`.
 - `PmrDeleter<T>`, `PmrUniquePtr<T>`, `pmr_make_unique<T>()` — the
   allocator-aware `unique_ptr`.
+- `PoolClass` — one size class over caller storage: `try_allocate()`,
+  `release()`, `owns()`, `capacity()`, `in_use()`, `in_use_peak()`,
+  `counters()` (`PoolClassCounters`: allocations, spills, frees,
+  double frees, misplaced).
+- `PoolClassStorage<BlockSize, Count, Alignment>` — the blocks and bitmap of
+  one class, to place statically; `pool_class()` makes the class over them.
+- `Pools` — the classes, smallest first, as one allocator and as a
+  `std::pmr::memory_resource`: `try_allocate()`, `release()`, `class_of()`,
+  `counters()` (`PoolsCounters`: failures, foreign).
+- `PoolDeleter<T>`, `PoolPtr<T>`, `pool_make_unique<T>()` — a `T` in a block.
+- `PoolBlock` — a block of bytes: `allocate()`, `adopt()`, `let_go()`,
+  `bytes()`.
 
 ## Quick example
+
+Frames in three size classes, handed from one thread to another:
+
+```cpp
+#include "statusbar/itc/itc_message_pipe.hpp"
+#include "statusbar/mem/mem_pools.hpp"
+
+using namespace statusbar;
+
+mem::PoolClassStorage<128, 24> small_storage;
+mem::PoolClassStorage<640, 4> medium_storage;
+mem::PoolClassStorage<1522, 4> full_storage;
+mem::PoolClass small = small_storage.pool_class();
+mem::PoolClass medium = medium_storage.pool_class();
+mem::PoolClass full = full_storage.pool_class();
+std::array<mem::PoolClass*, 3> const classes{&small, &medium, &full};
+mem::Pools frames{classes};
+
+struct Handed { uint8_t* block; uint16_t length; };
+itc::MessagePipe<Handed, 8, itc::Policy::Fifo> pipe;
+
+// Receiving thread: one copy, into the smallest block that holds the frame.
+auto block = mem::PoolBlock::allocate(frames, received.size());
+if (block) {
+    std::ranges::copy(received, block.bytes().begin());
+    if (pipe.try_publish(Handed{block.bytes().data(), static_cast<uint16_t>(received.size())})) {
+        (void)block.let_go();  // the other thread adopts it
+    }
+}
+
+// Handling thread: the same bytes, given back when `frame` goes.
+while (auto const h = pipe.try_consume()) {
+    auto const frame = mem::PoolBlock::adopt(frames, h->block);
+    handle(std::span<uint8_t const>{frame.bytes()}.first(h->length));
+}
+```
+
+A file mapped and kept resident ahead of a real-time reader:
 
 ```cpp
 #include "statusbar/mem/mem_mapped_file.hpp"
@@ -85,14 +161,31 @@ std::span<uint8_t const> const bytes = mapped->bytes();
 
 - `mem_mapped_file.hpp` — `MappedFile`.
 - `mem_pmr_unique.hpp` — `PmrDeleter`, `PmrUniquePtr`, `pmr_make_unique`.
+- `mem_pools.hpp` — `PoolClass`, `PoolClassStorage`, `Pools`, `PoolPtr`,
+  `pool_make_unique`, `PoolBlock`.
 
 ## Dependencies
 
 - `statusbar::status` — `Status`, `StatusValue`.
+- `statusbar::itc` — `TelemetryCounter`, the pools' counters.
 - POSIX: `mmap`, `munmap`, `mlock`, `munlock`, `openat`, `fstat`,
   `fcntl` (`F_GETFL`), `sysconf`; `madvise(2)` on Linux, `posix_madvise` elsewhere.
 
 ## Notes & caveats
+
+- **Pools never use the heap.** `try_allocate()`, `PoolBlock` and
+  `pool_make_unique()` return empty when no class has a block. Only a pmr
+  allocation goes to the upstream resource given at construction, by default
+  `std::pmr::null_memory_resource()`, which throws (or, without exceptions,
+  ends the program). A process that forbids allocation after start-up can
+  use the pools freely.
+- **Pools are as large as their storage.** Size the classes from the
+  sizes seen and the most held at once (`in_use_peak()`); a class that runs
+  out spills upwards, so the large classes are the reserve.
+- **Order.** The classes are listed smallest first; `valid()` checks it.
+  A pmr request for more alignment than a class has skips that class.
+- **Adopting.** `PoolBlock::adopt()` takes the address a `let_go()` gave;
+  it checks the address is inside the pools, not that the block is taken.
 
 - **Timers lock everything.** A `realtime::Timer` calls
   `mlockall(MCL_CURRENT)` when its thread starts unless

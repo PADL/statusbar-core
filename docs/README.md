@@ -24,7 +24,7 @@ two-minute orientation, then dive into its headers under
 | ip           | Wire-format structs and protocol constants for IPv4, IPv6, UDP, ARP, ICMP, IGMP.    | [IP_MODULE.md](IP_MODULE.md)               |
 | itc          | Inter-thread primitives: typed sync, triple buffer, seqlock, MessagePipe, spin lock, critical section, stop signal. | [ITC_MODULE.md](ITC_MODULE.md)             |
 | logging      | Wait-free logging for realtime threads: the call copies its arguments, another thread formats; `STATUSBAR_LOGGING=OFF` compiles it out. | [LOGGING_MODULE.md](LOGGING_MODULE.md) |
-| mem          | Allocator-aware make_unique, and a file or device mapping with page-range locking.  | [MEM_MODULE.md](MEM_MODULE.md)             |
+| mem          | Allocator-aware make_unique, lock-free pools of blocks in size classes, and a file or device mapping with page-range locking. | [MEM_MODULE.md](MEM_MODULE.md)             |
 | net          | Sockets, raw Ethernet backends and the `poll()` reactor; launch time; netlink, ethtool, PHC and DPLL clients. | [NET_MODULE.md](NET_MODULE.md)             |
 | pcap         | Read/write support for Wireshark pcap/pcapng files plus synthetic-time replay.      | [PCAP_MODULE.md](PCAP_MODULE.md)           |
 | realtime     | Hard-realtime utilities: memlock, SCHED_FIFO, affinity, deadline timers, tripwires. | [REALTIME_MODULE.md](REALTIME_MODULE.md)   |
