@@ -90,8 +90,14 @@ class MessageReactor
         , pollfd_port_idx_{ports_.get_allocator()}
     {}
 
-    /// Add a pollable port.
-    void add(std::unique_ptr<Pollable> port) { ports_.push_back(std::move(port)); }
+    /// Add a pollable port. Room for every port's pollfd is taken here, as the ports are added, so a
+    /// poll cycle allocates nothing: a device that forbids allocation once it has started relies on it.
+    void add(std::unique_ptr<Pollable> port)
+    {
+        ports_.push_back(std::move(port));
+        pollfds_.reserve(ports_.size());
+        pollfd_port_idx_.reserve(ports_.size());
+    }
 
     /// Run the event loop until stop is set or all ports are finished.
     void run();

@@ -21,6 +21,8 @@
 #include <cstdint>
 #include <cstring>
 #include <expected>
+#include <memory>
+#include <memory_resource>
 #include <span>
 #include <string>
 #include <string_view>
@@ -1200,6 +1202,52 @@ TEST(net_reactor, single_port_gets_ticked)
     EXPECT_TRUE(reactor.poll_once(0));
     EXPECT_EQ(ptr->tick_count(), 2);
     EXPECT_EQ(ptr->last_now_ns(), int64_t{2'000'000});
+}
+
+namespace {
+
+/// A resource that counts what is taken from it, over the new and delete resource.
+class CountingResource final : public std::pmr::memory_resource
+{
+  public:
+    [[nodiscard]] auto taken() const noexcept -> size_t { return taken_; }
+
+  private:
+    auto do_allocate(size_t const bytes, size_t const alignment) -> void* override
+    {
+        ++taken_;
+        return std::pmr::new_delete_resource()->allocate(bytes, alignment);
+    }
+    void do_deallocate(void* const p, size_t const bytes, size_t const alignment) override
+    {
+        std::pmr::new_delete_resource()->deallocate(p, bytes, alignment);
+    }
+    [[nodiscard]] auto do_is_equal(std::pmr::memory_resource const& other) const noexcept -> bool override
+    {
+        return this == &other;
+    }
+
+    size_t taken_{0};
+};
+
+}  // namespace
+
+// Once its ports are added, a poll cycle takes nothing from the reactor's resource: the pollfd table
+// was sized as the ports came, so the first cycle does not grow it (a device's allocation guard,
+// armed after start, caught the first cycle doing so).
+TEST(net_reactor, a_poll_cycle_allocates_nothing_once_the_ports_are_added)
+{
+    itc::StopToken stop{};
+    CountingResource resource;
+    MessageReactor reactor{stop, monotonic_ns, 0, &resource};
+    for (int i = 0; i < 5; ++i) {
+        reactor.add(std::make_unique<MockPollable>());
+    }
+    size_t const after_adding = resource.taken();
+    for (int cycle = 0; cycle < 10; ++cycle) {
+        EXPECT_TRUE(reactor.poll_once(0));
+    }
+    EXPECT_EQ(resource.taken(), after_adding);
 }
 
 TEST(net_reactor, the_time_told_is_read_after_the_wait)
