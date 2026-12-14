@@ -7,7 +7,7 @@ read, how a stop request wakes a sleeping thread, what a raw Ethernet socket
 is. For each, there is one portable header and one source file per way of
 doing it, and a CMake cache option picks the file the build compiles. The
 default choice's file has the plain name, `<name>.cpp`; each other choice's
-is `<name>_<choice>.cpp`, beside it. None of these five choices is made by
+is `<name>_<choice>.cpp`, beside it. None of these choices is made by
 testing an operating system's macro. `cmake/platform_choices.cmake` declares
 the options; `module.cmake` includes it for every package.
 
@@ -24,6 +24,7 @@ a non-POSIX platform needs belongs here as an option instead.
 | `STATUSBAR_RAWNET` | `posix`, `zephyr` | `net/net_rawnet.cpp`, `net/net_rawnet_zephyr.cpp` |
 | `STATUSBAR_CRITICAL_SECTION` | `std`, `zephyr` | `itc/itc_critical_section.cpp`, `itc/itc_critical_section_zephyr.cpp` |
 | `STATUSBAR_ATOMIC64` | `native`, `lock` | none for `native`; `itc/itc_atomic64_lock.cpp` for `lock` |
+| `STATUSBAR_COUNTER_BITS` | `64`, `32` | header `itc/itc_counter_bits.hpp`, `itc/itc_counter_bits_32.hpp` |
 
 - `posix` reads `clock_gettime` and sleeps with `clock_nanosleep`
   (`mach_wait_until` on Darwin); a RawnetContext is an AF_PACKET socket on
@@ -37,6 +38,15 @@ a non-POSIX platform needs belongs here as an option instead.
   libatomic entry points for 8-byte operands, each inside the critical
   section, for a processor without 64-bit atomics such as ARMv7-M (Cortex-M3,
   M4, M7), whose Zephyr SDK ships no libatomic.
+- `STATUSBAR_COUNTER_BITS` sets how wide `itc::Count` is
+  (`itc/itc_counter.hpp`), the type of an event counter: packets, frames,
+  errors. `64` by default. `32` where a 64-bit atomic takes a lock, so a
+  counter bumped per packet is one instruction. A 32-bit count wraps: bumped
+  8,000 times a second (a Class A stream's packets), after 6.2 days; 48,000
+  times a second (its samples at 48 kHz), after 24.9 hours; 96,000 times a
+  second, after 12.4 hours. A reader works with differences
+  (`itc::count_since()`), right across one wrap. Octet counts stay 64 bits:
+  at line rate 32 bits wrap in minutes.
 
 ## Choosing
 
@@ -47,7 +57,7 @@ tests that way, so the lock form is tested on a host and not only on a board.
 
 A platform's preset sets the choices it needs as cache defaults before
 `platform_choices.cmake` is included. The statusbar zephyr repository's
-`examples/statusbar-zephyr-platform.cmake` sets all five for Zephyr. A build
+`examples/statusbar-zephyr-platform.cmake` sets them for Zephyr. A build
 that compiles core's sources itself, as a Zephyr application does, gets the
 chosen files from `statusbar_platform_sources(<core> <variable>)`, and a
 module's CMakeLists names its own with `statusbar_choice_source()`.

@@ -103,6 +103,16 @@ statusbar_platform_choice(STATUSBAR_CRITICAL_SECTION std "std;zephyr"
 statusbar_platform_choice(STATUSBAR_ATOMIC64 native "native;lock"
                           "How 64-bit atomics are done")
 
+# How wide an event counter is (itc_counter.hpp): 64 bits by default; 32 where
+# 64-bit atomics cost a lock each (ARMv7-M with STATUSBAR_ATOMIC64=lock), so a
+# counter bumped per packet stays one instruction. A header choice: itc::Count
+# is uint64_t (itc_counter_64.hpp) or uint32_t (itc_counter_32.hpp). A 32-bit
+# count wraps: at 8,000 a second after 6.2 days, at 48,000 a second after 24.9
+# hours. A reader takes differences (itc::count_since), which are right across
+# one wrap.
+statusbar_platform_choice(STATUSBAR_COUNTER_BITS 64 "64;32"
+                          "How wide an event counter is")
+
 # Which back ends net::AnyEthernetPort carries (net_any_ethernet_port.hpp), a
 # header choice and a source choice: sockets is the operating system's packet
 # sockets, rawnet, PACKET_MMAP and AF_XDP (net_ethernet_backends.hpp and .cpp);
@@ -124,6 +134,7 @@ statusbar_platform_choice(
 function(statusbar_platform_headers dir)
   statusbar_choice_header(${dir} net net_ethernet_backends
                           STATUSBAR_ETHERNET_PORTS)
+  statusbar_choice_header(${dir} itc itc_counter_bits STATUSBAR_COUNTER_BITS)
 endfunction()
 
 # The chosen platform files, as absolute paths under CORE_ROOT/statusbar, for a

@@ -17,6 +17,11 @@ install(
     ${STATUSBAR_GENERATED_INCLUDE_DIR}/statusbar/net/net_ethernet_backends_chosen.hpp
   DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/statusbar/net
   COMPONENT devel)
+install(
+  FILES
+    ${STATUSBAR_GENERATED_INCLUDE_DIR}/statusbar/itc/itc_counter_bits_chosen.hpp
+  DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/statusbar/itc
+  COMPONENT devel)
 
 # Package INTERFACE library, include path and the global accumulation properties
 # (statusbar_package_module_init in cmake/module.cmake).

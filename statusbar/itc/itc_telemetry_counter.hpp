@@ -10,6 +10,11 @@
 ///
 /// Replaces bare `std::atomic<T>` counters that were being used as an
 /// ad-hoc RT->reporter telemetry channel.
+///
+/// T defaults to itc::Count, as wide as the build's STATUSBAR_COUNTER_BITS
+/// (itc_counter.hpp): 64 bits, or 32 where a 64-bit atomic takes a lock.
+
+#include "statusbar/itc/itc_counter.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -17,7 +22,7 @@
 
 namespace statusbar::itc {
 
-template <typename T = uint64_t>
+template <typename T = Count>
 class TelemetryCounter
 {
   public:

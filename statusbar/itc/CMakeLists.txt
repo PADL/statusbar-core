@@ -26,6 +26,7 @@ statusbar_add_module(
   ${itc_atomic64_tests}
   itc_atomic_triple_buffer_base_test.cpp
   itc_atomic_triple_buffer_test.cpp
+  itc_counter_test.cpp
   itc_critical_section_test.cpp
   itc_message_pipe_test.cpp
   itc_published_test.cpp
