@@ -100,6 +100,23 @@ class PoolClass
     [[nodiscard]] auto release(void const* p) noexcept -> Status;
 
   private:
+    /// Where the blocks sit in the storage, worked out before any member is
+    /// set. A count of 0 makes an empty class.
+    struct Layout
+    {
+        uint8_t* base{nullptr};
+        size_t block_size{0};
+        size_t alignment{1};
+        size_t stride{0};
+        size_t count{0};
+    };
+
+    [[nodiscard]] static auto layout_of(
+        std::span<uint8_t> storage, size_t block_size, size_t alignment, size_t most_blocks) noexcept -> Layout;
+    PoolClass(Layout layout, std::span<std::atomic<uint32_t>> used) noexcept;
+
+    /// Clears block @p index's bit; true when the block was taken.
+    [[nodiscard]] auto clear_taken(size_t index) noexcept -> bool;
     [[nodiscard]] auto take_in_word(size_t word) noexcept -> uint8_t*;
     [[nodiscard]] auto block_index(void const* p) const noexcept -> std::optional<size_t>;
     void note_taken() noexcept;
