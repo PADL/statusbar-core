@@ -45,7 +45,7 @@ namespace statusbar::net {
 struct OwnedInterfaceConfig
 {
     ieee::Eui48 address{};
-    int interface_index{1};
+    int interface_index{0};
     /// The blocks frames are held in, received and sent: the owner's, and
     /// outliving every use of the interface.
     mem::Pools* frames{nullptr};
@@ -81,9 +81,11 @@ class OwnedInterface
 
     /// The owner's address and functions. Contexts already open stay open.
     void configure(OwnedInterfaceConfig config) noexcept;
-    [[nodiscard]] auto configured() const noexcept -> bool { return static_cast<bool>(config_.send); }
-    [[nodiscard]] auto address() const noexcept -> ieee::Eui48 const& { return config_.address; }
-    [[nodiscard]] auto interface_index() const noexcept -> int { return config_.interface_index; }
+    [[nodiscard]] auto configured() const noexcept -> bool { return config_ && static_cast<bool>(config_->send); }
+    /// The configured address: all zeros before configure().
+    [[nodiscard]] auto address() const noexcept -> ieee::Eui48 const&;
+    /// The configured index: 0 before configure().
+    [[nodiscard]] auto interface_index() const noexcept -> int { return config_ ? config_->interface_index : 0; }
 
     /// A context receiving @p ethertype, or sending only: its descriptor.
     [[nodiscard]] auto open(uint16_t ethertype, bool transmit_only) noexcept -> StatusValue<int>;
@@ -129,10 +131,14 @@ class OwnedInterface
         uint8_t holders{0};
     };
 
+    /// Every member's first value is zero, so the process's one interface
+    /// (owned_interface()) takes no space in the image: it is zeroed at
+    /// start, not copied from flash.
     struct Context
     {
-        int fd{-1};
+        int fd{0};
         uint16_t ethertype{0};
+        bool open{false};
         bool receiving{false};
         uint8_t subtype_count{0};
         std::array<uint8_t, MAX_SUBTYPES> subtypes{};
@@ -161,7 +167,9 @@ class OwnedInterface
     void release_if_unheld(uint8_t frame) noexcept;
     void drop_held(Context& c) noexcept;
 
-    OwnedInterfaceConfig config_{};
+    /// None until configure(): an empty inplace_function points at its
+    /// empty table, which would put the whole interface in the image.
+    std::optional<OwnedInterfaceConfig> config_{};
     std::array<Context, CONTEXTS> contexts_{};
     std::array<Frame, POOL_FRAMES> pool_{};
     size_t frames_peak_{0};

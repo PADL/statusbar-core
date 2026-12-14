@@ -105,6 +105,33 @@ TEST(owned_interface, nothing_opens_before_the_owner_configures_it)
     EXPECT_EQ(fd.error(), make_error_code(NetError::not_connected));
 }
 
+TEST(owned_interface, before_configure_the_address_and_index_are_zero)
+{
+    OwnedInterface const owned;
+    EXPECT_FALSE(owned.configured());
+    EXPECT_EQ(owned.address(), ieee::Eui48{});
+    EXPECT_EQ(owned.interface_index(), 0);
+}
+
+TEST(owned_interface, descriptor_zero_is_a_context_and_a_closed_one_is_not)
+{
+    Owner owner;
+    owner.next_fd = 0;
+    OwnedInterface owned;
+    owned.configure(config_for(owner));
+    // No context is open yet: descriptor 0 names none of them.
+    EXPECT_EQ(owned.take(0, std::span<uint8_t>{}).error(), make_error_code(NetError::not_connected));
+    int const a = *owned.open(AVTP, false);
+    EXPECT_EQ(a, 0);
+    int const b = *owned.open(AVTP, false);  // another slot: descriptor 0's is taken
+    EXPECT_EQ(owned.deliver(frame(AVTP, 0xFA, 1)), 2u);
+    EXPECT_TRUE(owner.raised[a] && owner.raised[b]);
+    owned.close(b);
+    owned.close(a);
+    EXPECT_EQ(owned.take(a, std::span<uint8_t>{}).error(), make_error_code(NetError::not_connected));
+    EXPECT_EQ(owned.deliver(frame(AVTP, 0xFA, 2)), 0u);
+}
+
 TEST(owned_interface, each_receiving_context_of_the_ethertype_gets_a_copy)
 {
     Owner owner;

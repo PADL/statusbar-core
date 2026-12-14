@@ -49,24 +49,30 @@ constexpr uint16_t TPID_8021Q = 0x8100;
 
 void OwnedInterface::configure(OwnedInterfaceConfig config) noexcept
 {
-    config_ = std::move(config);
+    config_.emplace(std::move(config));
+}
+
+auto OwnedInterface::address() const noexcept -> ieee::Eui48 const&
+{
+    static constexpr ieee::Eui48 NONE{};
+    return config_ ? config_->address : NONE;
 }
 
 auto OwnedInterface::find(int const fd) noexcept -> Context*
 {
-    auto const found = std::ranges::find_if(contexts_, [fd](Context const& c) { return fd >= 0 && c.fd == fd; });
+    auto const found = std::ranges::find_if(contexts_, [fd](Context const& c) { return c.open && c.fd == fd; });
     return found != contexts_.end() ? &*found : nullptr;
 }
 
 auto OwnedInterface::find(int const fd) const noexcept -> Context const*
 {
-    auto const found = std::ranges::find_if(contexts_, [fd](Context const& c) { return fd >= 0 && c.fd == fd; });
+    auto const found = std::ranges::find_if(contexts_, [fd](Context const& c) { return c.open && c.fd == fd; });
     return found != contexts_.end() ? &*found : nullptr;
 }
 
 auto OwnedInterface::free_context() noexcept -> Context*
 {
-    auto const found = std::ranges::find_if(contexts_, [](Context const& c) { return c.fd < 0; });
+    auto const found = std::ranges::find_if(contexts_, [](Context const& c) { return !c.open; });
     return found != contexts_.end() ? &*found : nullptr;
 }
 
@@ -76,9 +82,9 @@ auto OwnedInterface::open(uint16_t const ethertype, bool const transmit_only) no
     if (!configured() || c == nullptr) {
         return failure(configured() ? NetError::handler_limit_reached : NetError::not_connected);
     }
-    auto const fd = config_.open_signal();
+    auto const fd = config_->open_signal();
     if (fd) {
-        *c = Context{.fd = *fd, .ethertype = ethertype, .receiving = !transmit_only};
+        *c = Context{.fd = *fd, .ethertype = ethertype, .open = true, .receiving = !transmit_only};
     }
     return fd;
 }
@@ -90,7 +96,7 @@ void OwnedInterface::close(int const fd) noexcept
         return;
     }
     drop_held(*c);
-    config_.close_signal(fd);
+    config_->close_signal(fd);  // a context is open only once configured
     *c = Context{};
 }
 
@@ -109,7 +115,7 @@ auto OwnedInterface::set_subtypes(int const fd, std::span<uint8_t const> const s
 
 auto OwnedInterface::wants(Context const& c, uint16_t const ethertype, std::optional<uint8_t> const subtype) noexcept -> bool
 {
-    if (c.fd < 0 || !c.receiving || c.ethertype != ethertype) {
+    if (!c.open || !c.receiving || c.ethertype != ethertype) {
         return false;
     }
     auto const listed = std::span{c.subtypes}.first(c.subtype_count);
@@ -215,7 +221,7 @@ void OwnedInterface::put(Context& c, uint8_t const frame) noexcept
     c.queue[(c.head + c.count) % QUEUE] = frame;
     ++c.count;
     ++pool_[frame].holders;
-    config_.raise(c.fd);
+    config_->raise(c.fd);
 }
 
 auto OwnedInterface::oldest(int const fd) const noexcept -> StatusValue<std::optional<std::span<uint8_t const>>>
@@ -261,7 +267,7 @@ void OwnedInterface::pop(Context& c) noexcept
     release(c.queue[c.head]);
     c.head = static_cast<uint8_t>((c.head + 1) % QUEUE);
     if (--c.count == 0) {
-        config_.lower(c.fd);
+        config_->lower(c.fd);
     }
 }
 
@@ -297,7 +303,7 @@ auto OwnedInterface::frames_held() const noexcept -> size_t
 
 auto OwnedInterface::block_for(size_t const length) const noexcept -> mem::PoolBlock
 {
-    return config_.frames != nullptr ? mem::PoolBlock::allocate(*config_.frames, length) : mem::PoolBlock{};
+    return config_ && config_->frames != nullptr ? mem::PoolBlock::allocate(*config_->frames, length) : mem::PoolBlock{};
 }
 
 auto OwnedInterface::send(mem::PoolBlock&& block, size_t const length) noexcept -> Status
@@ -310,7 +316,7 @@ auto OwnedInterface::send(mem::PoolBlock&& block, size_t const length) noexcept 
         ++counters_.send_refused;
         return failure(held ? NetError::invalid_argument : NetError::buffer_full);
     }
-    Status sent = config_.send(std::move(held), length);
+    Status sent = config_->send(std::move(held), length);
     ++(sent ? counters_.sent : counters_.send_refused);
     return sent;
 }
