@@ -81,25 +81,33 @@ TEST(mem_pools_functional, blocks_taken_on_one_thread_are_given_back_on_another)
         }
     }};
 
+    // Every frame is sent in the end: a full pool or a full pipe only makes
+    // the producer try again, so nothing here depends on how fast the
+    // consumer is scheduled.
     size_t sent = 0;
-    size_t refused = 0;
+    size_t no_block = 0;
+    size_t pipe_full = 0;
     for (size_t i = 0; i < FRAMES; ++i) {
         auto const length = static_cast<uint16_t>(42 + ((i * 97) % 1480));  // every class, unevenly
-        PoolBlock block = PoolBlock::allocate(c.pools, length);
-        if (!block) {
-            ++refused;
-            std::this_thread::yield();
-            continue;
-        }
         auto const owner = static_cast<uint8_t>(i);
-        mark(block.bytes(), length, owner);
-        Handed const h{.bytes = block.bytes().data(), .length = length, .owner = owner};
-        if (!pipe.try_publish(h)) {
-            ++refused;  // the block goes back here, on this thread
-            continue;
+        for (;;) {
+            PoolBlock block = PoolBlock::allocate(c.pools, length);
+            if (!block) {
+                ++no_block;
+                std::this_thread::yield();
+                continue;
+            }
+            mark(block.bytes(), length, owner);
+            Handed const h{.bytes = block.bytes().data(), .length = length, .owner = owner};
+            if (!pipe.try_publish(h)) {
+                ++pipe_full;  // the block goes back here, on this thread
+                std::this_thread::yield();
+                continue;
+            }
+            (void)block.let_go();
+            ++sent;
+            break;
         }
-        (void)block.let_go();
-        ++sent;
     }
     done.store(true, std::memory_order_release);
     consumer.join();
@@ -107,12 +115,13 @@ TEST(mem_pools_functional, blocks_taken_on_one_thread_are_given_back_on_another)
     EXPECT_EQ(bad.load(), 0U);
     EXPECT_EQ(received.load(), sent);
     EXPECT_EQ(c.in_use(), 0U);
-    EXPECT_TRUE(sent > FRAMES / 2);
+    EXPECT_EQ(sent, FRAMES);
     size_t const frees = c.small.counters().frees.load() + c.middle.counters().frees.load() + c.large.counters().frees.load();
     size_t const allocations =
         c.small.counters().allocations.load() + c.middle.counters().allocations.load() + c.large.counters().allocations.load();
     EXPECT_EQ(frees, allocations);
-    EXPECT_EQ(allocations, sent + (refused - c.pools.counters().failures.load()));
+    EXPECT_EQ(allocations, sent + pipe_full);
+    EXPECT_EQ(c.pools.counters().failures.load(), no_block);
 }
 
 TEST(mem_pools_functional, threads_taking_and_giving_back_at_once_never_share_a_block)
