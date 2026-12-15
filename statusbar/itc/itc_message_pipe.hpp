@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <optional>
 #include <type_traits>
+#include <utility>
 
 namespace statusbar::itc {
 
@@ -76,6 +77,15 @@ inline constexpr size_t cache_line_bytes = 64;
 //     front() -> Msg const* — the oldest message, or nullptr when empty.
 //     pop()              — give front()'s slot back to the producer.
 //
+//   A Policy::Fifo message may also own something (a mem::PoolBlock, say):
+//   a type that moves and cannot be copied. The pipe then owns what it
+//   holds, and offers only the calls that cannot lose or share it:
+//     try_publish(std::move(m)) — the message is the pipe's from the call
+//                          on. When the pipe is full it is destroyed, which
+//                          gives back what it owned, and false returned.
+//     try_consume()      — moves the message out; its slot keeps nothing.
+//   What is still queued when the pipe is destroyed is destroyed with it.
+//
 //   For Policy::Timestamped, additionally:
 //     can_consume_due(now_ns)         — emptiness + activation-time check.
 //     try_consume_due(now_ns)         — std::optional<Msg> version of the
@@ -87,6 +97,17 @@ enum class Policy : uint8_t
     Fifo,
     Timestamped
 };
+
+/// A message that is only its bytes: every policy carries it, by copy.
+template <typename Msg>
+concept PlainMessage = std::is_trivially_copyable_v<Msg>;
+
+/// A message that owns something: it moves, it cannot be copied, and an
+/// empty one owns nothing. Policy::Fifo carries it, by move.
+template <typename Msg>
+concept OwningMessage =
+    !std::is_copy_constructible_v<Msg> && !std::is_copy_assignable_v<Msg> && std::is_nothrow_default_constructible_v<Msg> &&
+    std::is_nothrow_move_constructible_v<Msg> && std::is_nothrow_move_assignable_v<Msg> && std::is_nothrow_destructible_v<Msg>;
 
 template <typename Msg, size_t Capacity, Policy P>
 struct MessagePipe;
@@ -269,7 +290,8 @@ template <typename Msg, size_t N>
 struct MessagePipe<Msg, N, Policy::Fifo>
 {
     static_assert(N >= 2 && (N & (N - 1)) == 0, "Fifo capacity must be a power of two ≥ 2");
-    static_assert(std::is_trivially_copyable_v<Msg>, "Fifo requires trivially-copyable Msg");
+    static_assert(
+        PlainMessage<Msg> || OwningMessage<Msg>, "Fifo requires a trivially-copyable Msg, or one that moves and cannot be copied");
 
     MessagePipe() noexcept = default;
     MessagePipe(MessagePipe const&) = delete;
@@ -285,6 +307,7 @@ struct MessagePipe<Msg, N, Policy::Fifo>
 
     // Precondition: can_publish() returned true.
     void publish(Msg const& m) noexcept
+        requires PlainMessage<Msg>
     {
         size_t const t = tail_.load(std::memory_order_relaxed);
         slots_[t & mask_] = m;
@@ -292,6 +315,7 @@ struct MessagePipe<Msg, N, Policy::Fifo>
     }
 
     [[nodiscard]] auto try_publish(Msg const& m) noexcept -> bool
+        requires PlainMessage<Msg>
     {
         if (!can_publish()) {
             return false;
@@ -300,11 +324,26 @@ struct MessagePipe<Msg, N, Policy::Fifo>
         return true;
     }
 
+    // By value: the caller gives up what m owns whatever is returned. A full
+    // pipe destroys it here, on the producer's thread.
+    [[nodiscard]] auto try_publish(Msg m) noexcept -> bool
+        requires OwningMessage<Msg>
+    {
+        if (!can_publish()) {
+            return false;
+        }
+        size_t const t = tail_.load(std::memory_order_relaxed);
+        slots_[t & mask_] = std::move(m);
+        tail_.store(t + 1, std::memory_order_release);
+        return true;
+    }
+
     // In place, for a message too big to copy twice: the producer fills the
     // next free slot through claim() and makes it the consumer's with
     // commit(). A slot claimed holds whatever its last message left there.
     // nullptr when the pipe is full.
     [[nodiscard]] auto claim() noexcept -> Msg*
+        requires PlainMessage<Msg>
     {
         size_t const t = tail_.load(std::memory_order_relaxed);
         if (t - head_.load(std::memory_order_acquire) >= N) {
@@ -314,7 +353,11 @@ struct MessagePipe<Msg, N, Policy::Fifo>
     }
 
     // Precondition: claim() gave a slot since the last commit().
-    void commit() noexcept { tail_.store(tail_.load(std::memory_order_relaxed) + 1, std::memory_order_release); }
+    void commit() noexcept
+        requires PlainMessage<Msg>
+    {
+        tail_.store(tail_.load(std::memory_order_relaxed) + 1, std::memory_order_release);
+    }
 
     // ── Consumer side ────────────────────────────────────────────────────
 
@@ -322,6 +365,7 @@ struct MessagePipe<Msg, N, Policy::Fifo>
 
     // Precondition: can_consume() returned true.
     [[nodiscard]] auto consume() noexcept -> Msg
+        requires PlainMessage<Msg>
     {
         size_t const h = head_.load(std::memory_order_relaxed);
         Msg const m = slots_[h & mask_];
@@ -332,6 +376,7 @@ struct MessagePipe<Msg, N, Policy::Fifo>
     // In place: the oldest message, read where it lies until pop() gives its
     // slot back to the producer. nullptr when the pipe is empty.
     [[nodiscard]] auto front() const noexcept -> Msg const*
+        requires PlainMessage<Msg>
     {
         size_t const h = head_.load(std::memory_order_relaxed);
         if (h == tail_.load(std::memory_order_acquire)) {
@@ -341,7 +386,11 @@ struct MessagePipe<Msg, N, Policy::Fifo>
     }
 
     // Precondition: front() gave a message since the last pop().
-    void pop() noexcept { head_.store(head_.load(std::memory_order_relaxed) + 1, std::memory_order_release); }
+    void pop() noexcept
+        requires PlainMessage<Msg>
+    {
+        head_.store(head_.load(std::memory_order_relaxed) + 1, std::memory_order_release);
+    }
 
     [[nodiscard]] auto try_consume() noexcept -> std::optional<Msg>
     {
@@ -349,7 +398,7 @@ struct MessagePipe<Msg, N, Policy::Fifo>
         if (h == tail_.load(std::memory_order_acquire)) {
             return std::nullopt;
         }
-        Msg const m = slots_[h & mask_];
+        std::optional<Msg> m{take_slot(slots_[h & mask_])};
         head_.store(h + 1, std::memory_order_release);
         return m;
     }
@@ -361,6 +410,18 @@ struct MessagePipe<Msg, N, Policy::Fifo>
 
   private:
     static constexpr size_t mask_ = N - 1;
+
+    // The message in @p slot: copied, or moved out with an empty one left in
+    // its place, so a slot the producer has back owns nothing.
+    [[nodiscard]] static auto take_slot(Msg& slot) noexcept -> Msg
+    {
+        if constexpr (PlainMessage<Msg>) {
+            return slot;
+        } else {
+            return std::exchange(slot, Msg{});
+        }
+    }
+
     std::array<Msg, N> slots_{};
     // head_ and tail_ live on separate cache lines: tail_ is written by the
     // producer and read by the consumer (for can_publish full-check); head_

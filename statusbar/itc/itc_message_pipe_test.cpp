@@ -9,8 +9,10 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <thread>
+#include <utility>
 
 using namespace statusbar::itc;
 
@@ -496,6 +498,45 @@ TEST(sync_message_pipe, timed_concurrent_preserves_every_value_in_order)
 
     EXPECT_FALSE(torn_read_seen.load(std::memory_order_relaxed));
     EXPECT_FALSE(mismatch_seen.load(std::memory_order_relaxed));
+}
+
+// ------------------------------------------------------------ a message that owns
+
+// A FIFO of plain messages keeps every call; one of messages that own
+// something has only those that cannot lose or share what they own.
+template <typename Pipe>
+concept HasUncheckedCalls = requires(Pipe& pipe) { pipe.consume(); } || requires(Pipe& pipe) { pipe.claim(); } ||
+    requires(Pipe& pipe) { pipe.commit(); } || requires(Pipe& pipe) { pipe.front(); } || requires(Pipe& pipe) { pipe.pop(); };
+using Owned = std::unique_ptr<int>;
+static_assert(HasUncheckedCalls<QueuedPipe<int, 4>>);
+static_assert(!HasUncheckedCalls<QueuedPipe<Owned, 4>>);
+static_assert(OwningMessage<Owned> && !PlainMessage<Owned>);
+static_assert(!OwningMessage<std::shared_ptr<int>> && !PlainMessage<std::shared_ptr<int>>);  // it can be shared
+
+TEST(sync_message_pipe, fifo_moves_an_owning_message_in_and_out_in_order)
+{
+    QueuedPipe<Owned, 2> pipe;
+    for (int i = 0; i < 5; ++i) {  // past the end of the ring
+        EXPECT_TRUE(pipe.try_publish(std::make_unique<int>(i)));
+        EXPECT_TRUE(pipe.try_publish(std::make_unique<int>(i + 100)));
+        auto const first = pipe.try_consume();
+        auto const second = pipe.try_consume();
+        EXPECT_TRUE(first && *first && **first == i);
+        EXPECT_TRUE(second && *second && **second == i + 100);
+        EXPECT_FALSE(pipe.try_consume().has_value());
+    }
+}
+
+TEST(sync_message_pipe, a_full_fifo_takes_an_owning_message_and_destroys_it)
+{
+    QueuedPipe<Owned, 2> pipe;
+    EXPECT_TRUE(pipe.try_publish(std::make_unique<int>(1)));
+    EXPECT_TRUE(pipe.try_publish(std::make_unique<int>(2)));
+    Owned third = std::make_unique<int>(3);
+    EXPECT_FALSE(pipe.try_publish(std::move(third)));
+    EXPECT_EQ(third, nullptr);  // NOLINT(bugprone-use-after-move): refused or not, it is the pipe's
+    auto const first = pipe.try_consume();
+    EXPECT_TRUE(first && *first && **first == 1);  // and what was queued is as it was
 }
 
 TEST_MAIN(statusbar_itc, itc_message_pipe_test)
