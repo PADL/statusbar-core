@@ -14,8 +14,9 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
+#include <span>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -42,20 +43,19 @@ struct Classes
 /// A block's owner writes its mark through the whole of what it asked for,
 /// and checks it is still there before it gives the block back: two owners
 /// at once would overwrite each other's marks.
-void mark(std::span<uint8_t> const bytes, size_t const length, uint8_t const owner)
+void mark(std::span<uint8_t> const bytes, uint8_t const owner)
 {
-    std::memset(bytes.data(), owner, length);
+    std::ranges::fill(bytes, owner);
 }
 
-[[nodiscard]] auto still_marked(std::span<uint8_t const> const bytes, size_t const length, uint8_t const owner) -> bool
+[[nodiscard]] auto still_marked(std::span<uint8_t const> const bytes, uint8_t const owner) -> bool
 {
-    return std::ranges::all_of(bytes.first(length), [owner](uint8_t const b) { return b == owner; });
+    return std::ranges::all_of(bytes, [owner](uint8_t const b) { return b == owner; });
 }
 
 struct Handed
 {
-    uint8_t* bytes{nullptr};
-    uint16_t length{0};
+    PoolBlock frame;
     uint8_t owner{0};
 };
 
@@ -71,8 +71,7 @@ TEST(mem_pools_functional, blocks_taken_on_one_thread_are_given_back_on_another)
     std::thread consumer{[&] {
         while (!done.load(std::memory_order_acquire) || pipe.can_consume()) {
             while (auto const h = pipe.try_consume()) {
-                PoolBlock const block = PoolBlock::adopt(c.pools, h->bytes);
-                if (!block || !still_marked(block.bytes(), h->length, h->owner)) {
+                if (!h->frame || !still_marked(h->frame.bytes(), h->owner)) {
                     bad.fetch_add(1, std::memory_order_relaxed);
                 }
                 received.fetch_add(1, std::memory_order_relaxed);
@@ -97,14 +96,12 @@ TEST(mem_pools_functional, blocks_taken_on_one_thread_are_given_back_on_another)
                 std::this_thread::yield();
                 continue;
             }
-            mark(block.bytes(), length, owner);
-            Handed const h{.bytes = block.bytes().data(), .length = length, .owner = owner};
-            if (!pipe.try_publish(h)) {
-                ++pipe_full;  // the block goes back here, on this thread
+            mark(block.bytes(), owner);
+            if (!pipe.try_publish(Handed{.frame = std::move(block), .owner = owner})) {
+                ++pipe_full;  // the pipe gave the block back, on this thread
                 std::this_thread::yield();
                 continue;
             }
-            (void)block.let_go();
             ++sent;
             break;
         }
@@ -141,18 +138,14 @@ TEST(mem_pools_functional, threads_taking_and_giving_back_at_once_never_share_a_
                 std::this_thread::yield();
             }
             std::array<PoolBlock, 6> held{};
-            std::array<size_t, 6> lengths{};
             for (size_t i = 0; i < ROUNDS; ++i) {
                 size_t const slot = i % held.size();
-                if (held[slot] && !still_marked(held[slot].bytes(), lengths[slot], owner)) {
+                if (held[slot] && !still_marked(held[slot].bytes(), owner)) {
                     bad.fetch_add(1);
                 }
                 held[slot] = PoolBlock{};
-                lengths[slot] = 16 + (((i * 131) + (t * 17)) % 700);
-                held[slot] = PoolBlock::allocate(c.pools, lengths[slot]);
-                if (held[slot]) {
-                    mark(held[slot].bytes(), lengths[slot], owner);
-                }
+                held[slot] = PoolBlock::allocate(c.pools, 16 + (((i * 131) + (t * 17)) % 700));
+                mark(held[slot].bytes(), owner);  // no bytes when no block was free
             }
         });
     }

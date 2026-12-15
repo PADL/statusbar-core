@@ -3,6 +3,7 @@
 
 #include "statusbar/mem/mem_pools.hpp"
 
+#include "statusbar/itc/itc_message_pipe.hpp"
 #include "statusbar/test/test.hpp"
 
 #include <array>
@@ -11,6 +12,9 @@
 #include <cstdint>
 #include <memory_resource>
 #include <set>
+#include <span>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -186,31 +190,106 @@ TEST(mem_pools, a_pool_ptr_is_empty_when_no_class_has_room)
     EXPECT_EQ(t.pools.counters().failures.load(), 1U);
 }
 
-TEST(mem_pools, a_block_let_go_is_adopted_and_still_given_back_once)
+// What a block's handle must not allow, checked when compiled: a second
+// owner, and the bytes of a handle that is about to go.
+static_assert(!std::is_copy_constructible_v<PoolBlock> && !std::is_copy_assignable_v<PoolBlock>);
+static_assert(std::is_nothrow_move_constructible_v<PoolBlock> && std::is_nothrow_move_assignable_v<PoolBlock>);
+template <typename Handle>
+concept GivesBytes = requires(Handle&& handle) { std::forward<Handle>(handle).bytes(); };
+static_assert(GivesBytes<PoolBlock&> && GivesBytes<PoolBlock const&>);
+static_assert(!GivesBytes<PoolBlock> && !GivesBytes<PoolBlock const>);
+static_assert(std::is_same_v<decltype(std::declval<PoolBlock const&>().bytes()), std::span<uint8_t const>>);
+
+TEST(mem_pools, a_blocks_bytes_are_the_size_asked_for)
 {
     ThreeClasses t;
-    PoolBlock block = PoolBlock::allocate(t.pools, 200);
+    PoolBlock const block = PoolBlock::allocate(t.pools, 200);
     EXPECT_TRUE(block);
-    EXPECT_EQ(block.bytes().size(), 640U);
-    uint8_t* const sent = block.let_go();
-    EXPECT_FALSE(block);
+    EXPECT_EQ(block.size(), 200U);
+    EXPECT_EQ(block.bytes().size(), 200U);
     EXPECT_EQ(t.middle.in_use(), 1U);
+    EXPECT_TRUE(block.is_from(t.pools));
+    ThreeClasses const other;
+    EXPECT_FALSE(block.is_from(other.pools));
+}
+
+TEST(mem_pools, a_block_moved_has_one_owner_and_is_given_back_once)
+{
+    ThreeClasses t;
+    PoolBlock first = PoolBlock::allocate(t.pools, 200);
+    uint8_t const* const where = first.bytes().data();
     {
-        PoolBlock const received = PoolBlock::adopt(t.pools, sent);
-        EXPECT_TRUE(received);
-        EXPECT_EQ(received.bytes().data(), sent);
-        EXPECT_EQ(received.bytes().size(), 640U);
+        PoolBlock const second = std::move(first);
+        EXPECT_EQ(second.bytes().data(), where);
+        EXPECT_EQ(second.size(), 200U);
+        // NOLINTBEGIN(bugprone-use-after-move,clang-analyzer-cplusplus.Move): what a moved handle says is the test
+        EXPECT_FALSE(first);
+        EXPECT_EQ(first.size(), 0U);
+        EXPECT_TRUE(first.bytes().empty());
+        EXPECT_FALSE(first.is_from(t.pools));
+        // NOLINTEND(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
+        EXPECT_EQ(t.middle.in_use(), 1U);
     }
     EXPECT_EQ(t.middle.in_use(), 0U);
     EXPECT_EQ(t.middle.counters().frees.load(), 1U);
+    EXPECT_EQ(t.middle.counters().double_frees.load(), 0U);
 }
 
-TEST(mem_pools, adopting_an_address_that_is_not_a_block_gives_an_empty_handle)
+TEST(mem_pools, a_block_assigned_over_is_given_back)
 {
     ThreeClasses t;
-    std::array<uint8_t, 8> elsewhere{};
-    EXPECT_FALSE(PoolBlock::adopt(t.pools, elsewhere.data()));
-    EXPECT_FALSE(PoolBlock::adopt(t.pools, nullptr));
+    PoolBlock block = PoolBlock::allocate(t.pools, 100);
+    block = PoolBlock::allocate(t.pools, 600);
+    EXPECT_EQ(t.small.in_use(), 0U);
+    EXPECT_EQ(t.middle.in_use(), 1U);
+    block = PoolBlock{};
+    EXPECT_EQ(t.middle.in_use(), 0U);
+}
+
+/// A message as a queue between threads carries one: a frame and a note.
+struct Message
+{
+    PoolBlock frame;
+    uint32_t note{0};
+};
+using Pipe = statusbar::itc::QueuedPipe<Message, 2>;
+
+TEST(mem_pools, a_pipe_owns_the_blocks_it_holds_and_its_reader_the_one_it_takes)
+{
+    ThreeClasses t;
+    Pipe pipe;
+    EXPECT_TRUE(pipe.try_publish(Message{.frame = PoolBlock::allocate(t.pools, 100), .note = 1}));
+    EXPECT_EQ(t.small.in_use(), 1U);
+    {
+        auto const taken = pipe.try_consume();
+        EXPECT_TRUE(taken.has_value());
+        EXPECT_EQ(taken ? taken->note : 0U, 1U);
+        EXPECT_EQ(t.small.in_use(), 1U);
+    }
+    EXPECT_EQ(t.small.in_use(), 0U);  // the slot it came from holds nothing
+    EXPECT_FALSE(pipe.try_consume().has_value());
+}
+
+TEST(mem_pools, a_full_pipe_gives_a_refused_block_back)
+{
+    ThreeClasses t;
+    Pipe pipe;
+    EXPECT_TRUE(pipe.try_publish(Message{.frame = PoolBlock::allocate(t.pools, 100), .note = 1}));
+    EXPECT_TRUE(pipe.try_publish(Message{.frame = PoolBlock::allocate(t.pools, 100), .note = 2}));
+    EXPECT_FALSE(pipe.try_publish(Message{.frame = PoolBlock::allocate(t.pools, 100), .note = 3}));
+    EXPECT_EQ(t.small.in_use(), 2U);
+}
+
+TEST(mem_pools, a_pipe_destroyed_gives_back_what_it_holds)
+{
+    ThreeClasses t;
+    {
+        Pipe pipe;
+        EXPECT_TRUE(pipe.try_publish(Message{.frame = PoolBlock::allocate(t.pools, 100), .note = 1}));
+        EXPECT_TRUE(pipe.try_publish(Message{.frame = PoolBlock::allocate(t.pools, 600), .note = 2}));
+    }
+    EXPECT_EQ(t.small.in_use(), 0U);
+    EXPECT_EQ(t.middle.in_use(), 0U);
 }
 
 TEST(mem_pools, a_pmr_container_lives_in_the_pools)

@@ -237,27 +237,41 @@ template <typename T, typename... Args>
     return PoolPtr<T>{::new (block) T(std::forward<Args>(args)...), PoolDeleter<T>{&pools}};
 }
 
-/// A block of bytes of a Pools, given back when the handle goes: what a
-/// frame travels in from one thread to another. Its size is its class's
-/// block size; how much of it is used is the holder's business.
-class PoolBlock
+/// A frame's bytes in a block of a Pools, given back when the handle goes:
+/// what a frame travels in from one function or thread to another.
+///
+/// A block has one owner from allocate() to the end, and nothing here can
+/// change that: the handle moves and cannot be copied, allocate() is the
+/// only way to a handle that owns something, and no call gives the block up
+/// without giving it back. So a function that takes a frame takes a
+/// PoolBlock by value, and a queue between threads holds PoolBlocks
+/// (itc::MessagePipe, Policy::Fifo).
+///
+/// bytes() is the size asked for, not the block's own, so a frame's length
+/// goes with it. A handle moved from is empty and has no bytes. bytes() of
+/// a handle about to go is refused when compiled: nothing would own them.
+class [[nodiscard]] PoolBlock
 {
   public:
     PoolBlock() noexcept = default;
 
-    /// A block of at least @p size bytes from @p pools; empty when none.
+    /// @p size bytes in a block of @p pools; empty when none is free.
     [[nodiscard]] static auto allocate(Pools& pools, size_t size) noexcept -> PoolBlock;
-    /// Ownership of @p bytes, a block of @p pools another handle let go of
-    /// with let_go(); empty when @p bytes is not one of its blocks.
-    [[nodiscard]] static auto adopt(Pools& pools, uint8_t* bytes) noexcept -> PoolBlock;
 
     [[nodiscard]] explicit operator bool() const noexcept { return bytes_ != nullptr; }
-    [[nodiscard]] auto bytes() const noexcept -> std::span<uint8_t> { return {bytes_.get(), size_}; }
-    [[nodiscard]] auto pools() const noexcept -> Pools* { return bytes_.get_deleter().pools(); }
 
-    /// The block's bytes, no longer owned here: for a queue whose messages
-    /// must be plain values. The receiver adopts them.
-    [[nodiscard]] auto let_go() noexcept -> uint8_t*;
+    [[nodiscard]] auto bytes() & noexcept -> std::span<uint8_t> { return {bytes_.get(), size()}; }
+    [[nodiscard]] auto bytes() const& noexcept -> std::span<uint8_t const> { return {bytes_.get(), size()}; }
+    auto bytes() && -> std::span<uint8_t> = delete;
+    auto bytes() const&& -> std::span<uint8_t const> = delete;
+
+    /// The size asked for; 0 when empty.
+    [[nodiscard]] auto size() const noexcept -> size_t { return bytes_ != nullptr ? size_ : 0; }
+    /// Whether this is a block of @p pools.
+    [[nodiscard]] auto is_from(Pools const& pools) const noexcept -> bool
+    {
+        return bytes_ != nullptr && bytes_.get_deleter().pools() == &pools;
+    }
 
   private:
     PoolBlock(Pools& pools, uint8_t* bytes, size_t size) noexcept;

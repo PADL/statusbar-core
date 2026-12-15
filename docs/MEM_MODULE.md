@@ -32,9 +32,16 @@ of its blocks were taken at once at most.
 `Pools` is a `std::pmr::memory_resource` too, so pmr containers can live
 in it. `pool_make_unique<T>()` makes a `T` in a block and returns a
 `PoolPtr<T>` that gives it back; `PoolBlock` owns a block of bytes, for a
-frame. `PoolBlock::let_go()` and `PoolBlock::adopt()` pass a block through
-a queue whose messages must be plain values (an `itc::MessagePipe`): the
-sender lets go, the receiver adopts, and the bytes are not copied.
+frame, and its length.
+
+A frame has one owner at a time, and the types keep it so. A `PoolBlock`
+moves and cannot be copied; `allocate()` is the only way to one that owns
+something; and no call gives up the block without giving it back. A
+function that takes a frame takes a `PoolBlock` by value, so the caller's
+handle is empty after the call whatever the function did. Between threads
+the blocks themselves go through an `itc::MessagePipe` (`Policy::Fifo`):
+no code handles a bare pointer, and a block the pipe refuses, or still
+holds when it is destroyed, goes back to its pools.
 
 The pools are a re-implementation of Jeff Koftinoff's 2014 `pools` C
 library (size classes, spill-up, ownership by address range), lock-free
@@ -87,8 +94,8 @@ holds, whose first write after each writeback faults).
   `std::pmr::memory_resource`: `try_allocate()`, `release()`, `class_of()`,
   `counters()` (`PoolsCounters`: failures, foreign).
 - `PoolDeleter<T>`, `PoolPtr<T>`, `pool_make_unique<T>()` — a `T` in a block.
-- `PoolBlock` — a block of bytes: `allocate()`, `adopt()`, `let_go()`,
-  `bytes()`.
+- `PoolBlock` — a frame's bytes in a block: `allocate()`, `bytes()`,
+  `size()` (as asked for, not the block's own), `is_from()`.
 
 ## Quick example
 
@@ -109,22 +116,20 @@ mem::PoolClass full = full_storage.pool_class();
 std::array<mem::PoolClass*, 3> const classes{&small, &medium, &full};
 mem::Pools frames{classes};
 
-struct Handed { uint8_t* block; uint16_t length; };
-itc::MessagePipe<Handed, 8, itc::Policy::Fifo> pipe;
+itc::QueuedPipe<mem::PoolBlock, 8> pipe;
 
 // Receiving thread: one copy, into the smallest block that holds the frame.
 auto block = mem::PoolBlock::allocate(frames, received.size());
 if (block) {
     std::ranges::copy(received, block.bytes().begin());
-    if (pipe.try_publish(Handed{block.bytes().data(), static_cast<uint16_t>(received.size())})) {
-        (void)block.let_go();  // the other thread adopts it
+    if (!pipe.try_publish(std::move(block))) {
+        count_a_drop();  // the pipe was full; the block is back in its pools
     }
 }
 
 // Handling thread: the same bytes, given back when `frame` goes.
-while (auto const h = pipe.try_consume()) {
-    auto const frame = mem::PoolBlock::adopt(frames, h->block);
-    handle(std::span<uint8_t const>{frame.bytes()}.first(h->length));
+while (auto const frame = pipe.try_consume()) {
+    handle(frame->bytes());
 }
 ```
 
@@ -184,8 +189,9 @@ std::span<uint8_t const> const bytes = mapped->bytes();
   out spills upwards, so the large classes are the reserve.
 - **Order.** The classes are listed smallest first; `valid()` checks it.
   A pmr request for more alignment than a class has skips that class.
-- **Adopting.** `PoolBlock::adopt()` takes the address a `let_go()` gave;
-  it checks the address is inside the pools, not that the block is taken.
+- **One owner.** `Pools::try_allocate()` and `release()` are the raw
+  allocator under the owning types. Code that passes frames or objects on
+  uses `PoolBlock` and `PoolPtr`, which call them once each.
 
 - **Timers lock everything.** A `realtime::Timer` calls
   `mlockall(MCL_CURRENT)` when its thread starts unless

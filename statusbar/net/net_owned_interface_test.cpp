@@ -54,10 +54,10 @@ struct Owner
         .address = ieee::Eui48{0x02, 0x80, 0xE1, 0x00, 0x00, 0x01},
         .interface_index = 1,
         .frames = &owner.pools,
-        .send = [&owner](mem::PoolBlock&& block, size_t const length) -> Status {
-            auto const f = block.bytes().first(length);
+        .send = [&owner](mem::PoolBlock const block) -> Status {
+            auto const f = block.bytes();
             owner.sent.emplace_back(f.begin(), f.end());
-            owner.sent_blocks.push_back(block.bytes().data());
+            owner.sent_blocks.push_back(f.data());
             return owner.refuse ? failure(NetError::send_failed) : success();
         },
         .open_signal = [&owner]() -> StatusValue<int> { return owner.next_fd++; },
@@ -273,7 +273,7 @@ TEST(owned_interface, a_block_handed_over_is_read_where_it_is)
     auto const f = frame(AVTP, 0xFA, 7);
     std::ranges::copy(f, block.bytes().begin());
     uint8_t const* const where = block.bytes().data();
-    size_t const took = owned.deliver(std::move(block), f.size());
+    size_t const took = owned.deliver(std::move(block));
     EXPECT_EQ(took, 2u);
     auto const seen = owned.oldest(a);
     auto const held = seen.value_or(std::nullopt).value_or(std::span<uint8_t const>{});
@@ -294,7 +294,7 @@ TEST(owned_interface, a_block_no_context_wants_is_given_back)
     (void)*owned.open(MSRP, false);  // wants no AVTP
     mem::PoolBlock block = mem::PoolBlock::allocate(owner.pools, 64);
     std::ranges::copy(frame(AVTP, 0xFA, 1), block.bytes().begin());
-    size_t const took = owned.deliver(std::move(block), 64);
+    size_t const took = owned.deliver(std::move(block));
     EXPECT_EQ(took, 0u);
     EXPECT_EQ(owner.blocks_in_use(), 0u);
     EXPECT_EQ(owned.counters().unwanted, 1u);
@@ -338,12 +338,13 @@ TEST(owned_interface, a_block_sent_goes_to_the_owner_as_it_is)
     EXPECT_TRUE(static_cast<bool>(block));
     std::ranges::copy(frame(AVTP, 0xFA, 9), block.bytes().begin());
     uint8_t const* const where = block.bytes().data();
-    EXPECT_TRUE(owned.send(std::move(block), 64).has_value());
+    EXPECT_TRUE(owned.send(std::move(block)).has_value());
     EXPECT_EQ(owner.sent_blocks.size(), 1u);
     EXPECT_EQ(owner.sent_blocks[0], where);
     EXPECT_EQ(owner.sent[0][20], 9u);
-    EXPECT_EQ(owner.blocks_in_use(), 0u);                            // the owner's send let it go
-    EXPECT_FALSE(owned.send(owned.block_for(64), 200).has_value());  // longer than its block
+    EXPECT_EQ(owner.blocks_in_use(), 0u);                    // the owner's send let it go
+    EXPECT_FALSE(owned.send(mem::PoolBlock{}).has_value());  // no block was free
+    EXPECT_EQ(owned.counters().send_refused, 1u);
 }
 
 TEST(owned_interface, closing_a_context_gives_back_the_frames_it_held)

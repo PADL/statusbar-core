@@ -261,22 +261,7 @@ auto PoolBlock::allocate(Pools& pools, size_t const size) noexcept -> PoolBlock
     if (bytes == nullptr) {
         return {};
     }
-    return PoolBlock{pools, bytes, pools.class_of(bytes)->block_size()};
-}
-
-auto PoolBlock::adopt(Pools& pools, uint8_t* const bytes) noexcept -> PoolBlock
-{
-    PoolClass const* const c = pools.class_of(bytes);
-    if (bytes == nullptr || c == nullptr) {
-        return {};
-    }
-    return PoolBlock{pools, bytes, c->block_size()};
-}
-
-auto PoolBlock::let_go() noexcept -> uint8_t*
-{
-    size_ = 0;
-    return bytes_.release();
+    return PoolBlock{pools, bytes, size};
 }
 
 }  // namespace statusbar::mem

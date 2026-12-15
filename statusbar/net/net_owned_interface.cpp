@@ -146,17 +146,16 @@ auto OwnedInterface::deliver(std::span<uint8_t const> const frame) noexcept -> s
     if (block) {
         std::ranges::copy(frame, block.bytes().begin());
     }
-    return hold(std::move(block), frame.size());
+    return hold(std::move(block));
 }
 
-auto OwnedInterface::deliver(mem::PoolBlock&& block, size_t const length) noexcept -> size_t
+auto OwnedInterface::deliver(mem::PoolBlock frame) noexcept -> size_t
 {
-    mem::PoolBlock held = std::move(block);  // given back on every path that does not hold it
-    bool const fits = length >= HEADER_OCTETS && length <= FRAME_OCTETS && length <= held.bytes().size();
-    if (!fits || !wanted(std::span<uint8_t const>{held.bytes()}.first(length))) {
+    bool const fits = frame.size() >= HEADER_OCTETS && frame.size() <= FRAME_OCTETS;
+    if (!fits || !wanted(frame.bytes())) {
         return 0;
     }
-    return hold(std::move(held), length);
+    return hold(std::move(frame));
 }
 
 auto OwnedInterface::wanted(std::span<uint8_t const> const frame) noexcept -> bool
@@ -170,13 +169,13 @@ auto OwnedInterface::wanted(std::span<uint8_t const> const frame) noexcept -> bo
     return false;
 }
 
-auto OwnedInterface::hold(mem::PoolBlock&& block, size_t const length) noexcept -> size_t
+auto OwnedInterface::hold(mem::PoolBlock block) noexcept -> size_t
 {
-    auto const slot = store(std::move(block), length);
+    auto const slot = store(std::move(block));
     if (!slot) {
         return 0;
     }
-    auto const frame = std::span<uint8_t const>{pool_[*slot].block.bytes()}.first(length);
+    std::span<uint8_t const> const frame = pool_[*slot].block.bytes();
     return share(*slot, ethertype_of(frame), subtype_of(frame));
 }
 
@@ -186,14 +185,14 @@ void OwnedInterface::note_unwanted(uint16_t const ethertype, std::optional<uint8
     ++(full ? counters_.queue_full : counters_.unwanted);
 }
 
-auto OwnedInterface::store(mem::PoolBlock&& block, size_t const length) noexcept -> std::optional<uint8_t>
+auto OwnedInterface::store(mem::PoolBlock block) noexcept -> std::optional<uint8_t>
 {
     auto const slot = free_frame();
     if (!block || !slot) {
         ++counters_.pool_full;
         return std::nullopt;
     }
-    pool_[*slot] = Frame{.block = std::move(block), .length = static_cast<uint16_t>(length), .holders = 0};
+    pool_[*slot] = Frame{.block = std::move(block), .holders = 0};
     return slot;
 }
 
@@ -258,8 +257,7 @@ auto OwnedInterface::take(int const fd, std::span<uint8_t> const into) noexcept 
 
 auto OwnedInterface::oldest_of(Context const& c) const noexcept -> std::span<uint8_t const>
 {
-    Frame const& f = pool_[c.queue[c.head]];
-    return std::span<uint8_t const>{f.block.bytes()}.first(f.length);
+    return pool_[c.queue[c.head]].block.bytes();
 }
 
 void OwnedInterface::pop(Context& c) noexcept
@@ -306,17 +304,16 @@ auto OwnedInterface::block_for(size_t const length) const noexcept -> mem::PoolB
     return config_ && config_->frames != nullptr ? mem::PoolBlock::allocate(*config_->frames, length) : mem::PoolBlock{};
 }
 
-auto OwnedInterface::send(mem::PoolBlock&& block, size_t const length) noexcept -> Status
+auto OwnedInterface::send(mem::PoolBlock frame) noexcept -> Status
 {
     if (!configured()) {
         return failure(NetError::not_connected);
     }
-    mem::PoolBlock held = std::move(block);
-    if (!held || length > held.bytes().size()) {
+    if (!frame) {
         ++counters_.send_refused;
-        return failure(held ? NetError::invalid_argument : NetError::buffer_full);
+        return failure(NetError::buffer_full);
     }
-    Status sent = config_->send(std::move(held), length);
+    Status sent = config_->send(std::move(frame));
     ++(sent ? counters_.sent : counters_.send_refused);
     return sent;
 }
@@ -327,7 +324,7 @@ auto OwnedInterface::send(std::span<uint8_t const> const frame) noexcept -> Stat
     if (block) {
         std::ranges::copy(frame, block.bytes().begin());
     }
-    return send(std::move(block), frame.size());
+    return send(std::move(block));
 }
 
 }  // namespace statusbar::net

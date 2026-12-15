@@ -58,16 +58,9 @@ static_assert(sizeof(TaggedHeader) == ETHERNET_HEADER_SIZE + VLAN_TAG_SIZE, "a h
 
 constexpr uint16_t TPID_8021Q = 0x8100;
 
-/// A frame built for sending in a block of the interface's pools, the
-/// smallest that holds it, padded to the Ethernet minimum.
-struct OutFrame
-{
-    mem::PoolBlock block;
-    size_t length{0};
-};
-
-/// A block for a frame of @p length octets, its padding zeroed.
-[[nodiscard]] auto out_frame(size_t const length) noexcept -> StatusValue<OutFrame>
+/// A block of the interface's pools for a frame of @p length octets, the
+/// smallest that holds it, padded to the Ethernet minimum with zeros.
+[[nodiscard]] auto out_frame(size_t const length) noexcept -> StatusValue<mem::PoolBlock>
 {
     if (length > MAX_ETHERNET_FRAME_SIZE_QINQ) {
         return failure(NetError::invalid_argument);
@@ -77,31 +70,28 @@ struct OutFrame
     if (!block) {
         return failure(NetError::buffer_full);
     }
-    std::fill(
-        block.bytes().begin() + static_cast<std::ptrdiff_t>(length),
-        block.bytes().begin() + static_cast<std::ptrdiff_t>(padded),
-        0);
-    return OutFrame{.block = std::move(block), .length = padded};
+    std::ranges::fill(block.bytes().subspan(length), 0);
+    return block;
 }
 
 template <typename Header>
-[[nodiscard]] auto build(Header const& header, std::span<uint8_t const> const payload) noexcept -> StatusValue<OutFrame>
+[[nodiscard]] auto build(Header const& header, std::span<uint8_t const> const payload) noexcept -> StatusValue<mem::PoolBlock>
 {
     auto out = out_frame(sizeof(Header) + payload.size());
     if (out) {
-        auto const octets = out->block.bytes();
+        auto const octets = out->bytes();
         std::ranges::copy(std::bit_cast<std::array<uint8_t, sizeof(Header)>>(header), octets.begin());
         std::ranges::copy(payload, octets.begin() + sizeof(Header));
     }
     return out;
 }
 
-[[nodiscard]] auto send_built(StatusValue<OutFrame>&& frame, size_t const payload_length) noexcept -> StatusValue<ssize_t>
+[[nodiscard]] auto send_built(StatusValue<mem::PoolBlock> frame, size_t const payload_length) noexcept -> StatusValue<ssize_t>
 {
     if (!frame) {
         return failure(frame.error());
     }
-    auto const sent = owned_interface().send(std::move(frame->block), frame->length);
+    auto const sent = owned_interface().send(std::move(*frame));
     return sent.transform([payload_length] { return static_cast<ssize_t>(payload_length); });
 }
 
@@ -197,7 +187,7 @@ auto RawnetContext::send(std::span<uint8_t const> const full_frame) const noexce
     }
     auto out = out_frame(full_frame.size());
     if (out) {
-        std::ranges::copy(full_frame, out->block.bytes().begin());
+        std::ranges::copy(full_frame, out->bytes().begin());
     }
     return send_built(std::move(out), full_frame.size());
 }
