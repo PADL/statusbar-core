@@ -88,6 +88,7 @@ statusbar/http/
   http_server_example.cpp    manifest site + echo WS endpoint
   http_test_support.hpp      ToldSite / ToldClient: an engine on a made-up wire
   http_alloc_gate_counting_new.hpp  counting operator new for the two allocation-gate tests (test only, one translation unit per binary)
+  http_alloc_gate_counting_new_none.hpp  the same names with no operator new replaced (STATUSBAR_ALLOCATION_COUNT=none)
   *_test.cpp                 unit tests: logic only, no socket, no waiting
   *_functional_test.cpp      the same engine end to end on real sockets
 ```

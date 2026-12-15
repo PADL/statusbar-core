@@ -25,6 +25,7 @@ a non-POSIX platform needs belongs here as an option instead.
 | `STATUSBAR_CRITICAL_SECTION` | `std`, `zephyr` | `itc/itc_critical_section.cpp`, `itc/itc_critical_section_zephyr.cpp` |
 | `STATUSBAR_ATOMIC64` | `native`, `lock` | none for `native`; `itc/itc_atomic64_lock.cpp` for `lock` |
 | `STATUSBAR_COUNTER_BITS` | `64`, `32` | header `itc/itc_counter_bits.hpp`, `itc/itc_counter_bits_32.hpp` |
+| `STATUSBAR_ALLOCATION_COUNT` | `replace`, `none` | header `http/http_alloc_gate_counting_new.hpp`, `http/http_alloc_gate_counting_new_none.hpp` |
 
 - `posix` reads `clock_gettime` and sleeps with `clock_nanosleep`
   (`mach_wait_until` on Darwin); a RawnetContext is an AF_PACKET socket on
@@ -47,6 +48,13 @@ a non-POSIX platform needs belongs here as an option instead.
   second, after 12.4 hours. A reader works with differences
   (`itc::count_since()`), right across one wrap. Octet counts stay 64 bits:
   at line rate 32 bits wrap in minutes.
+- `STATUSBAR_ALLOCATION_COUNT` says whether the tests and tools that count
+  allocations replace the global `operator new` and `operator delete` to do
+  it. No library does. With `none` they run all the same, on the standard
+  library's or a sanitizer's own pair, and report what needed the count as
+  skipped. An AddressSanitizer build (`ENABLE_ASAN`) takes `none` unless
+  `-DSTATUSBAR_ALLOCATION_COUNT=replace` is given: it needs its own pair to
+  see every allocation.
 
 ## Choosing
 

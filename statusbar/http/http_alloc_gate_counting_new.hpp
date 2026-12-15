@@ -4,7 +4,9 @@
 // SPDX-License-Identifier: MIT
 
 /// The counting replacement of the whole global operator new family, for the
-/// allocation gates.
+/// allocation gates. A build picks it with STATUSBAR_ALLOCATION_COUNT=replace,
+/// the default; http_alloc_gate_counting_new_none.hpp is the other choice. The
+/// gates include the one picked as http_alloc_gate_counting_new_chosen.hpp.
 ///
 /// INCLUDE THIS FROM EXACTLY ONE TRANSLATION UNIT PER BINARY. It defines the
 /// replaceable global allocation functions, and a program may hold one
@@ -28,6 +30,8 @@
 // ---- counting operator new family ------------------------------------------
 
 namespace {
+/// Whether this build's gates count at all.
+constexpr bool ALLOCATIONS_COUNTED = true;
 std::atomic<bool> g_alloc_armed{false};
 std::atomic<uint64_t> g_alloc_count{0};
 

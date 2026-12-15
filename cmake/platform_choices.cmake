@@ -166,6 +166,21 @@ statusbar_platform_choice(
   STATUSBAR_INTERFACE_ADDRESS posix "posix;zephyr;owner"
   "How an interface's hardware address is read")
 
+# Whether the tests and tools that count allocations replace the global operator
+# new and delete to do it (http_alloc_gate_counting_new.hpp): replace puts ours
+# in their programs; none leaves the standard library's, or a sanitizer's, so
+# they run without a count and report what needed one as skipped
+# (http_alloc_gate_counting_new_none.hpp). AddressSanitizer brings its own pair,
+# which it needs to see every allocation, so its build takes none unless it is
+# told otherwise.
+if(ENABLE_ASAN AND NOT DEFINED STATUSBAR_ALLOCATION_COUNT)
+  set(STATUSBAR_ALLOCATION_COUNT
+      none
+      CACHE STRING "How the tests and tools count allocations (replace;none)")
+endif()
+statusbar_platform_choice(STATUSBAR_ALLOCATION_COUNT replace "replace;none"
+                          "How the tests and tools count allocations")
+
 # The headers the choices pick, written under DIR, the build's generated include
 # root.
 function(statusbar_platform_headers dir)

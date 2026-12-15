@@ -23,7 +23,7 @@
 /// runtime's operator new and hand it to our malloc-based operator delete:
 /// an alloc-dealloc mismatch under ASan.
 
-#include "statusbar/http/http_alloc_gate_counting_new.hpp"
+#include "statusbar/http/http_alloc_gate_counting_new_chosen.hpp"
 #include "statusbar/http/http_server.hpp"
 #include "statusbar/http/http_static.hpp"
 #include "statusbar/http/http_ws.hpp"
@@ -292,6 +292,9 @@ TEST(http_alloc_gate, steady_state_allocates_nothing)
     g_alloc_armed.store(false);
 
     EXPECT_TRUE(all_ok);
+    if constexpr (!ALLOCATIONS_COUNTED) {
+        SKIP("the workload ran, but this build counts no allocation (STATUSBAR_ALLOCATION_COUNT=none)");
+    }
     EXPECT_EQ(g_alloc_count.load(), 0U);
 }
 

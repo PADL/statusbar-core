@@ -1,6 +1,10 @@
 # Copyright 2026 Jeff Koftinoff <jeff.koftinoff@statusbar.com>
 # SPDX-License-Identifier: MIT
 
+# How the allocation gate's tests count (cmake/platform_choices.cmake).
+statusbar_choice_header(${STATUSBAR_GENERATED_INCLUDE_DIR} http
+                        http_alloc_gate_counting_new STATUSBAR_ALLOCATION_COUNT)
+
 statusbar_add_module(
   NAME
   http
