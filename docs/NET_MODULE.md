@@ -116,6 +116,7 @@ int main() {
 - `set_dscp` writes IPv4 TOS or IPv6 traffic-class based on `family`; `is_valid_dscp` accepts `-1` (unset) or `0..63`.
 - `RawnetContext` needs `CAP_NET_RAW` on Linux; root or BPF device access on macOS. AF_XDP needs a kernel with `CONFIG_XDP_SOCKETS` (≥ 5.4), libbpf, libxdp, and an XDP-capable driver — otherwise `XdpContext` compiles as a stub. A driver without native XDP (the Raspberry Pi 5's `macb`, for one) gets generic attach and a copy-mode bind, which `attach_mode()` and `zero_copy()` report.
 - `XdpContext::join_multicast()` joins through an AF_PACKET socket the context holds (`PACKET_ADD_MEMBERSHIP`, packet(7)), as the mmap and rawnet backends do: memberships are counted per context and end when it closes, a crash included. A leave of a group the context does not hold succeeds and changes nothing (the former `SIOCDELMULTI` leave answered ENOENT). A repeated join only raises the socket's count and does not rewrite the NIC's multicast table, so re-joining no longer repairs a lost table write; a leave and then a join does.
+- An mqprio root never replaces another mqprio or taprio in place: the old root's destroy runs after the new root's init and clears the device's traffic classes. `tc::remove_other_tc_root()` deletes it first; `settle_launch_time_queue()` does. A replace under a handle the interface already has is a change to the qdisc holding it, which mqprio has no operation for (EINVAL), so a stale root of ours is deleted first as well.
 - An AF_UNIX listener with `unix_seqpacket`: `read()` refuses (`buffer_full`) and discards a message longer than its buffer and skips empty messages; 0 is EOF only once the peer has shut down and nothing is queued.
 - `SocketAddress::from_string` takes host *and* port plus a socket type (`SocketStream` / `SocketDatagram`) — the type drives `getaddrinfo` hints.
 - `NetError::would_block` is the expected end-of-drain on nonblocking `recv` / `send` — treat as success, not failure.
@@ -196,7 +197,10 @@ offload comes and goes, taking the link down for seconds. Nothing is
 steered to the socket's queue, and gPTP event traffic (priority 7,
 `PTP_PRIORITY`) can have a queue of its own (`LaunchTimeQueue::ptp_queue`;
 `rest_below` puts the other traffic below the socket's queue, for a NIC
-like ice that weights every queue the same). The call is idempotent: a
+like ice that weights every queue the same). `fit_ptp_queue()` drops a
+PTP queue the layout has no room for, and `adjacent_ptp_queue()` names the
+usual one: the next queue under the socket's with `rest_below`, else two
+past it. The call is idempotent: a
 restarting talker finds its own root and etf and leaves them, because
 rewriting them is what costs the link. `launch_time_mode(wanted, driver)`
 turns the driver's answer into `on`, `off` (remove an etf an earlier run
@@ -212,6 +216,9 @@ interface and parent, never a single-qdisc get, which the kernel would
 announce to every `tc monitor` as a change. The request builders are pure
 functions tested without privilege, `parse_qdisc` and `parse_ack` are
 fuzzed, and `TcControl` is the interface a caller's tests record against.
+`tc::with_interface_tc(interface, settle)` serves a caller that knows the
+interface only by name: it looks up the index and the TX queue count, opens
+a client and hands all three to `settle`.
 
 **A port that carries no time.** A queue in launch-time mode is only for
 frames that carry one. A port that gives its frames none (rawnet, mmap,
