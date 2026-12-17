@@ -161,6 +161,18 @@ Core's own top-level `CMakeLists.txt` adds two dependency opt-outs:
 `STATUSBAR_ENABLE_XDP` (`ON`; AF_XDP in `net`, which needs libbpf and
 libxdp on Linux).
 
+**libc++ 20 to 22 are patched in the build tree.** From LLVM 20 (21 and 22 too), `std::format_to`
+into a `back_insert_iterator` of a string, vector or deque overflows a 256-code-unit stack buffer
+when an argument or fill whose length is a multiple of 256 is followed by more output
+(llvm-project issue 154670; fixed upstream by PR 226791, not in 20.x). `toolchain-clang.cmake`
+asks the compiler which `__format/buffer.h` it uses (LLVM_PATH's, or the sysroot's when cross),
+and for a libc++ 20.x to 22.x without the fix copies it to `<build>/libcxx-overlay/include`,
+applies `cmake/patches/libcxx-20-format-buffer.patch` there and puts that directory first with
+`-isystem`. The system headers are never modified; a header the patch neither applies to nor
+reverses gets a warning and no overlay; a libc++ that already has the fix (the patch applies in
+reverse) gets no overlay. The patch and the header are configure dependencies, so a libc++
+upgrade reconfigures. `fmt_format_to_test` fails under ASan without the overlay.
+
 ## `module.cmake` — `statusbar_add_module()`
 
 The helper every per-module `CMakeLists.txt` calls to declare its
