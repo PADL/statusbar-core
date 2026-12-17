@@ -12,6 +12,7 @@ statusbar_add_module(
   realtime_base.cpp
   realtime_base_impl.cpp
   ${realtime_clock_source}
+  realtime_cpu_idle.cpp
   realtime_monotonic_raw_line.cpp
   realtime_rate_reference.cpp
   realtime_timer_base.cpp
@@ -32,6 +33,7 @@ statusbar_add_module(
   realtime_clock_line_test.cpp
   realtime_clock_sample_test.cpp
   realtime_clock_test.cpp
+  realtime_cpu_idle_test.cpp
   realtime_monotonic_raw_line_test.cpp
   realtime_rate_reference_test.cpp
   realtime_scaled_rate_test.cpp
@@ -57,3 +59,5 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   # libgcc_s).
   target_link_options(realtime_timer_example PRIVATE -static-libgcc)
 endif()
+
+add_core_fuzzer(${CMAKE_CURRENT_LIST_DIR}/realtime_cpu_list_fuzzer.cpp)
