@@ -27,6 +27,46 @@ using namespace statusbar::net;
 
 namespace {
 
+/// Test client: a plain blocking socket connected to the pool.
+struct Client
+{
+    int fd{-1};
+
+    explicit Client(SocketAddress const& to, int sock_type = SOCK_STREAM)
+    {
+        fd = ::socket(to.family(), sock_type, 0);
+        if (fd >= 0 && ::connect(fd, to.sockaddr(), to.length()) < 0) {
+            ::close(fd);
+            fd = -1;
+        }
+#if defined(SO_NOSIGPIPE)
+        int const one = 1;
+        (void)::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+#endif
+    }
+    ~Client()
+    {
+        if (fd >= 0) {
+            ::close(fd);
+        }
+    }
+    Client(Client const&) = delete;
+    auto operator=(Client const&) -> Client& = delete;
+
+    void send_all(std::string_view text) const
+    {
+        auto const n = ::send(fd, text.data(), text.size(), 0);
+        (void)n;
+    }
+
+    [[nodiscard]] auto recv_some() const -> std::string
+    {
+        std::array<char, 4096> buf{};
+        auto const n = ::recv(fd, buf.data(), buf.size(), 0);
+        return n > 0 ? std::string(buf.data(), size_t(n)) : std::string{};
+    }
+};
+
 /// Echo handler that also records lifecycle events.
 class EchoHandler : public TcpConnectionHandler
 {
@@ -61,6 +101,17 @@ class EchoHandler : public TcpConnectionHandler
     int rejects{0};
     TcpConnectionPool*& pool_;
 };
+
+/// Pump the pool like the reactor would: poll its fd, then on_ready/tick.
+void pump(TcpConnectionPool& pool, int rounds = 20, int64_t now0 = 1)
+{
+    for (int i = 0; i < rounds; ++i) {
+        struct pollfd pfd{.fd = pool.fd(), .events = POLLIN, .revents = 0};
+        (void)::poll(&pfd, 1, 5);
+        pool.on_ready(now0 + i);
+        pool.tick(now0 + i);
+    }
+}
 
 /// Owns a socket path for a test: clears a leftover on the way in, and
 /// removes whatever is there on the way out. A failed EXPECT_* leaves a test
@@ -148,6 +199,131 @@ TEST_MAIN(statusbar_net, net_tcp_server_test)
 //
 // AF_UNIX local control socket
 //
+
+/// Records accepts and closes; reads nothing, so a test reads the pool itself.
+class QuietHandler : public TcpConnectionHandler
+{
+  public:
+    void on_accept(size_t slot, SocketAddress const&, int64_t) override { accepts.push_back(slot); }
+    void on_readable(size_t, int64_t) override {}
+    void on_closed(size_t slot, int64_t) override { closes.push_back(slot); }
+
+    std::vector<size_t> accepts;
+    std::vector<size_t> closes;
+};
+
+TEST(net_tcp_server_local, a_seqpacket_message_longer_than_the_buffer_is_refused)
+{
+#if !defined(__linux__)
+    SKIP("AF_UNIX SOCK_SEQPACKET is Linux-only");
+#endif
+    LocalPath const path{"seqbig"};
+    QuietHandler handler;
+    TcpServerOptions options;
+    options.unix_seqpacket = true;
+    TcpConnectionPool pool{path.addr(), 2, handler, options};
+    EXPECT_TRUE(pool.valid());
+    int const fd = ::socket(AF_UNIX, SOCK_SEQPACKET, 0);
+    auto const addr = path.addr();
+    EXPECT_EQ(::connect(fd, addr.sockaddr(), addr.length()), 0);
+    pump(pool, 5);
+    EXPECT_EQ(handler.accepts.size(), 1U);
+
+    std::array<uint8_t, 8> const big{1, 2, 3, 4, 5, 6, 7, 8};
+    std::array<uint8_t, 2> const small{9, 10};
+    EXPECT_EQ(::send(fd, big.data(), big.size(), 0), ssize_t{8});
+    EXPECT_EQ(::send(fd, small.data(), small.size(), 0), ssize_t{2});
+    std::array<uint8_t, 4> in{};
+    auto const truncated = pool.read(handler.accepts[0], in);
+    EXPECT_TRUE(!truncated && truncated.error() == NetError::buffer_full);
+    auto const next = pool.read(handler.accepts[0], in);  // the long one is gone, the next intact
+    EXPECT_TRUE(next && *next == 2 && in[0] == 9 && in[1] == 10);
+    ::close(fd);
+}
+
+TEST(net_tcp_server_local, an_empty_seqpacket_message_is_not_eof)
+{
+#if !defined(__linux__)
+    SKIP("AF_UNIX SOCK_SEQPACKET is Linux-only");
+#endif
+    LocalPath const path{"seqempty"};
+    QuietHandler handler;
+    TcpServerOptions options;
+    options.unix_seqpacket = true;
+    TcpConnectionPool pool{path.addr(), 2, handler, options};
+    EXPECT_TRUE(pool.valid());
+    int const fd = ::socket(AF_UNIX, SOCK_SEQPACKET, 0);
+    auto const addr = path.addr();
+    EXPECT_EQ(::connect(fd, addr.sockaddr(), addr.length()), 0);
+    pump(pool, 5);
+    EXPECT_EQ(handler.accepts.size(), 1U);
+    size_t const slot = handler.accepts[0];
+
+    std::array<uint8_t, 16> in{};
+    EXPECT_EQ(::send(fd, in.data(), 0, 0), ssize_t{0});
+    auto const empty = pool.read(slot, in);  // skipped: nothing else queued yet
+    EXPECT_TRUE(!empty && empty.error() == NetError::would_block);
+    std::array<uint8_t, 1> const one{7};
+    EXPECT_EQ(::send(fd, in.data(), 0, 0), ssize_t{0});
+    EXPECT_EQ(::send(fd, one.data(), one.size(), 0), ssize_t{1});
+    auto const after = pool.read(slot, in);
+    EXPECT_TRUE(after && *after == 1 && in[0] == 7);
+    EXPECT_EQ(::send(fd, one.data(), one.size(), 0), ssize_t{1});
+    ::close(fd);  // a message queued before the close is still read, then EOF
+    auto const last = pool.read(slot, in);
+    EXPECT_TRUE(last && *last == 1);
+    auto const eof = pool.read(slot, in);
+    EXPECT_TRUE(eof && *eof == 0);
+}
+
+TEST(net_tcp_server_local, empty_seqpacket_messages_queued_at_close_end_in_eof)
+{
+#if !defined(__linux__)
+    SKIP("AF_UNIX SOCK_SEQPACKET is Linux-only");
+#endif
+    LocalPath const path{"seqclose"};
+    QuietHandler handler;
+    TcpServerOptions options;
+    options.unix_seqpacket = true;
+    TcpConnectionPool pool{path.addr(), 2, handler, options};
+    EXPECT_TRUE(pool.valid());
+    int const fd = ::socket(AF_UNIX, SOCK_SEQPACKET, 0);
+    auto const addr = path.addr();
+    EXPECT_EQ(::connect(fd, addr.sockaddr(), addr.length()), 0);
+    pump(pool, 5);
+    EXPECT_EQ(handler.accepts.size(), 1U);
+
+    std::array<uint8_t, 4> in{};
+    EXPECT_EQ(::send(fd, in.data(), 0, 0), ssize_t{0});
+    EXPECT_EQ(::send(fd, in.data(), 0, 0), ssize_t{0});
+    ::close(fd);
+    auto const eof = pool.read(handler.accepts[0], in);
+    EXPECT_TRUE(eof && *eof == 0);
+}
+
+TEST(net_tcp_server_local, a_seqpacket_peer_shut_down_for_writing_is_eof)
+{
+#if !defined(__linux__)
+    SKIP("AF_UNIX SOCK_SEQPACKET is Linux-only");
+#endif
+    LocalPath const path{"seqshut"};
+    QuietHandler handler;
+    TcpServerOptions options;
+    options.unix_seqpacket = true;
+    TcpConnectionPool pool{path.addr(), 2, handler, options};
+    EXPECT_TRUE(pool.valid());
+    int const fd = ::socket(AF_UNIX, SOCK_SEQPACKET, 0);
+    auto const addr = path.addr();
+    EXPECT_EQ(::connect(fd, addr.sockaddr(), addr.length()), 0);
+    pump(pool, 5);
+    EXPECT_EQ(handler.accepts.size(), 1U);
+
+    std::array<uint8_t, 4> in{};
+    EXPECT_EQ(::shutdown(fd, SHUT_WR), 0);
+    auto const eof = pool.read(handler.accepts[0], in);
+    EXPECT_TRUE(eof && *eof == 0);
+    ::close(fd);
+}
 
 TEST(net_tcp_server_local, a_regular_file_at_the_path_is_left_alone)
 {
@@ -239,3 +415,33 @@ TEST(net_tcp_server_local, a_path_whose_directory_is_too_long_to_stage_in_is_ref
     // The lock went with the pool; the directory is empty again.
     EXPECT_EQ(::rmdir(dir.c_str()), 0);
 }
+
+/// Hold a pool's lock file the way a second instance of ours that has
+/// claimed the path but not yet listened does.
+class PathClaimHolder
+{
+  public:
+    explicit PathClaimHolder(std::string const& lock_path)
+        : fd_{::open(lock_path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600)}
+    {
+        if (fd_ >= 0 && ::flock(fd_, LOCK_EX | LOCK_NB) < 0) {
+            ::close(fd_);
+            fd_ = -1;
+        }
+    }
+    ~PathClaimHolder()
+    {
+        if (fd_ >= 0) {
+            ::close(fd_);
+        }
+    }
+    PathClaimHolder(PathClaimHolder const&) = delete;
+    PathClaimHolder(PathClaimHolder&&) = delete;
+    auto operator=(PathClaimHolder const&) -> PathClaimHolder& = delete;
+    auto operator=(PathClaimHolder&&) -> PathClaimHolder& = delete;
+
+    [[nodiscard]] auto holding() const -> bool { return fd_ >= 0; }
+
+  private:
+    int fd_{-1};
+};
