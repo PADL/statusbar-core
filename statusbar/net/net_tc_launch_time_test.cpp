@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string_view>
 #include <system_error>
 #include <vector>
@@ -278,6 +279,42 @@ TEST(tc_launch_time, with_rest_below_a_layout_with_nothing_under_the_socket_is_r
     EXPECT_FALSE(tc::launch_time_mqprio(ptp_on_the_socket).has_value());
 }
 
+TEST(tc_launch_time, the_adjacent_ptp_queue_is_two_past_the_socket_or_the_next_one_under_it)
+{
+    EXPECT_TRUE(tc::adjacent_ptp_queue(0, false) == std::optional<std::uint16_t>{2});
+    EXPECT_TRUE(tc::adjacent_ptp_queue(1, false) == std::optional<std::uint16_t>{3});
+    EXPECT_TRUE(tc::adjacent_ptp_queue(11, true) == std::optional<std::uint16_t>{10});
+    EXPECT_FALSE(tc::adjacent_ptp_queue(0, true).has_value());
+    EXPECT_FALSE(tc::adjacent_ptp_queue(UINT16_MAX - 1, false).has_value());
+}
+
+// The PTP queue stays where the layout has room for it and goes where it does not; nothing else changes.
+TEST(tc_launch_time, a_ptp_queue_without_room_is_cleared_and_the_rest_kept)
+{
+    EXPECT_TRUE(tc::fit_ptp_queue(four_queues()).ptp_queue == std::optional<std::uint16_t>{2});
+    auto tight = four_queues();
+    tight.tx_queues = 3;
+    auto const fitted = tc::fit_ptp_queue(tight);
+    EXPECT_FALSE(fitted.ptp_queue.has_value());
+    EXPECT_TRUE(fitted.persistent_root && fitted.major == MAJOR && fitted.tx_queues == 3);
+    EXPECT_TRUE(tc::launch_time_mqprio(fitted).has_value());
+
+    tc::LaunchTimeQueue const top{.major = MAJOR, .queue = 2, .tx_queues = 3, .ptp_queue = 1, .rest_below = true};
+    EXPECT_TRUE(tc::fit_ptp_queue(top).ptp_queue == std::optional<std::uint16_t>{1});
+    tc::LaunchTimeQueue const on_the_socket{.major = MAJOR, .queue = 2, .tx_queues = 4, .ptp_queue = 2};
+    EXPECT_FALSE(tc::fit_ptp_queue(on_the_socket).ptp_queue.has_value());
+}
+
+// A socket's queue that cannot be laid out loses its PTP queue too, and stays refused.
+TEST(tc_launch_time, a_socket_queue_without_room_keeps_no_ptp_queue)
+{
+    tc::LaunchTimeQueue const last{.major = MAJOR, .queue = 1, .tx_queues = 2, .ptp_queue = 3};
+    EXPECT_FALSE(tc::fit_ptp_queue(last).ptp_queue.has_value());
+    EXPECT_FALSE(tc::launch_time_mqprio(tc::fit_ptp_queue(last)).has_value());
+    tc::LaunchTimeQueue const bottom{.major = MAJOR, .queue = 0, .tx_queues = 3, .ptp_queue = 0, .rest_below = true};
+    EXPECT_FALSE(tc::launch_time_mqprio(tc::fit_ptp_queue(bottom)).has_value());
+}
+
 // The whole point of the class numbering: each class's queues past the one
 // before it, whichever way round the rest goes.
 TEST(tc_launch_time, the_classes_are_in_queue_order_either_way_round)
@@ -418,18 +455,69 @@ TEST(tc_launch_time, a_qdisc_of_another_kind_under_our_handle_is_deleted_and_lai
 
 // Somebody else's root is not ours to keep: the queue layout behind it is
 // unknown, so the class the etf would hang on may not be the socket's queue.
-// It is under a different handle, so a replace under ours grafts over it in
-// one request: nothing is deleted, and nothing of theirs is named.
-TEST(tc_launch_time, on_replaces_a_root_that_is_not_ours_in_one_request)
+// An mqprio or taprio under another handle is deleted first: replaced in
+// place, its destroy would run after our root's init and reset the device's
+// traffic classes. A root that sets none (fq) is grafted over in one request.
+TEST(tc_launch_time, on_deletes_another_handles_mqprio_or_taprio_before_laying_ours)
+{
+    for (auto const* const kind : {"mqprio", "taprio"}) {
+        tc::TcRecorder recorder;
+        recorder.set_get_result_for(tc::ROOT, installed(kind, tc::make_handle(0x1234, 0), tc::ROOT));
+        auto const action = tc::settle_launch_time_queue(recorder, IFINDEX, four_queues(), tc::LaunchTimeMode::on);
+        EXPECT_TRUE(action.has_value() && *action == tc::LaunchTimeQueueAction::installed);
+        EXPECT_TRUE((operations_of(recorder) == std::vector{Op::get, Op::remove, Op::replace_mqprio, Op::get, Op::replace_etf}));
+        EXPECT_TRUE(recorder.requests()[1].handle == tc::make_handle(0x1234, 0));
+    }
+}
+
+TEST(tc_launch_time, on_replaces_a_root_that_sets_no_traffic_classes_in_one_request)
 {
     tc::TcRecorder recorder;
-    recorder.set_get_result_for(tc::ROOT, installed("mqprio", tc::make_handle(0x1234, 0), tc::ROOT));
+    recorder.set_get_result_for(tc::ROOT, installed("fq", tc::make_handle(0x1234, 0), tc::ROOT));
     auto const action = tc::settle_launch_time_queue(recorder, IFINDEX, four_queues(), tc::LaunchTimeMode::on);
-    EXPECT_TRUE(action.has_value());
-    if (action) {
-        EXPECT_TRUE(*action == tc::LaunchTimeQueueAction::installed);
-    }
+    EXPECT_TRUE(action.has_value() && *action == tc::LaunchTimeQueueAction::installed);
     EXPECT_TRUE((operations_of(recorder) == std::vector{Op::get, Op::replace_mqprio, Op::get, Op::replace_etf}));
+}
+
+TEST(tc_root, only_another_handles_mqprio_or_taprio_is_removed_before_ours)
+{
+    tc::TcRecorder recorder;
+    auto const ours = installed("mqprio", tc::make_handle(MAJOR, 0), tc::ROOT);
+    auto const fq = installed("fq", tc::make_handle(0x8000, 0), tc::ROOT);
+    auto const unnamed = installed("mq", 0, tc::ROOT);
+    EXPECT_TRUE(tc::remove_other_tc_root(recorder, IFINDEX, ours, MAJOR) == StatusValue<bool>{false});
+    EXPECT_TRUE(tc::remove_other_tc_root(recorder, IFINDEX, fq, MAJOR) == StatusValue<bool>{false});
+    EXPECT_TRUE(tc::remove_other_tc_root(recorder, IFINDEX, unnamed, MAJOR) == StatusValue<bool>{false});
+    EXPECT_TRUE(recorder.requests().empty());
+    auto const taprio = installed("taprio", tc::make_handle(0x8000, 0), tc::ROOT);
+    EXPECT_TRUE(tc::remove_other_tc_root(recorder, IFINDEX, taprio, MAJOR) == StatusValue<bool>{true});
+    EXPECT_TRUE((operations_of(recorder) == std::vector{Op::remove}));
+}
+
+TEST(tc_root, an_own_mqprio_root_is_removed_and_nothing_else)
+{
+    tc::TcRecorder none;
+    EXPECT_TRUE(tc::remove_own_mqprio_root(none, IFINDEX, 0) == StatusValue<bool>{false});
+    EXPECT_TRUE(none.requests().empty());
+    tc::TcRecorder other;
+    other.set_get_result_for(tc::ROOT, installed("mqprio", tc::make_handle(0x9000, 0), tc::ROOT));
+    EXPECT_TRUE(tc::remove_own_mqprio_root(other, IFINDEX, MAJOR) == StatusValue<bool>{false});
+    EXPECT_TRUE((operations_of(other) == std::vector{Op::get}));
+    tc::TcRecorder ours;
+    ours.set_get_result_for(tc::ROOT, installed("mqprio", tc::make_handle(MAJOR, 0), tc::ROOT));
+    EXPECT_TRUE(tc::remove_own_mqprio_root(ours, IFINDEX, MAJOR) == StatusValue<bool>{true});
+    EXPECT_TRUE(removes_our_root_at(ours, 1));
+}
+
+TEST(tc_root, an_empty_root_is_none_and_a_failed_query_is_not)
+{
+    tc::TcRecorder recorder;
+    auto const none = tc::find_qdisc(recorder, IFINDEX, tc::ROOT);
+    EXPECT_TRUE(none.has_value() && !none->has_value());
+    recorder.fail_gets(make_error_code(std::errc::timed_out));
+    auto const failed = tc::remove_own_mqprio_root(recorder, IFINDEX, MAJOR);
+    EXPECT_FALSE(failed.has_value());
+    EXPECT_TRUE((operations_of(recorder) == std::vector{Op::get, Op::get}));
 }
 
 // The delete is a request like any other, and a refusal of it stops the
