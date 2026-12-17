@@ -143,10 +143,9 @@ Verifier notes:
   back to four explicit `__u64` loads with bounds checks.
 - `#pragma unroll` on a bounded loop with `TCAM_MAX_RULES = 16` is
   fine on Linux 5.3+.
-- Empty slots break the loop early (`bpf_map_lookup_elem` returns 0
-  for uninitialised entries? no — it returns the zeroed struct; use
-  a sentinel bit in `result_flags` or check `min_frame_size != 0`
-  to detect "inactive rule").
+- The first vacant slot (`min_frame_size == 0`; an array map's
+  unwritten entries are zeroed) ends the scan, so the rules are
+  written from slot 0 and every slot after them is cleared.
 
 ### Userspace wrapper
 
@@ -305,8 +304,9 @@ bits.
   "done, stop iterating". Cheaper than a separate count map.
 
 - **`max_entries` sizing**: `TCAM_MAX_RULES = 16` matches
-  `TCAM_DEFAULT_CAPACITY`. Bump if users need more; each entry adds
-  80 bytes of map memory.
+  `tcam_default_capacity`. Bump if users need more. The scan stops at
+  the first vacant slot, so a frame costs the active rules, not the
+  capacity; each entry adds 80 bytes of map memory.
 
 - **Future: larger windows**: if we later want an XDP path that also
   matches IPv6 UDP destination port, we'd need a second program
