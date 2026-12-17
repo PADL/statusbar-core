@@ -14,6 +14,7 @@
 #include "statusbar/realtime/realtime_clock_line.hpp"
 #include "statusbar/realtime/realtime_clock_quality_tracker.hpp"
 #include "statusbar/realtime/realtime_clock_sample.hpp"
+#include "statusbar/realtime/realtime_cpu_idle.hpp"
 #include "statusbar/realtime/realtime_monotonic_raw_line.hpp"
 #include "statusbar/realtime/realtime_scaled_rate.hpp"
 #include "statusbar/realtime/realtime_timer.hpp"
