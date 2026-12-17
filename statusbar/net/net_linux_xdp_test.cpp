@@ -40,6 +40,8 @@ static auto stats_through_an_incomplete_type(statusbar::net::XdpSocketStats cons
 #    include <linux/if_packet.h>
 #    include <linux/magic.h>
 #    include <net/if.h>
+#    include <sys/mman.h>
+#    include <sys/resource.h>
 #    include <sys/vfs.h>
 
 using namespace statusbar;
@@ -1459,6 +1461,86 @@ TEST(xdp_kernel_stats, reading_a_closed_descriptor_fails)
 //
 
 #        include <cstdlib>
+
+
+/// True when the kernel exempts this process's locked memory from RLIMIT_MEMLOCK, which is
+/// CAP_IPC_LOCK in the initial user namespace (a container's root holds it only in its own).
+/// Lowers the soft limit to zero for one mlock() and restores it; not for a threaded test.
+[[nodiscard]] static auto memory_locks_are_exempt() noexcept -> bool
+{
+    rlimit saved{};
+    if (::getrlimit(RLIMIT_MEMLOCK, &saved) != 0) {
+        return false;
+    }
+    rlimit const none{.rlim_cur = 0, .rlim_max = saved.rlim_max};
+    std::array<std::byte, 1> probe{};
+    bool const exempt = ::setrlimit(RLIMIT_MEMLOCK, &none) == 0 && ::mlock(probe.data(), probe.size()) == 0;
+    (void)::munlock(probe.data(), probe.size());
+    (void)::setrlimit(RLIMIT_MEMLOCK, &saved);
+    return exempt;
+}
+
+TEST(UmemRegion, one_mapped_area_is_registered_again_for_a_retried_bind)
+{
+    // The old UMEM's pages are uncharged deferred, so a retry briefly charges RLIMIT_MEMLOCK twice
+    if (!memory_locks_are_exempt()) {
+        SKIP("needs CAP_IPC_LOCK");
+    }
+    detail::RingSet rings{};
+    detail::UmemRegion region{};
+    auto const first = region.allocate(64, 4096, 0, 64, 64, rings);
+    if (!first && region.create_errno() == EPERM) {
+        SKIP("registering a UMEM needs CAP_NET_RAW");
+    }
+    EXPECT_TRUE(first.has_value());
+    if (!first) {
+        return;
+    }
+    auto const frame = region.alloc_frame();
+    EXPECT_TRUE(frame.has_value());
+    auto const* const area = region.writable_span(frame.value_or(0)).data();
+    region.free_frame(frame.value_or(0));
+    auto const second = region.reregister(64, 64, rings);
+    EXPECT_TRUE(second.has_value());
+    EXPECT_EQ(region.available_frames(), size_t{64});  // the free list is the area's, and kept
+    EXPECT_TRUE(rings.fill.ring != nullptr && rings.comp.ring != nullptr);
+    EXPECT_TRUE(region.writable_span(frame.value_or(0)).data() == area);
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+// Overwrite what a pin directory claims about itself. Needed because the
+// interesting cases - somebody else's program, and our own from a different
+// build - cannot otherwise be produced without a second build to hand.
+static bool rewrite_pinned_identity(std::string_view pin_path, XdpPinIdentity const& identity)
+{
+    int const fd = bpf_obj_get(XdpProgram::pin_entry(pin_path, XdpProgram::PIN_IDENTITY).c_str());
+    if (fd < 0) {
+        return false;
+    }
+    uint32_t const key = 0;
+    bool const written = bpf_map_update_elem(fd, &key, &identity, BPF_ANY) == 0;
+    ::close(fd);
+    return written;
+}
+
+
+
+
 
 //
 // The kernel's counters against a real AF_XDP socket, with no privilege
