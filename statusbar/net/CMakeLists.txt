@@ -38,6 +38,7 @@ statusbar_add_module(
   net_error.cpp
   ${net_ethernet_backends_source}
   net_ethernet_driver_port.cpp
+  net_ethtool_stats.cpp
   ${net_interface_address_source}
   net_interface_info.cpp
   net_linux_mmap.cpp
@@ -83,6 +84,7 @@ statusbar_add_module(
   net_dpll_test.cpp
   net_ethernet_driver_port_test.cpp
   net_ethernet_port_test.cpp
+  net_ethtool_stats_test.cpp
   net_group_membership_test.cpp
   net_link_monitor_test.cpp
   net_linux_xdp_test.cpp
@@ -137,6 +139,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_core_fuzzer(${CMAKE_CURRENT_LIST_DIR}/net_netdev_features_fuzzer.cpp)
   add_core_fuzzer(${CMAKE_CURRENT_LIST_DIR}/net_dpll_fuzzer.cpp)
   add_core_fuzzer(${CMAKE_CURRENT_LIST_DIR}/net_netdev_napi_fuzzer.cpp)
+  add_core_fuzzer(${CMAKE_CURRENT_LIST_DIR}/net_ethtool_stats_fuzzer.cpp)
   add_core_fuzzer(${CMAKE_CURRENT_LIST_DIR}/net_netlink_fuzzer.cpp)
   add_core_fuzzer(${CMAKE_CURRENT_LIST_DIR}/net_tc_qdisc_fuzzer.cpp)
   add_core_fuzzer(${CMAKE_CURRENT_LIST_DIR}/net_vlan_link_fuzzer.cpp)
