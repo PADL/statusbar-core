@@ -103,7 +103,8 @@ function(_statusbar_libcxx_format_overlay)
   get_filename_component(_here "${CMAKE_CURRENT_FUNCTION_LIST_FILE}" REALPATH)
   get_filename_component(_here "${_here}" DIRECTORY)
   set(_patch "${_here}/patches/libcxx-20-format-buffer.patch")
-  # The header the compiler resolves: LLVM_PATH's, or the sysroot's when cross.
+  # The header the compiler resolves: LLVM_PATH's, the sysroot's when cross, or
+  # on macOS the SDK's, which a compiler finds only when given -isysroot.
   set(_probe "${CMAKE_BINARY_DIR}/CMakeFiles/libcxx-overlay-probe.cpp")
   file(WRITE "${_probe}" "#include <__format/buffer.h>\n")
   set(_probe_flags -stdlib=libc++ -std=c++23)
@@ -112,6 +113,18 @@ function(_statusbar_libcxx_format_overlay)
   endif()
   if(CMAKE_SYSROOT)
     list(APPEND _probe_flags --sysroot=${CMAKE_SYSROOT})
+  endif()
+  if(APPLE)
+    set(_sdk "${CMAKE_OSX_SYSROOT}")
+    if(NOT _sdk)
+      execute_process(
+        COMMAND xcrun --show-sdk-path
+        OUTPUT_VARIABLE _sdk
+        OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    endif()
+    if(_sdk)
+      list(APPEND _probe_flags -isysroot "${_sdk}")
+    endif()
   endif()
   execute_process(
     COMMAND "${CMAKE_CXX_COMPILER}" ${_probe_flags} -M "${_probe}"

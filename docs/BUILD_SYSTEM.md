@@ -165,7 +165,8 @@ libxdp on Linux).
 into a `back_insert_iterator` of a string, vector or deque overflows a 256-code-unit stack buffer
 when an argument or fill whose length is a multiple of 256 is followed by more output
 (llvm-project issue 154670; fixed upstream by PR 226791, not in 20.x). `toolchain-clang.cmake`
-asks the compiler which `__format/buffer.h` it uses (LLVM_PATH's, or the sysroot's when cross),
+asks the compiler which `__format/buffer.h` it uses (LLVM_PATH's, the sysroot's when cross, or
+on macOS the SDK's, from `CMAKE_OSX_SYSROOT` or `xcrun --show-sdk-path`),
 and for a libc++ 20.x to 22.x without the fix copies it to `<build>/libcxx-overlay/include`,
 applies `cmake/patches/libcxx-20-format-buffer.patch` there and puts that directory first with
 `-isystem`. The system headers are never modified; a header the patch neither applies to nor
