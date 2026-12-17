@@ -27,6 +27,7 @@ statusbar_add_module(
   net_linux_mmap.cpp
   net_linux_xdp.cpp
   net_message_reactor.cpp
+  net_monotonic_timer.cpp
   net_netdev_features.cpp
   net_netdev_napi.cpp
   net_netlink.cpp
@@ -74,6 +75,7 @@ statusbar_add_module(
   net_linux_mmap_test.cpp
   net_interface_info_test.cpp
   net_launch_order_test.cpp
+  net_monotonic_timer_test.cpp
   net_netdev_features_test.cpp
   net_netdev_napi_test.cpp
   net_netlink_test.cpp
