@@ -48,6 +48,7 @@
 /// Linux only: the module does not exist elsewhere rather than stub out.
 
 #include "statusbar/net/net_error.hpp"
+#include "statusbar/net/net_interface_info.hpp"
 #include "statusbar/status/status.hpp"
 
 #include <array>
@@ -57,6 +58,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
 
 namespace statusbar::net::tc {
 
@@ -254,6 +256,11 @@ struct QdiscInfo
     /// ours from one that merely has our handle.
     bool has_mqprio_params{false};
     MqprioQdisc mqprio{};
+
+    /// Set when the qdisc is an etf and its TCA_OPTIONS carried a whole
+    /// tc_etf_qopt, so a caller can tell whether its etf is already in place.
+    bool has_etf_params{false};
+    EtfQdisc etf{};
 
     [[nodiscard]] auto kind_name() const noexcept -> std::string_view { return std::string_view{kind.data()}; }
 };
@@ -481,6 +488,36 @@ class TcClient final : public TcControl
     std::uint32_t next_seq_{1};
     std::string last_message_;
 };
+
+/// @p settle called as `settle(tc, ifindex, tx_queues)` over a TcClient of its own on the interface named
+/// @p interface (net::interface_index(), net::tx_queue_count()). Errors: either lookup's, the socket's
+/// (TcClient::open()), else @p settle's own result. For a caller that knows the interface only by name.
+template <typename Settle>
+[[nodiscard]] auto with_interface_tc(std::string_view const interface, Settle const& settle)
+    -> std::invoke_result_t<Settle const&, TcControl&, int, std::uint16_t>
+{
+    auto const ifindex = interface_index(interface);
+    auto const tx_queues = tx_queue_count(interface);
+    if (!ifindex || !tx_queues) {
+        return failure(ifindex ? tx_queues.error() : ifindex.error());
+    }
+    TcClient tc;
+    return tc.open().and_then([&] { return settle(static_cast<TcControl&>(tc), *ifindex, *tx_queues); });
+}
+
+/// What is installed at @p parent of @p ifindex: nullopt for nothing (the kernel's bad
+/// handle, an answer and not a failure), else the query's failure.
+[[nodiscard]] auto find_qdisc(TcControl& tc, int ifindex, std::uint32_t parent) -> StatusValue<std::optional<QdiscInfo>>;
+
+/// Delete @p ifindex's root if it is an mqprio under `major:0`, its children with it;
+/// any other root stays. Returns whether it was deleted, or the failure.
+[[nodiscard]] auto remove_own_mqprio_root(TcControl& tc, int ifindex, std::uint16_t major) -> StatusValue<bool>;
+
+/// Delete @p root (find_qdisc()'s ROOT) if it is an mqprio or taprio under another handle than
+/// `major:0`: replaced in place, its destroy would reset the traffic classes after ours is laid.
+/// Returns whether it was deleted, or the delete's failure.
+[[nodiscard]] auto remove_other_tc_root(TcControl& tc, int ifindex, QdiscInfo const& root, std::uint16_t major)
+    -> StatusValue<bool>;
 
 #endif  // __linux__
 
