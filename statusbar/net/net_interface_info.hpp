@@ -70,6 +70,29 @@ namespace statusbar::net {
 ///         devices), or `no_such_device` / `filename_too_long`.
 [[nodiscard]] auto driver_name(std::string_view interface_name) -> StatusValue<std::string>;
 
+/// A link's active forward error correction, as ETHTOOL_GFECPARAM's active_fec
+/// reports it (enum ethtool_fec_config_bits in linux/ethtool.h).
+enum class LinkFec : uint8_t
+{
+    none,     ///< the driver has no FEC to configure (ETHTOOL_FEC_NONE)
+    off,      ///< no FEC on the link (ETHTOOL_FEC_OFF)
+    rs,       ///< Reed-Solomon, IEEE 802.3 Clause 91 / 108 (ETHTOOL_FEC_RS)
+    baser,    ///< BASE-R ("FC-FEC"), IEEE 802.3 Clause 74 (ETHTOOL_FEC_BASER)
+    llrs,     ///< low-latency Reed-Solomon (ETHTOOL_FEC_LLRS)
+    unknown,  ///< no bit, several, or one this enumeration does not name
+};
+
+/// The mode in ETHTOOL_GFECPARAM's @p active_fec bits: the one bit set, or
+/// `LinkFec::unknown`. Pure, so the mapping is testable without a NIC.
+[[nodiscard]] auto parse_active_fec(uint32_t active_fec) noexcept -> LinkFec;
+
+/// The interface's active FEC, from ETHTOOL_GFECPARAM. Needs no privilege.
+/// @param interface_name Interface name
+/// @return The mode, or `operation_not_supported` for an interface whose
+///         driver has no FEC operations (`lo`, most virtual devices), or
+///         `no_such_device` / `filename_too_long`.
+[[nodiscard]] auto link_fec(std::string_view interface_name) -> StatusValue<LinkFec>;
+
 /// Interpret the text of a sysfs `speed` attribute.
 ///
 /// Exposed because it is the whole down-link verdict in pure form: a
