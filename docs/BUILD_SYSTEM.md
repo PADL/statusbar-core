@@ -344,6 +344,15 @@ through the linker.
 compatible with `-stdlib=libc++`, so no separate libFuzzer detection
 is needed.
 
+In an ASan build (`-DENABLE_ASAN=ON`) on Linux, every target but a
+MODULE library (the clang-tidy plugin) is also compiled with
+`-fsanitize=fuzzer-no-link`, and every executable links it, so a
+fuzzer's coverage feedback reaches into the libraries it calls rather
+than stopping at the harness. Every package that includes
+`module.cmake` gets this; the fuzzer targets alone link
+`-fsanitize=fuzzer`. Other builds keep the libraries uninstrumented, so
+a fuzz campaign uses an ASan build (`-DENABLE_ASAN=ON`).
+
 `statusbar_register_fuzz_targets()` adds two custom targets, both of
 which find every `*_fuzzer` executable in the build tree:
 `fuzz-smoke` runs each once on a random 256-byte seed, and `fuzz-all`

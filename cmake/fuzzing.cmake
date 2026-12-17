@@ -60,6 +60,18 @@ if(ENABLE_FUZZING)
         ""
         CACHE INTERNAL "Extra link options for fuzzer targets")
   endif()
+
+  # ASan builds only: the libraries a harness calls get libFuzzer's coverage
+  # too, every executable linking its callbacks (fuzzer-no-link). Not a MODULE
+  # library: the clang-tidy plugin is loaded into a plain clang-tidy.
+  if(NOT APPLE AND ENABLE_ASAN)
+    add_compile_options(
+      "$<$<NOT:$<STREQUAL:$<TARGET_PROPERTY:TYPE>,MODULE_LIBRARY>>:-fsanitize=fuzzer-no-link>"
+    )
+    add_link_options(
+      "$<$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>:-fsanitize=fuzzer-no-link>"
+    )
+  endif()
 endif()
 
 # Register the fuzz-smoke and fuzz-all custom make targets. Both auto-discover
