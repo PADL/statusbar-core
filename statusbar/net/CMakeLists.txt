@@ -17,6 +17,7 @@ statusbar_add_module(
   net_any_ethernet_port.cpp
   net_bpf_port.cpp
   net_dpll.cpp
+  net_carrier_watch.cpp
   net_error.cpp
   ${net_ethernet_backends_source}
   net_ethernet_driver_port.cpp
@@ -57,6 +58,7 @@ statusbar_add_module(
   statusbar-mem
   TESTS
   net_any_ethernet_port_test.cpp
+  net_carrier_watch_test.cpp
   net_cbpf_emit_test.cpp
   net_rawnet_filter_test.cpp
   net_rawnet_test.cpp
@@ -123,6 +125,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_core_fuzzer(${CMAKE_CURRENT_LIST_DIR}/net_netlink_fuzzer.cpp)
   add_core_fuzzer(${CMAKE_CURRENT_LIST_DIR}/net_tc_qdisc_fuzzer.cpp)
   add_core_fuzzer(${CMAKE_CURRENT_LIST_DIR}/net_vlan_link_fuzzer.cpp)
+  add_core_fuzzer(${CMAKE_CURRENT_LIST_DIR}/net_carrier_watch_fuzzer.cpp)
 
   # linux/netdev.h spells its attributes and flags as enumerators, which the
   # preprocessor cannot test, so the two that arrived after the header - the
