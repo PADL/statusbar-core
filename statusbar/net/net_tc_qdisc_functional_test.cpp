@@ -34,6 +34,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 #if defined(__linux__)
@@ -197,6 +198,34 @@ TEST(tc_qdisc, loopback_frames_reach_no_timed_queue)
     EXPECT_FALSE(by_priority->has_value());
     auto const bound = tc::timed_queue_reached(static_cast<int>(lo), tc::TxQueuePath{.bound_queue = 0});
     EXPECT_TRUE(bound.has_value() && (!bound->has_value()));
+}
+
+// An open client on the interface's own index and TX queue count, read from the kernel as the caller would.
+TEST(tc_qdisc, with_interface_tc_hands_over_an_open_client_on_the_interfaces_index_and_queues)
+{
+    auto const lo = ::if_nametoindex("lo");
+    if (lo == 0) {
+        SKIP("no loopback interface");
+    }
+    auto const seen = tc::with_interface_tc("lo", [](tc::TcControl& tc, int const ifindex, std::uint16_t const tx_queues) {
+        return tc.get(ifindex, tc::ROOT).transform([&](tc::QdiscInfo const& root) { return std::pair{root.ifindex, tx_queues}; });
+    });
+    EXPECT_TRUE(seen.has_value());
+    if (seen) {
+        EXPECT_EQ(seen->first, static_cast<int>(lo));
+        EXPECT_TRUE(tx_queue_count("lo") == StatusValue<std::uint16_t>{seen->second});
+    }
+}
+
+TEST(tc_qdisc, with_interface_tc_on_a_missing_interface_fails_without_calling_back)
+{
+    bool called = false;
+    auto const seen = tc::with_interface_tc("sb-no-such-if0", [&](tc::TcControl&, int, std::uint16_t) -> Status {
+        called = true;
+        return success();
+    });
+    EXPECT_FALSE(seen.has_value());
+    EXPECT_FALSE(called);
 }
 
 // ---------------------------------------------------------------------------
