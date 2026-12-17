@@ -30,6 +30,7 @@
 /// A talker that commits a tick's frames and hands them to the NIC in one kick
 /// after them also has a frame leave untimed when the kick, not the commit, is
 /// after its time: `LaunchKickCheck`, beside the order, counts those.
+/// `LaunchStamper` is the two together, kept inside a NIC's `LaunchWindow`.
 ///
 /// `next()` and `withdraw()` run on the real-time thread and do no allocation,
 /// no syscall and no locking. The counters are atomic because a soak test
@@ -432,6 +433,163 @@ class LaunchKickCheck
     std::atomic<std::uint64_t> late_{0};
     std::atomic<std::uint64_t> max_late_ns_{0};
     std::atomic<std::uint64_t> overflowed_{0};
+};
+
+/// What a NIC's launch-time queue reads a launch time against, as the caller
+/// knows it for its driver. The defaults, no horizon and every frame timed,
+/// suit a FIFO that needs every frame timed (igc's).
+struct LaunchWindow
+{
+    /// How far past now a launch time may lie, ns; 0 for no limit. A frame
+    /// timed further ahead is withdrawn and counted
+    /// (LaunchStamper::out_of_window()); it goes untimed with send_untimed,
+    /// and a caller without send_untimed drops it.
+    std::uint64_t horizon_ns{0};
+    /// The NIC sends an untimed frame at once, behind the frames before it: a
+    /// frame with no wanted time or no clock reading, or late at its commit,
+    /// goes untimed rather than at a time the commit's reading may have left
+    /// behind.
+    bool send_untimed{false};
+
+    auto operator==(LaunchWindow const&) const noexcept -> bool = default;
+};
+
+/// The launch time LaunchStamper::stamp() gives a frame.
+struct LaunchStamp
+{
+    std::uint64_t time_ns{0};  ///< 0: untimed
+    bool ordered{false};       ///< in the order: withdraw() it if not committed
+    bool outside{false};       ///< past the horizon: counted, not ordered
+};
+
+/// What a TX kick did with the frames committed before it
+/// (LaunchStamper::kicked()).
+enum class LaunchKick : std::uint8_t
+{
+    accepted,     ///< the kernel accepted it: the frames are the NIC's
+    refused,      ///< refused or skipped: the frames wait for the next kick
+    busy_polled,  ///< none made: a zero-copy queue's NAPI thread sends them
+};
+
+/// One socket's launch times: its LaunchOrder, the LaunchKickCheck beside it
+/// when late at the kick is checked, and the NIC's LaunchWindow. With neither
+/// (the defaults) stamp() gives what LaunchOrder::next() does. stamp(),
+/// next(), withdraw() and kicked() on the real-time thread; the setters before
+/// it runs; the counters any thread.
+class LaunchStamper
+{
+  public:
+    /// Frames on time at their commit are checked again at the kick
+    /// (LaunchKickCheck) when @p on; off by default. The frames held are
+    /// forgotten. Not while the real-time thread stamps.
+    auto set_late_at_kick(bool const on) noexcept -> void
+    {
+        late_at_kick_ = on;
+        kick_check_.forget();
+    }
+    /// Whether frames are checked at the kick.
+    [[nodiscard]] auto late_at_kick() const noexcept -> bool { return late_at_kick_; }
+    /// The NIC's window from the next stamp(). Not while the real-time thread
+    /// stamps.
+    auto set_window(LaunchWindow const& window) noexcept -> void { window_ = window; }
+    /// The window in force.
+    [[nodiscard]] auto window() const noexcept -> LaunchWindow const& { return window_; }
+
+    /// LaunchOrder::next(@p wanted_ns, @p now_ns), recorded for the kick when
+    /// it is checked; no window.
+    [[nodiscard]] auto next(std::uint64_t const wanted_ns, std::uint64_t const now_ns) noexcept -> std::uint64_t
+    {
+        std::uint64_t const given = order_.next(wanted_ns, now_ns);
+        if (late_at_kick_) {
+            kick_check_.record(given, wanted_ns, now_ns);
+        }
+        withdrawable_ = true;
+        return given;
+    }
+
+    /// next(@p wanted_ns, @p now_ns) kept inside the window: untimed and
+    /// unordered where send_untimed sends a frame with no wanted time or
+    /// reading at once; past the horizon withdrawn, counted and untimed
+    /// (outside); late at the commit with send_untimed, ordered but untimed.
+    [[nodiscard]] auto stamp(std::uint64_t const wanted_ns, std::uint64_t const now_ns) noexcept -> LaunchStamp
+    {
+        if (window_.send_untimed && (wanted_ns == 0 || now_ns == 0)) {
+            withdrawable_ = false;
+            return {};
+        }
+        std::uint64_t const given = next(wanted_ns, now_ns);
+        if (now_ns == 0 || given == 0) {
+            return {.time_ns = given, .ordered = true};
+        }
+        return windowed(given, now_ns);
+    }
+
+    /// The frame last timed was never committed: removed from the order and
+    /// the kick check. Nothing after a stamp that was not ordered; safe to
+    /// call twice.
+    auto withdraw() noexcept -> void
+    {
+        if (std::exchange(withdrawable_, false)) {
+            order_.withdraw();
+            kick_check_.withdraw();
+        }
+    }
+
+    /// After a TX @p kick: accepted, with a frame held, @p clock (a nullable
+    /// callable, see phc_now_ns()) is read once and the frames late by it
+    /// counted (LaunchKickCheck::kicked()); refused, the frames wait for the
+    /// next; busy_polled, they are forgotten uncounted.
+    template <typename Clock>
+    auto kicked(LaunchKick const kick, Clock const& clock) noexcept -> void
+    {
+        if (kick == LaunchKick::busy_polled) {
+            kick_check_.forget();
+            return;
+        }
+        if (kick == LaunchKick::accepted && kick_check_.holding()) {
+            kick_check_.kicked(phc_now_ns(clock));
+        }
+    }
+
+    /// Forget the frames held, uncounted: they were handed over by no kick
+    /// this caller made.
+    auto forget() noexcept -> void { kick_check_.forget(); }
+
+    /// The ordering's counters.
+    [[nodiscard]] auto order() const noexcept -> LaunchOrder const& { return order_; }
+    /// The kick check's counters (none unless late at the kick is checked).
+    [[nodiscard]] auto kick_check() const noexcept -> LaunchKickCheck const& { return kick_check_; }
+    /// Frames whose time lay past the window's horizon.
+    [[nodiscard]] auto out_of_window() const noexcept -> std::uint64_t { return out_of_window_.load(std::memory_order_relaxed); }
+
+    /// Zero every counter, keeping the ordering and the frames held. Any
+    /// thread.
+    auto reset() noexcept -> void
+    {
+        order_.reset();
+        kick_check_.reset();
+        out_of_window_.store(0, std::memory_order_relaxed);
+    }
+
+  private:
+    /// @p given against the window at @p now_ns.
+    [[nodiscard]] auto windowed(std::uint64_t const given, std::uint64_t const now_ns) noexcept -> LaunchStamp
+    {
+        if (window_.horizon_ns != 0 && given > now_ns + window_.horizon_ns) {
+            withdraw();  // its time holds back no later frame
+            out_of_window_.fetch_add(1, std::memory_order_relaxed);
+            return {.outside = true};
+        }
+        bool const late = given < now_ns && window_.send_untimed;  // counted late by the order
+        return {.time_ns = late ? 0 : given, .ordered = true};
+    }
+
+    LaunchOrder order_;
+    LaunchKickCheck kick_check_;
+    LaunchWindow window_{};
+    bool late_at_kick_{false};
+    bool withdrawable_{false};  ///< the last stamp is in the order: withdraw() removes it
+    std::atomic<std::uint64_t> out_of_window_{0};
 };
 
 }  // namespace statusbar::net
