@@ -265,6 +265,34 @@ auto driver_name(std::string_view const interface_name) -> StatusValue<std::stri
     return success(std::string{info.driver, ::strnlen(info.driver, sizeof(info.driver))});
 }
 
+auto parse_active_fec(uint32_t const active_fec) noexcept -> LinkFec
+{
+    switch (active_fec) {
+        case ETHTOOL_FEC_NONE:
+            return LinkFec::none;
+        case ETHTOOL_FEC_OFF:
+            return LinkFec::off;
+        case ETHTOOL_FEC_RS:
+            return LinkFec::rs;
+        case ETHTOOL_FEC_BASER:
+            return LinkFec::baser;
+        case ETHTOOL_FEC_LLRS:
+            return LinkFec::llrs;
+        default:
+            return LinkFec::unknown;
+    }
+}
+
+auto link_fec(std::string_view const interface_name) -> StatusValue<LinkFec>
+{
+    ethtool_fecparam fec{};
+    fec.cmd = ETHTOOL_GFECPARAM;
+    if (auto status = info_ethtool_ioctl(interface_name, fec); !status) {
+        return forward_failure(status);
+    }
+    return success(parse_active_fec(fec.active_fec));
+}
+
 auto tx_queue_count(std::string_view const interface_name) -> StatusValue<uint16_t>
 {
     if (auto status = validate_name(interface_name); !status) {
