@@ -5,6 +5,7 @@
 
 #include "statusbar/test/test.hpp"
 
+#include <array>
 #include <cstdint>
 #include <functional>
 
@@ -536,6 +537,193 @@ TEST(launch_kick_check, forgotten_frames_are_not_counted_late)
     check.withdraw();  // nothing held since the forget: nothing to withdraw
     check.kicked(T + 200'000);
     EXPECT_EQ(check.kicked_late(), std::uint64_t{0});
+}
+
+// A stamper with no window and no kick check gives the times a bare order does, frame for frame: equal times, a
+// short and a long hold, an untimed frame, an unclocked timed and untimed frame, a backward clock step and a late
+// frame after it, with the same counters.
+TEST(launch_stamper, without_a_window_or_kick_check_it_stamps_as_the_order_does)
+{
+    constexpr std::uint64_t BACK = T - 2'000'000'000;  // the clock stepped back two seconds
+    struct Commit
+    {
+        std::uint64_t wanted_ns;
+        std::uint64_t now_ns;
+    };
+    constexpr std::array<Commit, 11> sequence{{
+        {.wanted_ns = T + 500'000, .now_ns = T},
+        {.wanted_ns = T + 500'000, .now_ns = T},  // equal: neither held nor counted
+        {.wanted_ns = T + 400'000, .now_ns = T},  // held under a packet: not counted
+        {.wanted_ns = T + 100'000, .now_ns = T},  // held over a packet: counted
+        {.wanted_ns = 0, .now_ns = T},            // untimed: now, held
+        {.wanted_ns = T + 300'000, .now_ns = 0},  // unclocked, timed before the last: held, not counted
+        {.wanted_ns = 0, .now_ns = 0},            // unclocked and untimed
+        {.wanted_ns = BACK + 100'000, .now_ns = BACK},
+        {.wanted_ns = BACK + 100'000, .now_ns = BACK},
+        {.wanted_ns = BACK - 50'000, .now_ns = BACK},  // late
+        {.wanted_ns = BACK + 200'000, .now_ns = BACK},
+    }};
+    LaunchOrder order;
+    LaunchStamper stamper;
+    std::array<std::uint64_t, sequence.size()> given{};
+    for (std::size_t i = 0; i < sequence.size(); ++i) {
+        auto const stamp = stamper.stamp(sequence[i].wanted_ns, sequence[i].now_ns);
+        given[i] = order.next(sequence[i].wanted_ns, sequence[i].now_ns);
+        EXPECT_EQ(stamp.time_ns, given[i]);
+        EXPECT_TRUE(stamp.ordered);
+        EXPECT_FALSE(stamp.outside);
+    }
+    EXPECT_EQ(given[5], T + 500'000);  // the unclocked frame held at the last time given
+    EXPECT_EQ(stamper.order().clamped(), order.clamped());
+    EXPECT_EQ(stamper.order().max_clamp_ns(), order.max_clamp_ns());
+    EXPECT_EQ(stamper.order().steps(), order.steps());
+    EXPECT_EQ(stamper.order().launched_late(), order.launched_late());
+    EXPECT_EQ(stamper.order().max_late_ns(), order.max_late_ns());
+    EXPECT_EQ(order.steps(), std::uint64_t{1});
+    EXPECT_EQ(order.launched_late(), std::uint64_t{1});
+    EXPECT_EQ(order.clamped(), std::uint64_t{3});
+    EXPECT_EQ(stamper.out_of_window(), std::uint64_t{0});
+}
+
+// Off by default, the kick check holds nothing, so a late kick counts nothing and reads no clock.
+TEST(launch_stamper, a_kick_is_checked_only_with_late_at_kick)
+{
+    LaunchStamper stamper;
+    int reads = 0;
+    auto const clock = [&reads] {
+        ++reads;
+        return static_cast<std::int64_t>(T + 300'000);
+    };
+    (void)stamper.stamp(T + 200'000, T);
+    stamper.kicked(LaunchKick::accepted, clock);
+    EXPECT_EQ(reads, 0);
+    EXPECT_EQ(stamper.kick_check().kicked_late(), std::uint64_t{0});
+    stamper.set_late_at_kick(true);
+    (void)stamper.stamp(T + 400'000, T + 100'000);
+    stamper.kicked(LaunchKick::accepted, clock);
+    EXPECT_EQ(reads, 1);
+    EXPECT_EQ(stamper.kick_check().kicked_late(), std::uint64_t{0});  // on time at the kick
+    (void)stamper.stamp(T + 450'000, T + 100'000);
+    stamper.kicked(LaunchKick::accepted, [&reads] {
+        ++reads;
+        return static_cast<std::int64_t>(T + 500'000);
+    });
+    EXPECT_EQ(reads, 2);
+    EXPECT_EQ(stamper.kick_check().kicked_late(), std::uint64_t{1});
+    EXPECT_EQ(stamper.kick_check().max_kicked_late_ns(), std::uint64_t{50'000});
+}
+
+// The clock is read once after an accepted kick with a frame held, never after a refused one.
+TEST(launch_stamper, the_clock_is_read_once_per_accepted_kick_with_a_frame_held)
+{
+    LaunchStamper stamper;
+    stamper.set_late_at_kick(true);
+    int reads = 0;
+    auto const clock = [&reads] {
+        ++reads;
+        return static_cast<std::int64_t>(T + 300'000);
+    };
+    stamper.kicked(LaunchKick::accepted, clock);
+    EXPECT_EQ(reads, 0);  // nothing held
+    (void)stamper.stamp(T + 200'000, T);
+    (void)stamper.stamp(T + 250'000, T);
+    stamper.kicked(LaunchKick::refused, clock);
+    EXPECT_EQ(reads, 0);  // refused: the frames wait for the next kick
+    stamper.kicked(LaunchKick::accepted, clock);
+    EXPECT_EQ(reads, 1);
+    EXPECT_EQ(stamper.kick_check().kicked_late(), std::uint64_t{2});
+}
+
+// A busy-polled zero-copy queue's frames are forgotten, uncounted and unread.
+TEST(launch_stamper, a_busy_polled_queue_forgets_its_frames)
+{
+    LaunchStamper stamper;
+    stamper.set_late_at_kick(true);
+    int reads = 0;
+    (void)stamper.stamp(T + 200'000, T);
+    stamper.kicked(LaunchKick::busy_polled, [&reads] {
+        ++reads;
+        return static_cast<std::int64_t>(T + 300'000);
+    });
+    EXPECT_EQ(reads, 0);
+    EXPECT_FALSE(stamper.kick_check().holding());
+    EXPECT_EQ(stamper.kick_check().kicked_late(), std::uint64_t{0});
+}
+
+// A withdrawn frame leaves neither the order nor the kick check holding it.
+TEST(launch_stamper, a_withdrawn_frame_holds_back_nothing_and_is_not_checked)
+{
+    LaunchStamper stamper;
+    stamper.set_late_at_kick(true);
+    (void)stamper.stamp(T + 900'000, T);
+    stamper.withdraw();
+    EXPECT_FALSE(stamper.kick_check().holding());
+    EXPECT_EQ(stamper.stamp(T + 200'000, T).time_ns, T + 200'000);
+    EXPECT_EQ(stamper.order().clamped(), std::uint64_t{0});
+}
+
+// Past the horizon a frame is untimed, counted and out of the order: the next is not held behind it.
+TEST(launch_stamper, a_time_past_the_horizon_is_untimed_counted_and_withdrawn)
+{
+    LaunchStamper stamper;
+    stamper.set_late_at_kick(true);
+    stamper.set_window({.horizon_ns = 1'000'000});
+    auto const far = stamper.stamp(T + 2'000'000, T);
+    EXPECT_TRUE(far.outside);
+    EXPECT_FALSE(far.ordered);
+    EXPECT_EQ(far.time_ns, std::uint64_t{0});
+    EXPECT_EQ(stamper.out_of_window(), std::uint64_t{1});
+    EXPECT_FALSE(stamper.kick_check().holding());
+    EXPECT_EQ(stamper.stamp(T + 500'000, T).time_ns, T + 500'000);
+    EXPECT_EQ(stamper.stamp(T + 1'000'000, T).time_ns, T + 1'000'000);  // at the horizon: inside
+}
+
+// With send_untimed, a frame with no wanted time or reading, or late at its commit, goes untimed.
+TEST(launch_stamper, send_untimed_sends_untimed_and_late_frames_untimed)
+{
+    LaunchStamper stamper;
+    stamper.set_window({.send_untimed = true});
+    auto const untimed = stamper.stamp(0, T);
+    EXPECT_EQ(untimed.time_ns, std::uint64_t{0});
+    EXPECT_FALSE(untimed.ordered);
+    EXPECT_FALSE(stamper.stamp(T + 100'000, 0).ordered);
+    auto const late = stamper.stamp(T - 10'000, T);
+    EXPECT_EQ(late.time_ns, std::uint64_t{0});
+    EXPECT_TRUE(late.ordered);
+    EXPECT_EQ(stamper.order().launched_late(), std::uint64_t{1});
+    EXPECT_EQ(stamper.stamp(T + 100'000, T).time_ns, T + 100'000);
+}
+
+// A withdraw after a stamp the window left out of the order leaves the frame before it in place.
+TEST(launch_stamper, a_withdraw_after_an_unordered_stamp_leaves_the_last_frame)
+{
+    LaunchStamper stamper;
+    stamper.set_late_at_kick(true);
+    stamper.set_window({.horizon_ns = 1'000'000, .send_untimed = true});
+    EXPECT_EQ(stamper.stamp(T + 500'000, T).time_ns, T + 500'000);
+    EXPECT_FALSE(stamper.stamp(0, T).ordered);
+    stamper.withdraw();
+    EXPECT_TRUE(stamper.kick_check().holding());
+    EXPECT_EQ(stamper.stamp(T + 100'000, T).time_ns, T + 500'000);  // still held at the committed frame's time
+    EXPECT_TRUE(stamper.stamp(T + 3'000'000, T).outside);
+    stamper.withdraw();
+    EXPECT_EQ(stamper.stamp(T + 200'000, T).time_ns, T + 500'000);
+}
+
+// reset() zeroes the window's count with the order's and the kick check's.
+TEST(launch_stamper, reset_clears_every_counter)
+{
+    LaunchStamper stamper;
+    stamper.set_late_at_kick(true);
+    stamper.set_window({.horizon_ns = 1'000'000});
+    (void)stamper.stamp(T + 2'000'000, T);
+    (void)stamper.stamp(T - 10'000, T);
+    (void)stamper.stamp(T + 200'000, T);
+    stamper.kicked(LaunchKick::accepted, [] { return static_cast<std::int64_t>(T + 300'000); });
+    stamper.reset();
+    EXPECT_EQ(stamper.out_of_window(), std::uint64_t{0});
+    EXPECT_EQ(stamper.order().launched_late(), std::uint64_t{0});
+    EXPECT_EQ(stamper.kick_check().kicked_late(), std::uint64_t{0});
 }
 
 TEST_MAIN(statusbar_net, net_launch_order_test)
