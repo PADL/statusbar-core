@@ -169,6 +169,23 @@ TEST(any_ethernet_port, a_test_port_counts_flushes_and_cycles_and_can_refuse_com
     EXPECT_EQ(test->tx_pending(), size_t{1});
 }
 
+// The pin path reaches the xdp backend: one outside bpffs is refused as
+// such, before the interface is looked up or anything is attached.
+TEST(any_ethernet_port, the_xdp_backend_accepts_the_pin_path)
+{
+    AnyEthernetPort port;
+    auto const opened = port.open(
+        EthernetBackend::xdp,
+        AnyEthernetPortConfig{.interface_name = "lo", .ethertype = 0x22F0, .xdp_pin_path = "/tmp/statusbar-not-bpffs/lo"});
+    EXPECT_FALSE(opened.has_value());
+#if defined(__linux__) && defined(HAVE_XDP)
+    if (!opened) {
+        EXPECT_TRUE(opened.error() == XdpError::invalid_pin_path);
+    }
+#endif
+    EXPECT_FALSE(port.valid());
+}
+
 // The one port config stands for a config per backend, and a caller that
 // opens a backend itself gets the same translation the port applies.
 TEST(any_ethernet_port, the_backend_configs_follow_the_one_port_config)
