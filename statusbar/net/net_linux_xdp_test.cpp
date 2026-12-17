@@ -21,7 +21,6 @@ static auto stats_through_an_incomplete_type(statusbar::net::XdpSocketStats cons
 #    include "statusbar/net/net.hpp"
 #    include "statusbar/status/status.hpp"
 
-#    include <poll.h>
 #    include <unistd.h>
 
 #    include <array>
@@ -221,6 +220,7 @@ TEST(xdp_umem_geometry, the_default_geometry_is_valid_on_every_page_size)
     EXPECT_TRUE(detail::umem_geometry_is_valid(config.umem_frame_size, config.umem_headroom, 4096));
     EXPECT_TRUE(detail::umem_geometry_is_valid(config.umem_frame_size, config.umem_headroom, 16384));
 }
+
 
 TEST(xdp_config, default_values)
 {
@@ -1270,6 +1270,10 @@ TEST(xdp_bind_retry, a_fresh_context_has_waited_for_nothing)
 
 #        include <net/if.h>
 
+
+
+
+
 //
 // pinnable(): the three ways pinning can be unavailable, told apart
 //
@@ -1324,6 +1328,7 @@ TEST(xdp_pinnable, a_path_in_a_mounted_bpffs_is_accepted_without_privilege)
     // Nothing was created on the way through.
     EXPECT_TRUE(::access(path.c_str(), F_OK) != 0 || getuid() == 0);
 }
+
 
 TEST(xdp_owner, a_path_that_could_not_hold_a_pin_is_refused)
 {
@@ -1410,6 +1415,7 @@ TEST(xdp_open, a_pin_path_outside_bpffs_is_refused_before_any_syscall)
     }
 }
 
+
 //
 // kernel_stats_from - the mapping, with no socket at all
 //
@@ -1462,6 +1468,28 @@ TEST(xdp_kernel_stats, reading_a_closed_descriptor_fails)
 
 #        include <cstdlib>
 
+// Helper: create veth pair (requires root)
+static bool create_veth_pair(char const* name_a, char const* name_b)
+{
+    char cmd[256];
+    snprintf(
+        cmd,
+        sizeof(cmd),
+        "ip link add %s type veth peer name %s && "
+        "ip link set %s up && ip link set %s up",
+        name_a,
+        name_b,
+        name_a,
+        name_b);
+    return system(cmd) == 0;
+}
+
+static void destroy_veth_pair(char const* name_a)
+{
+    char cmd[128];
+    snprintf(cmd, sizeof(cmd), "ip link del %s 2>/dev/null", name_a);
+    (void)system(cmd);
+}
 
 /// True when the kernel exempts this process's locked memory from RLIMIT_MEMLOCK, which is
 /// CAP_IPC_LOCK in the initial user namespace (a container's root holds it only in its own).
@@ -1572,9 +1600,307 @@ static bool rewrite_pinned_identity(std::string_view pin_path, XdpPinIdentity co
 
 #        include <sys/wait.h>
 
+namespace {
+
+constexpr size_t PROBE_FRAME_SIZE = 2048;
+constexpr size_t PROBE_FRAME_COUNT = 64;
+constexpr size_t PROBE_RING_SIZE = 64;
+constexpr size_t PROBE_FRAME_LENGTH = 60;
+
+// Write a uid/gid map for the new user namespace, so the child is root in it.
+auto write_own_map(char const* path, char const* line) -> bool
+{
+    FILE* f = ::fopen(path, "we");
+    if (f == nullptr) {
+        return false;
+    }
+    bool const wrote = ::fputs(line, f) >= 0;
+    return ::fclose(f) == 0 && wrote;
+}
+
+auto enter_private_namespaces() -> bool
+{
+    // The maps name the caller's own id, not a literal: without CAP_SETUID
+    // outside the namespace that is the only mapping the kernel will accept,
+    // and hardcoding one makes the test skip for every other uid - including
+    // root, which is how this was caught.
+    std::array<char, 32> uid_line{};
+    std::array<char, 32> gid_line{};
+    (void)std::snprintf(uid_line.data(), uid_line.size(), "0 %u 1", static_cast<unsigned>(::getuid()));
+    (void)std::snprintf(gid_line.data(), gid_line.size(), "0 %u 1", static_cast<unsigned>(::getgid()));
+
+    if (::unshare(CLONE_NEWUSER | CLONE_NEWNET) != 0) {
+        return false;
+    }
+    // setgroups must be denied before the gid map may be written.
+    (void)write_own_map("/proc/self/setgroups", "deny");
+    return write_own_map("/proc/self/uid_map", uid_line.data()) && write_own_map("/proc/self/gid_map", gid_line.data());
+}
+
+// Bring a device up with no help from a shell.
+auto bring_up(char const* device) -> bool
+{
+    int const control = ::socket(AF_INET, SOCK_DGRAM, 0);
+    if (control < 0) {
+        return false;
+    }
+    auto const closer = detail::scopeguard([control] { ::close(control); });
+    ifreq request{};
+    (void)std::snprintf(request.ifr_name, sizeof(request.ifr_name), "%s", device);
+    if (::ioctl(control, SIOCGIFFLAGS, &request) < 0) {
+        return false;
+    }
+    request.ifr_flags = static_cast<short>(request.ifr_flags | IFF_UP);
+    return ::ioctl(control, SIOCSIFFLAGS, &request) == 0;
+}
+
+// Everything a child reports back. POD so it crosses the pipe as bytes.
+struct ProbeReport
+{
+    bool entered{false};
+    bool link_up{false};
+    bool umem_created{false};
+    bool socket_bound{false};
+    bool fresh_read{false};
+    bool bad_desc_submitted{false};
+    bool kick_succeeded{false};
+    bool after_read{false};
+    uint64_t counters_reported{0};
+    uint64_t fresh_tx_invalid{0};
+    uint64_t fresh_sum{0};
+    uint64_t after_tx_invalid{0};
+};
+
+// Build a transmit-only AF_XDP socket on the namespace's loopback, submit one
+// descriptor addressed past the end of the UMEM, kick it, and report the
+// counters either side. Runs as the child of fork(), inside its own
+// namespaces.
+void probe_tx_invalid(ProbeReport& out)
+{
+    out.entered = enter_private_namespaces();
+    if (!out.entered) {
+        return;
+    }
+    if (!bring_up("lo")) {
+        return;
+    }
+    out.link_up = true;
+
+    // The kernel refuses a UMEM whose area is not page-aligned, so this cannot
+    // be a plain vector. aligned_alloc wants the size to be a multiple of the
+    // alignment, which a whole number of frames is on any page size that
+    // divides the region.
+    size_t const area_size = PROBE_FRAME_SIZE * PROBE_FRAME_COUNT;
+    auto const page_size = static_cast<size_t>(::getpagesize());
+    std::unique_ptr<void, decltype(&std::free)> const area{std::aligned_alloc(page_size, area_size), &std::free};
+    if (!area) {
+        return;
+    }
+    std::memset(area.get(), 0, area_size);
+
+    xsk_umem* umem = nullptr;
+    xsk_ring_prod fill{};
+    xsk_ring_cons comp{};
+    xsk_umem_config const umem_config{
+        .fill_size = PROBE_RING_SIZE,
+        .comp_size = PROBE_RING_SIZE,
+        .frame_size = PROBE_FRAME_SIZE,
+        .frame_headroom = 0,
+        .flags = 0,
+    };
+    if (xsk_umem__create(&umem, area.get(), area_size, &fill, &comp, &umem_config) != 0) {
+        return;
+    }
+    out.umem_created = true;
+
+    xsk_socket* xsk = nullptr;
+    xsk_ring_prod tx{};
+    xsk_socket_config const socket_config{
+        .rx_size = PROBE_RING_SIZE,
+        .tx_size = PROBE_RING_SIZE,
+        .libbpf_flags = XSK_LIBBPF_FLAGS__INHIBIT_PROG_LOAD,
+        .xdp_flags = 0,
+        .bind_flags = XDP_COPY,
+    };
+    if (xsk_socket__create(&xsk, "lo", 0, umem, nullptr, &tx, &socket_config) != 0) {
+        xsk_umem__delete(umem);
+        return;
+    }
+    out.socket_bound = true;
+    int const fd = xsk_socket__fd(xsk);
+
+    if (auto const fresh = detail::read_xdp_kernel_stats(fd); fresh.has_value()) {
+        out.fresh_read = true;
+        out.counters_reported = fresh->counters_reported;
+        out.fresh_tx_invalid = fresh->tx_invalid_descs;
+        out.fresh_sum = fresh->rx_dropped + fresh->rx_invalid_descs + fresh->tx_invalid_descs + fresh->rx_ring_full +
+            fresh->rx_fill_ring_empty_descs + fresh->tx_ring_empty_descs;
+    }
+
+    uint32_t index = 0;
+    if (xsk_ring_prod__reserve(&tx, 1, &index) == 1) {
+        xdp_desc* desc = xsk_ring_prod__tx_desc(&tx, index);
+        desc->addr = area_size + PROBE_FRAME_SIZE;  // past the end of the UMEM
+        desc->len = PROBE_FRAME_LENGTH;
+        desc->options = 0;
+        xsk_ring_prod__submit(&tx, 1);
+        out.bad_desc_submitted = true;
+        out.kick_succeeded = ::sendto(fd, nullptr, 0, MSG_DONTWAIT, nullptr, 0) == 0;
+    }
+
+    if (auto const after = detail::read_xdp_kernel_stats(fd); after.has_value()) {
+        out.after_read = true;
+        out.after_tx_invalid = after->tx_invalid_descs;
+    }
+
+    xsk_socket__delete(xsk);
+    xsk_umem__delete(umem);
+}
+
+// What a probe came back with, or why there is nothing to assert. The reason
+// is a string rather than a silent nullopt so the test body can hand it to
+// SKIP(): a test that stops running has to say so.
+struct ProbeOutcome
+{
+    std::optional<ProbeReport> report;
+    char const* skipped{nullptr};
+};
+
+// Run fill() in a forked child inside private namespaces and bring its report
+// back.
+auto run_probe(void (*fill)(ProbeReport&)) -> ProbeOutcome
+{
+    std::array<int, 2> pipe_fds{-1, -1};
+    if (::pipe(pipe_fds.data()) != 0) {
+        return ProbeOutcome{.skipped = "pipe() failed"};
+    }
+    pid_t const child = ::fork();
+    if (child < 0) {
+        ::close(pipe_fds[0]);
+        ::close(pipe_fds[1]);
+        return ProbeOutcome{.skipped = "fork() failed"};
+    }
+    if (child == 0) {
+        ::close(pipe_fds[0]);
+        ProbeReport report;
+        fill(report);
+        auto const* bytes = reinterpret_cast<uint8_t const*>(&report);
+        ssize_t const written = ::write(pipe_fds[1], bytes, sizeof(report));
+        ::close(pipe_fds[1]);
+        ::_exit(written == static_cast<ssize_t>(sizeof(report)) ? 0 : 1);
+    }
+    ::close(pipe_fds[1]);
+    ProbeReport report;
+    ssize_t const read_bytes = ::read(pipe_fds[0], &report, sizeof(report));
+    ::close(pipe_fds[0]);
+    int status = 0;
+    (void)::waitpid(child, &status, 0);
+    if (read_bytes != static_cast<ssize_t>(sizeof(report))) {
+        return ProbeOutcome{.skipped = "the child reported nothing"};
+    }
+    if (!report.entered) {
+        return ProbeOutcome{.skipped = "no user+network namespace available to this uid"};
+    }
+    if (!report.link_up) {
+        return ProbeOutcome{.skipped = "could not bring the namespace's loopback up"};
+    }
+    if (!report.umem_created) {
+        return ProbeOutcome{.skipped = "could not register a UMEM (RLIMIT_MEMLOCK?)"};
+    }
+    if (!report.socket_bound) {
+        return ProbeOutcome{.skipped = "could not bind a transmit-only AF_XDP socket to loopback"};
+    }
+    return ProbeOutcome{.report = report};
+}
+
+}  // namespace
+
+
+
 //
 // Multicast memberships
 //
+
+/// Whether the kernel lists @p hex_address on interface @p device: a line of
+/// /proc/net/dev_mcast reading "<ifindex> <device> <users> <global> <hex address>".
+auto lists_group(std::string const& device, std::string const& hex_address) -> bool
+{
+    std::ifstream table{"/proc/net/dev_mcast"};
+    std::string line;
+    while (std::getline(table, line)) {
+        if (line.find(" " + device + " ") != std::string::npos && line.find(hex_address) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Whether the kernel lists @p hex_address on the loopback interface.
+auto lo_lists_group(std::string const& hex_address) -> bool
+{
+    return lists_group("lo", hex_address);
+}
+
+
+
+/// A fresh veth pair "xdptest0"/"xdptest1", or the reason to skip.
+auto make_membership_veth() -> std::optional<char const*>
+{
+    if (getuid() != 0) {
+        return "needs root";
+    }
+    destroy_veth_pair("xdptest0");
+    if (!create_veth_pair("xdptest0", "xdptest1")) {
+        return "could not create a veth pair";
+    }
+    return std::nullopt;
+}
+
+/// Open @p ctx on "xdptest0".
+auto open_on_membership_veth(XdpContext& ctx) -> bool
+{
+    auto const rules = ClassifierRuleBuilder<32>{}.ethertype(0x22F0).vlan_tagged_any().result(flag::process).build();
+    return ctx.open({.interface_name = "xdptest0", .filter_rules = rules, .umem_frame_count = 64}).has_value();
+}
+
+// XdpContext's own join_multicast()/leave_multicast(): each join needs its own leave, and a
+// leave of a group the context does not hold succeeds and changes nothing.
+TEST(xdp_integration, a_contexts_joins_are_counted_and_an_unheld_leave_changes_nothing)
+{
+    if (auto const skip = make_membership_veth()) {
+        SKIP(*skip);
+    }
+    auto cleanup = detail::scopeguard([&] { destroy_veth_pair("xdptest0"); });
+    XdpContext ctx;
+    EXPECT_TRUE(open_on_membership_veth(ctx));
+    ieee::Eui48 const group{0x91, 0xE0, 0xF0, 0x00, 0xFE, 0x01};
+    ieee::Eui48 const other{0x91, 0xE0, 0xF0, 0x00, 0xFE, 0x02};
+    EXPECT_TRUE(ctx.join_multicast(group).has_value());
+    EXPECT_TRUE(ctx.join_multicast(group).has_value());
+    EXPECT_TRUE(ctx.leave_multicast(group).has_value());
+    EXPECT_TRUE(lists_group("xdptest0", "91e0f000fe01"));  // one of the two joins still stands
+    EXPECT_TRUE(ctx.leave_multicast(other).has_value());
+    EXPECT_TRUE(lists_group("xdptest0", "91e0f000fe01"));
+    EXPECT_TRUE(ctx.leave_multicast(group).has_value());
+    EXPECT_FALSE(lists_group("xdptest0", "91e0f000fe01"));
+}
+
+// XdpContext::close() drops the groups the context still holds.
+TEST(xdp_integration, a_contexts_close_drops_its_groups)
+{
+    if (auto const skip = make_membership_veth()) {
+        SKIP(*skip);
+    }
+    auto cleanup = detail::scopeguard([&] { destroy_veth_pair("xdptest0"); });
+    XdpContext ctx;
+    EXPECT_TRUE(open_on_membership_veth(ctx));
+    ieee::Eui48 const group{0x91, 0xE0, 0xF0, 0x00, 0xFE, 0x03};
+    EXPECT_TRUE(ctx.join_multicast(group).has_value());
+    EXPECT_TRUE(ctx.join_multicast(group).has_value());
+    EXPECT_TRUE(lists_group("xdptest0", "91e0f000fe03"));
+    ctx.close();
+    EXPECT_FALSE(lists_group("xdptest0", "91e0f000fe03"));
+}
 
 #    endif  // __linux__ && HAVE_XDP
 
