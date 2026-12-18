@@ -8,17 +8,13 @@
 /// kernel capped it. It may refuse any input; it may not crash or read out
 /// of bounds on one. ASan and UBSan are what the run looks for.
 ///
-/// Linux only, as the parser is: elsewhere the harness accepts every input
-/// and does nothing.
+/// Built on Linux only (net/CMakeLists.txt), as the parser is.
+
+#include "statusbar/net/net_vlan_link.hpp"
 
 #include <cstddef>
 #include <cstdint>
-
-#if defined(__linux__)
-
-#    include "statusbar/net/net_vlan_link.hpp"
-
-#    include <span>
+#include <span>
 
 namespace {
 std::uint8_t volatile g_sink = 0;
@@ -35,12 +31,3 @@ extern "C" int LLVMFuzzerTestOneInput(std::uint8_t const* data, std::size_t size
     }
     return 0;
 }
-
-#else
-
-extern "C" int LLVMFuzzerTestOneInput(std::uint8_t const* /*data*/, std::size_t /*size*/)
-{
-    return 0;
-}
-
-#endif  // __linux__

@@ -10,17 +10,13 @@
 /// any input; either may refuse it. ASan and UBSan are what the run looks
 /// for.
 ///
-/// Linux only, as the parsers are: elsewhere the harness accepts every
-/// input and does nothing.
+/// Built on Linux only (net/CMakeLists.txt), as the parsers are.
+
+#include "statusbar/net/net_tc_qdisc.hpp"
 
 #include <cstddef>
 #include <cstdint>
-
-#if defined(__linux__)
-
-#    include "statusbar/net/net_tc_qdisc.hpp"
-
-#    include <span>
+#include <span>
 
 namespace {
 
@@ -61,12 +57,3 @@ extern "C" int LLVMFuzzerTestOneInput(std::uint8_t const* data, std::size_t size
     }
     return 0;
 }
-
-#else
-
-extern "C" int LLVMFuzzerTestOneInput(std::uint8_t const* /*data*/, std::size_t /*size*/)
-{
-    return 0;
-}
-
-#endif  // __linux__
