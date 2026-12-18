@@ -107,15 +107,17 @@ statusbar_add_module(
   net_xdp_launch_time_functional_test.cpp)
 
 # The netlink reply parsers read kernel replies at offsets the replies
-# themselves state; the fuzzers feed them arbitrary bytes. The tc and VLAN
-# parsers are Linux only; the netlink framing builds everywhere, but fuzzing
-# runs where the kernel it frames for is.
+# themselves state, and the RX flow rule decoder reads whatever a driver put in
+# an ethtool_rx_flow_spec; the fuzzers feed them arbitrary bytes. The tc and
+# VLAN parsers and the RX flow decoder are Linux only; the netlink framing
+# builds everywhere, but fuzzing runs where the kernel it frames for is.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_core_fuzzer(${CMAKE_CURRENT_LIST_DIR}/net_netdev_features_fuzzer.cpp)
   add_core_fuzzer(${CMAKE_CURRENT_LIST_DIR}/net_dpll_fuzzer.cpp)
   add_core_fuzzer(${CMAKE_CURRENT_LIST_DIR}/net_netlink_fuzzer.cpp)
   add_core_fuzzer(${CMAKE_CURRENT_LIST_DIR}/net_tc_qdisc_fuzzer.cpp)
   add_core_fuzzer(${CMAKE_CURRENT_LIST_DIR}/net_vlan_link_fuzzer.cpp)
+  add_core_fuzzer(${CMAKE_CURRENT_LIST_DIR}/net_rx_flow_fuzzer.cpp)
 
   # linux/netdev.h spells its attributes and flags as enumerators, which the
   # preprocessor cannot test, so the two that arrived after the header - the

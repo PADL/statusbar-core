@@ -150,9 +150,10 @@ tests open real sockets and wait for real time; they build into their
 own binary and carry the ctest label `functional`. See
 [TEST_MODULE.md](docs/TEST_MODULE.md).
 
-The `net` module has five libFuzzer targets for the netlink reply
-parsers: `net_netlink_fuzzer`, `net_netdev_features_fuzzer`,
-`net_dpll_fuzzer`, `net_tc_qdisc_fuzzer` and `net_vlan_link_fuzzer`.
+The `net` module has six libFuzzer targets: five for the netlink reply
+parsers, `net_netlink_fuzzer`, `net_netdev_features_fuzzer`,
+`net_dpll_fuzzer`, `net_tc_qdisc_fuzzer` and `net_vlan_link_fuzzer`,
+and `net_rx_flow_fuzzer` for the ethtool RX flow rule decoder.
 They build on Linux with Clang, where `ENABLE_FUZZING` is on by default.
 `cmake --build build --target fuzz-smoke` runs each once;
 `fuzz-all` runs them longer against a corpus.

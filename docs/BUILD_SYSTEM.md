@@ -360,7 +360,8 @@ which find every `*_fuzzer` executable in the build tree:
 runs each for longer against a corpus kept under
 `<build>/fuzz/corpus/<fuzzer>/` (on macOS, which has no libFuzzer
 driver, a batch of random inputs under ASan and UBSan instead). Core's
-fuzzers are the five netlink parsers in `net`, built on Linux only.
+fuzzers are the five netlink parsers in `net` and its ethtool RX flow
+rule decoder, built on Linux only.
 
 ## `clang_tidy.cmake`
 
