@@ -7,7 +7,7 @@
 # standalone. module.cmake includes this file under the same COMMAND guard as
 # the sanitizer/coverage/fuzzing options, which is what gives every package (and
 # any dependent that reaches module.cmake through find_package( statusbar-core))
-# the same three knobs from one definition. Per-package dependency opt-outs
+# the same knobs from one definition. Per-package dependency opt-outs
 # (STATUSBAR_ENABLE_BPF, STATUSBAR_ENABLE_ALSA, ...) stay with their package:
 # they toggle one package's dependencies, not the build.
 
@@ -36,6 +36,22 @@ option(
   OFF)
 if(ENABLE_HARDENING)
   add_compile_definitions(STATUSBAR_HARDENED)
+endif()
+
+# The old forms: declarations that the next major release removes, each in an
+# #if STATUSBAR_HAS_DEPRECATED_API() region of its header and marked
+# STATUSBAR_DEPRECATED (statusbar/status/statusbar_deprecated.hpp). ON by
+# default, so a tree written against the release before still builds, and hears
+# of each use. OFF compiles the regions out: the build is the one the next major
+# release gives, and a use of an old form does not compile. What a use is while
+# the forms are there (a warning or an error) is the toolchain files'
+# ENABLE_DEPRECATIONS_AS_ERRORS, and the two are set apart.
+option(
+  ENABLE_DEPRECATED_API
+  "Declarations that the next major release removes are still there (OFF = compiled out)"
+  ON)
+if(NOT ENABLE_DEPRECATED_API)
+  add_compile_definitions(STATUSBAR_NO_DEPRECATED_API)
 endif()
 
 # PACKET_QDISC_BYPASS lowers stream-TX latency but makes egress INVISIBLE to

@@ -28,9 +28,9 @@ if(NOT STATUSBAR_AGGREGATE_BUILD)
 endif()
 
 # The whole-build switches (ENABLE_NO_EXCEPTIONS, ENABLE_HARDENING,
-# ENABLE_PACKET_QDISC_BYPASS) come from cmake/build_switches.cmake, declared
-# once by module.cmake at this build's widest scope — the umbrella's top level
-# under an aggregate, statusbar/ here.
+# ENABLE_DEPRECATED_API, ENABLE_PACKET_QDISC_BYPASS) come from
+# cmake/build_switches.cmake, declared once by module.cmake at this build's
+# widest scope — the umbrella's top level under an aggregate, statusbar/ here.
 
 add_subdirectory(statusbar)
 
@@ -130,6 +130,35 @@ add_test(
   NAME cmake_install_export
   COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/cmake/tests/run-install-export-tests.sh
           ${CMAKE_COMMAND} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/module.cmake)
+
+# What an old form (statusbar_deprecated.hpp) does to this build. The script is
+# told what the three options promise and tries it with the build's own flags,
+# and with the definition the old-forms switch really left on the modules.
+set(_statusbar_old_forms present)
+if(NOT ENABLE_DEPRECATED_API)
+  set(_statusbar_old_forms removed)
+endif()
+set(_statusbar_deprecations warning)
+if(ENABLE_DEPRECATIONS_AS_ERRORS)
+  set(_statusbar_deprecations error)
+endif()
+set(_statusbar_warnings warning)
+if(ENABLE_WARNINGS_AS_ERRORS)
+  set(_statusbar_warnings error)
+endif()
+separate_arguments(_statusbar_cxx_flags NATIVE_COMMAND "${CMAKE_CXX_FLAGS}")
+get_directory_property(
+  _statusbar_module_definitions DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/statusbar
+                                          COMPILE_DEFINITIONS)
+if("STATUSBAR_NO_DEPRECATED_API" IN_LIST _statusbar_module_definitions)
+  list(APPEND _statusbar_cxx_flags -DSTATUSBAR_NO_DEPRECATED_API)
+endif()
+add_test(
+  NAME cmake_deprecation
+  COMMAND
+    ${CMAKE_CURRENT_SOURCE_DIR}/cmake/tests/run-deprecation-tests.sh
+    ${CMAKE_CXX_COMPILER} ${CMAKE_CURRENT_SOURCE_DIR} ${_statusbar_old_forms}
+    ${_statusbar_deprecations} ${_statusbar_warnings} ${_statusbar_cxx_flags})
 
 # The gate that refuses a new use of a name on retiring-names.txt, tried in a
 # scratch repository. Skipped where there is no git to make one with.

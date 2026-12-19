@@ -79,6 +79,7 @@ Status configure(std::string_view port_str)
 - `statusbar/status/throw_or_abort.hpp` — `throw_or_abort()`, the one place an error value becomes a fatal failure.
 - `statusbar/status/catch_or_status.hpp` — `catch_or_status()` and `run_guarded()`, the way back from an exception to an error value.
 - `statusbar/status/statusbar_assert.hpp` — `STATUSBAR_ASSERT(expr)`, a checked precondition that is also an optimizer hint.
+- `statusbar/status/statusbar_deprecated.hpp` — what a declaration needs once a later release removes it: `STATUSBAR_HAS_DEPRECATED_API()` for the region it stands in, `STATUSBAR_DEPRECATED("use X")` for the mark, and the pair that allows a use in the tests of an old form. `BUILD_SYSTEM.md` (Deprecation) has the procedure and the two build switches.
 
 ## Exceptions and asserts
 

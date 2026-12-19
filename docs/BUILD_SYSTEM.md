@@ -109,6 +109,7 @@ automatic libc++/libstdc++ ABI-mismatch guard.
 |------------------------------|----------|--------|
 | `ENABLE_CLANG_TIDY`          | `OFF`    | Sets `CMAKE_CXX_CLANG_TIDY`, so clang-tidy runs in every compile. |
 | `ENABLE_WARNINGS_AS_ERRORS`  | `ON`     | Adds `-Werror`. Turn it off on a compiler other than the pinned one. |
+| `ENABLE_DEPRECATIONS_AS_ERRORS` | `OFF` | A use of a deprecated declaration, ours or any library's, is an error. `OFF` keeps it a warning under `-Werror` (`-Wno-error=deprecated-declarations`). See Deprecation, below. |
 | `ENABLE_AVX`                 | `ON`     | The AVX2/FMA baseline on x86 targets; no effect elsewhere. |
 | `ENABLE_STATIC_CXX_RUNTIME`  | `OFF`    | Links the C++ runtime statically into executables (`-static-libstdc++ -static-libgcc`), so a package does not depend on the target's libc++ or libstdc++. About 1.4 MB per executable. Executables only: every statusbar module is a static library. |
 | `STATUSBAR_STATIC_UNWINDLIB` | `libgcc` | With a static runtime on Linux, the unwinder passed as `--unwindlib=`: `libgcc` (what Debian's clang takes by itself) or `libunwind`, for a clang built with no libgcc. |
@@ -126,8 +127,8 @@ configure with a clear message on a GCC older than 15.
 It defaults to C++26 (`STATUSBAR_CXX_STANDARD`, `23` or `26`; the
 per-module `cxx_std_23` is a floor, not a ceiling). It drops
 `-stdlib=libc++` and `--rtlib=compiler-rt`, and has the same
-`ENABLE_WARNINGS_AS_ERRORS`, `ENABLE_AVX` and `ENABLE_STATIC_CXX_RUNTIME`
-options. GCC has no `-fsanitize=fuzzer` and no LLVM source-based
+`ENABLE_WARNINGS_AS_ERRORS`, `ENABLE_DEPRECATIONS_AS_ERRORS`,
+`ENABLE_AVX` and `ENABLE_STATIC_CXX_RUNTIME` options. GCC has no `-fsanitize=fuzzer` and no LLVM source-based
 coverage, so `ENABLE_FUZZING` and `ENABLE_COVERAGE` are refused at
 configure time. The XDP filter object is still compiled with
 `clang -target bpf`, so a GCC build needs clang installed for that one
@@ -154,6 +155,7 @@ the file.
 |---|---|---|
 | `ENABLE_NO_EXCEPTIONS` | `OFF` | Builds the libraries and tools with `-fno-exceptions`. Error paths go through `throw_or_abort()` (see [STATUS_MODULE.md](STATUS_MODULE.md)), which logs and calls `std::terminate()` instead. The unit-test and functional-test binaries are not built, as their assertions need exceptions. |
 | `ENABLE_HARDENING` | `OFF` | Defines `STATUSBAR_HARDENED`, so `STATUSBAR_ASSERT()` traps on a violated precondition in every build type instead of becoming `[[assume]]` in release. |
+| `ENABLE_DEPRECATED_API` | `ON` | The declarations that the next major release removes are in the build, each marked. `OFF` defines `STATUSBAR_NO_DEPRECATED_API` and compiles them out: the build the next major release gives. See Deprecation, below. |
 | `ENABLE_PACKET_QDISC_BYPASS` | `ON` | Opted-in raw TX sockets use `PACKET_QDISC_BYPASS`, which lowers stream TX latency and hides that egress from local capture. `OFF` defines `STATUSBAR_NO_QDISC_BYPASS`: all TX goes through the qdisc layer, and `RawnetContext` sockets open promiscuous, for a node that captures or monitors its own traffic. |
 
 Core's own top-level `CMakeLists.txt` adds two dependency opt-outs:
@@ -488,6 +490,80 @@ blocks, or fails when `STATUSBAR_BLOCK_STATEMENTS_STRICT=1`; build the
 `statusbar-tidy-block-statements` target again. As for the block rule,
 the gate first runs the check on a cast it has to report and fails if
 nothing comes back.
+
+## Deprecation
+
+A declaration that a later release removes goes through three states.
+
+1. **Its replacement lands, and our own code still calls it.** It cannot
+   be marked yet: every one of our callers would be reported. Its name
+   goes on `retiring-names.txt`, and the gate below refuses a change
+   that adds a use.
+2. **Nothing of ours calls it.** It moves into a region of its header
+   and is marked (`statusbar/status/statusbar_deprecated.hpp`):
+
+   ```cpp
+   #if STATUSBAR_HAS_DEPRECATED_API()
+   STATUSBAR_ALLOW_DEPRECATED_BEGIN
+   STATUSBAR_DEPRECATED("use new_function()") auto old_function() -> int;
+   struct STATUSBAR_DEPRECATED("use NewType") OldType {};
+   STATUSBAR_ALLOW_DEPRECATED_END
+   #endif
+   ```
+
+   Its tests go in a region too, with their uses between the same pair.
+   An old form defined in a `.cpp` has its definition in a region there.
+3. **The next major release deletes the regions.**
+
+Two switches say what an old form does to a build, and neither depends
+on the other.
+
+| | `ENABLE_DEPRECATED_API=ON` (default) | `ENABLE_DEPRECATED_API=OFF` |
+|---|---|---|
+| a file that has moved to the new forms | builds, hears nothing | builds, hears nothing |
+| a use of an old form of ours | compiles; reported with the text of the mark | does not compile: the name is not declared |
+| a use of what another library deprecates | as the second switch says | as the second switch says |
+
+The second switch, `ENABLE_DEPRECATIONS_AS_ERRORS`, is about the
+compiler's group `-Wdeprecated-declarations`, which holds our marks, the
+standard library's and every other library's alike; no flag tells them
+apart. `OFF` (the default) keeps the group a warning where every other
+warning is an error. `ON` makes it an error.
+
+So:
+
+- **Both at their defaults** is for a tree written against the release
+  before: it builds, and the compiler says where it has to move and to
+  what.
+- **`ENABLE_DEPRECATED_API=OFF`** is for a tree that has moved and means
+  to stay moved. Our old forms cannot be used, and what other libraries
+  deprecate is treated as the second switch says: left `OFF`, only ours
+  are errors; turned `ON` as well, the build is as strict as plain
+  `-Werror`. It is also the build the next major release gives, so a
+  tree that builds this way needs no change for the removal.
+
+With the old forms out, the error for a use names the old form and not
+its replacement. The build with them in says what to use instead, and so
+does the release's table of old and new.
+
+Every package of one build takes the same value: the definition is set
+once for the whole build. A library built with the old forms out has no
+old form in it, so what links against an installed copy is built the
+same way.
+
+Three mistakes stop a build instead of passing quietly:
+
+- a region in a file that has not included the header, or with the name
+  of its test misspelt, is an error of the preprocessor
+  (`STATUSBAR_HAS_DEPRECATED_API()` is called, with the parentheses);
+- a mark outside a region is an error in a build without the old forms:
+  its declaration would outlive the removal;
+- one old form that uses another, in a region without the allow pair, is
+  reported by GCC to every file that includes the header, and under
+  `ENABLE_DEPRECATIONS_AS_ERRORS=ON` that is an error.
+
+`cmake/tests/run-deprecation-tests.sh` (the test `cmake_deprecation`)
+pins all of it with the build's own compiler, flags and definitions.
 
 ## The retiring-names gate
 

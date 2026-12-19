@@ -298,6 +298,22 @@ if(ENABLE_WARNINGS_AS_ERRORS)
   list(APPEND _STATUSBAR_CXX_FLAGS -Werror)
 endif()
 
+# A use of a deprecated declaration is a warning of the compiler's group
+# -Wdeprecated-declarations, whoever deprecated it: us (STATUSBAR_DEPRECATED),
+# the standard library or another library. The release that marks a declaration
+# of ours still has to build what was written against the release before it, so
+# the group stays a warning where every other warning is an error. ON makes it
+# an error, whatever ENABLE_WARNINGS_AS_ERRORS says. Whether our old forms are
+# in the build at all is another switch, ENABLE_DEPRECATED_API
+# (build_switches.cmake).
+option(ENABLE_DEPRECATIONS_AS_ERRORS
+       "A use of a deprecated declaration is an error" OFF)
+if(ENABLE_DEPRECATIONS_AS_ERRORS)
+  list(APPEND _STATUSBAR_CXX_FLAGS -Werror=deprecated-declarations)
+elseif(ENABLE_WARNINGS_AS_ERRORS)
+  list(APPEND _STATUSBAR_CXX_FLAGS -Wno-error=deprecated-declarations)
+endif()
+
 # Join collected lists and append to CMake's flag variables exactly once.
 list(JOIN _STATUSBAR_CXX_FLAGS " " _STATUSBAR_CXX_FLAGS_STR)
 if(_STATUSBAR_CXX_FLAGS_STR)
