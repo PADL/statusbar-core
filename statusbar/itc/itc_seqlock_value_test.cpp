@@ -58,6 +58,13 @@ TEST(seqlock_value, default_constructs_to_zero)
 // the threads are scheduled. With a fixed number of stores and no gate,
 // either side could run its whole loop before the other started, and the
 // test would then check nothing.
+//
+// A seqlock lets its writer starve its readers: a load that is overtaken by
+// the next store every time never returns. A writer that stored as fast as
+// it could did that to readers slowed by a sanitizer, and the test never
+// ended. So the writer stores again only after some reader has finished a
+// load. Each store still begins while the other readers are inside theirs,
+// and the test ends however fast either side is.
 TEST(seqlock_value, concurrent_readers_never_tear)
 {
     itc::SeqlockValue<Pair> v{Pair{.a = 0, .b = derive(0)}};
@@ -73,8 +80,12 @@ TEST(seqlock_value, concurrent_readers_never_tear)
         v.store(Pair{.a = i, .b = derive(i)});
         writer_started.store(true, std::memory_order_release);
         while (readers_done.load(std::memory_order_acquire) < k_readers) {
+            std::uint64_t const seen = reads.load(std::memory_order_acquire);
             ++i;
             v.store(Pair{.a = i, .b = derive(i)});
+            while ((reads.load(std::memory_order_acquire) == seen) && (readers_done.load(std::memory_order_acquire) < k_readers)) {
+                std::this_thread::yield();
+            }
         }
     });
 
