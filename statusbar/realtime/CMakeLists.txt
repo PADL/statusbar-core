@@ -29,6 +29,7 @@ statusbar_add_module(
   realtime_accuracy_limit_test.cpp
   realtime_base_test.cpp
   realtime_bounded_delta_test.cpp
+  realtime_clock_line_test.cpp
   realtime_clock_test.cpp
   realtime_monotonic_raw_line_test.cpp
   realtime_rate_reference_test.cpp
