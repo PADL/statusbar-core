@@ -12,6 +12,8 @@
 #include "statusbar/realtime/realtime_bounded_delta.hpp"
 #include "statusbar/realtime/realtime_clock.hpp"
 #include "statusbar/realtime/realtime_clock_line.hpp"
+#include "statusbar/realtime/realtime_clock_quality_tracker.hpp"
+#include "statusbar/realtime/realtime_clock_sample.hpp"
 #include "statusbar/realtime/realtime_monotonic_raw_line.hpp"
 #include "statusbar/realtime/realtime_scaled_rate.hpp"
 #include "statusbar/realtime/realtime_timer.hpp"
@@ -22,4 +24,3 @@
 #include "statusbar/realtime/realtime_timer_schedule.hpp"
 #include "statusbar/realtime/realtime_timing_sample_window.hpp"
 #include "statusbar/realtime/realtime_tripwire.hpp"
-#include "statusbar/realtime/realtime_utc_clock.hpp"

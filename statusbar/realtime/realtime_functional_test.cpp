@@ -125,19 +125,90 @@ TEST(monotonic_raw_tracker, sampling_the_clocks_gives_a_line_through_the_live_of
     EXPECT_TRUE(offset <= mono - raw_before + slack);
 }
 
-TEST(utc_sample, a_bounded_read_of_the_real_clocks_lies_between_two_reads_of_raw)
+TEST(clock_sample, a_bounded_read_of_the_real_clocks_lies_between_two_reads_of_raw)
 {
     // How well the clock is known is told, so the bound is this figure and
     // the bracket the read measured for itself: nothing here depends on load.
     ClockQuality const known{.synced_at = read_monotonic_raw(), .bound_at_sync = std::chrono::milliseconds{2}, .epoch = 1};
     auto const before = read_monotonic_raw();
-    UtcSample const sample = read_utc_bounded(known);
+    ClockSample<UtcClock> const sample = read_clock_sample(read_utc, known);
     auto const after = read_monotonic_raw();
 
-    EXPECT_TRUE(sample.raw >= before && sample.raw <= after);
-    EXPECT_TRUE(sample.utc.accuracy >= known.bound_at_sync);
-    EXPECT_TRUE(sample.utc.accuracy <= known.bound_at_sync + (after - before) + Nanoseconds{1});
-    EXPECT_EQ(sample.utc.epoch, uint64_t{1});
+    EXPECT_TRUE((sample.raw >= before) && (sample.raw <= after));
+    EXPECT_TRUE(sample.reading.accuracy >= known.bound_at_sync);
+    EXPECT_TRUE(sample.reading.accuracy <= (known.bound_at_sync + (after - before) + Nanoseconds{1}));
+    EXPECT_EQ(sample.reading.epoch, uint64_t{1});
+}
+
+TEST(clock_sample, the_best_of_several_real_reads_is_as_good_as_any_one_could_be)
+{
+    ClockQuality const known{.synced_at = read_monotonic_raw(), .bound_at_sync = std::chrono::milliseconds{2}, .epoch = 1};
+    auto const before = read_monotonic_raw();
+    ClockSample<UtcClock> const sample = read_clock_sample(read_utc, known, 5);
+    auto const after = read_monotonic_raw();
+
+    EXPECT_TRUE((sample.raw >= before) && (sample.raw <= after));
+    EXPECT_TRUE(sample.reading.accuracy >= known.bound_at_sync);
+    EXPECT_TRUE(sample.reading.accuracy <= (known.bound_at_sync + (after - before) + Nanoseconds{1}));
+}
+
+TEST(clock_sample, any_clock_with_a_read_function_can_be_sampled)
+{
+    ClockQuality const known{.synced_at = read_monotonic_raw(), .bound_at_sync = std::chrono::microseconds{5}, .epoch = 3};
+    auto const before = read_monotonic_raw();
+    ClockSample<MonotonicClock> const sample = read_clock_sample([]() noexcept { return read_monotonic(); }, known, 2);
+    auto const after = read_monotonic_raw();
+
+    EXPECT_TRUE((sample.raw >= before) && (sample.raw <= after));
+    EXPECT_TRUE(sample.reading.within(known.bound_at_sync + (after - before) + Nanoseconds{1}));
+    EXPECT_EQ(sample.reading.epoch, uint64_t{3});
+}
+
+TEST(raw_sample, a_value_that_is_not_a_clock_is_sampled_between_two_real_reads_of_raw)
+{
+    uint32_t reg = 7;
+    auto const before = read_monotonic_raw();
+    RawSample<uint32_t> const sample = read_raw_sample([&reg]() noexcept { return reg++; }, 3);
+    auto const after = read_monotonic_raw();
+
+    EXPECT_EQ(reg, uint32_t{10});
+    EXPECT_TRUE((sample.value >= 7) && (sample.value <= 9));
+    EXPECT_TRUE((sample.when.time >= before) && (sample.when.time <= after));
+    EXPECT_TRUE(sample.when.within((after - before) + Nanoseconds{1}));
+}
+
+// Whether this machine is synchronized, and what its clock does between two
+// reads, are not this test's business: it only checks that what the tracker
+// says agrees with itself.
+TEST(clock_quality_tracker, sampling_the_real_system_clock_gives_a_reading_that_agrees_with_itself)
+{
+    UtcClockQualityTracker tracker;
+    tracker.sample();
+    auto const quality = tracker.quality();
+    auto const now = tracker.read_bounded(2);
+
+    EXPECT_EQ(now.is_bounded(), quality.is_bounded());
+    if (quality.is_bounded()) {
+        EXPECT_TRUE(now.accuracy >= quality.bound_at_sync);
+    }
+    EXPECT_EQ(quality.epoch, uint64_t{0});
+}
+
+TEST(clock_quality_tracker, a_clock_with_given_reads_is_sampled_on_the_real_raw_clock)
+{
+    // CLOCK_MONOTONIC stands in for a clock some servo holds to 80 ns.
+    ClockQualityTracker<MonotonicClock> tracker{{.drift_bound_ppb = 10'000}};
+    auto const report = []() noexcept {
+        return ClockErrorReport{.synchronized = true, .max_error = Nanoseconds{80}, .estimated_error = Nanoseconds{20}};
+    };
+    auto const before = read_monotonic_raw();
+    tracker.sample(read_monotonic, report, 3);
+    auto const after = read_monotonic_raw();
+
+    EXPECT_TRUE(tracker.quality().is_bounded());
+    EXPECT_EQ(tracker.quality().bound_at_sync, Nanoseconds{80});
+    EXPECT_TRUE((tracker.quality().synced_at >= before) && (tracker.quality().synced_at <= after));
+    EXPECT_TRUE(tracker.read_bounded(read_monotonic).accuracy >= Nanoseconds{80});
 }
 
 TEST(realtime_timer_event, a_running_timer_tells_the_raw_instant_it_entered_the_callback)

@@ -427,18 +427,24 @@ by reading the two together.
 
 The operating system keeps a worst-case error for its clock, which the
 time daemon sets at each update. `read_system_clock_error()` returns it
-(`adjtimex` on Linux, `ntp_gettime` on macOS). Between updates the
+as a `ClockErrorReport` (`adjtimex` on Linux, `ntp_gettime` on macOS).
+Between updates the
 Linux kernel grows that figure at 500 ppm, which is the largest
 frequency correction it can apply and far looser than a real
 oscillator: one second without the time server costs 500 µs of claimed
 accuracy. (The tracker tells the kernel's own growth from an update by
-the time daemon by that figure. It is
-`UtcClockQualityTracker::Config::system_growth_per_second`, Linux's by
-default.)
+the time daemon by that figure. It is `Config::growth_per_second`,
+Linux's by default for the system clock.)
 
-`UtcClockQualityTracker` takes the system's figure at each update as the
+`ClockQualityTracker<Clock>` (`realtime_clock_quality_tracker.hpp`) is
+one tracker for every clock. It is told a reading of the clock, the RAW
+instant it belongs to, and a `ClockErrorReport` from whatever keeps the
+clock on its source. It takes the keeper's figure at each update as the
 bound at that instant and grows it at the drift the deployment
-configures:
+configures. `ClockReporting<Clock>` says how a clock's keeper behaves,
+and the system clock's is the one the library knows:
+`UtcClockQualityTracker` is `ClockQualityTracker<UtcClock>`, and it can
+do its own reading.
 
 ```cpp
 UtcClockQualityTracker utc_quality{
@@ -453,14 +459,66 @@ if (utc.within(Nanoseconds{3'000'000})) {
 }
 ```
 
-A read of the system clock has an error of its own: it took time, and
-the instant the reading belongs to lies somewhere in that time.
-`read_utc_bounded(quality)` reads RAW, the system clock and RAW again,
-and returns a `UtcSample`: the reading, paired with the RAW instant in
-the middle of the two, with half their distance added to the bound.
-That pair is what a line from RAW to UTC is anchored on.
-`utc_sample_between(before, utc, after, quality)` is the same
-arithmetic told its three readings.
+A clock held by something else, such as a hardware clock on a servo,
+has the same tracker and is given its two reads. A keeper that does not
+age its own figure (the default for a clock nobody described) vouches
+for it at every report, so each report it gives while synchronized is an
+update; it must report itself unsynchronized when it loses its source.
+
+```cpp
+ClockQualityTracker<GptpClock<0>> phc_quality{{.drift_bound_ppb = 10'000, .time_source = TimeSource::ptp}};
+
+phc_quality.sample(read_phc, read_servo_report, 3);    // the best of three bracketed reads
+BoundedTime<GptpClock<0>> const now = phc_quality.read_bounded(read_phc);
+```
+
+The reads are checked by type: a function that reads another clock does
+not compile there.
+
+A read of anything has an error of its own: it took time, and the
+instant the value belongs to lies somewhere in that time. A thread
+put aside in the middle of the read makes that time long. Two reads of
+RAW around the read measure it (`realtime_clock_sample.hpp`):
+
+- `raw_between(before, after)` is the bracket alone: a
+  `BoundedTime<MonotonicRawClock>` at the middle of the two reads, known
+  to half their distance. It says when anything between two RAW reads
+  happened: a clock read, a register latched, a frame handed over. An
+  interrupted thread shows as a wide accuracy and not as a time that is
+  quietly late.
+- `RawSample<Value>` is a value of any type with that instant: a
+  hardware timestamp register, a performance counter, a struct of
+  several. `raw_sample_between(before, value, after)` is told its three
+  readings. `read_raw_sample(read, tries)` makes them: with more than
+  one try the RAW read that ends one bracket begins the next, and the
+  value with the narrowest bracket is kept (`better_sample()`), so one
+  interrupted read costs nothing. The count of tries is the caller's and
+  fixed: nothing waits for a good one.
+  `take_raw_sample(read_raw, read, tries)` is the same loop with both
+  reads given by the caller, which is how its tests play it a list of
+  made-up readings.
+- `ClockSample<Clock>` is a `RawSample` of a clock's `time_point` with
+  how well the clock is known added: `clock_sample_of(sample, quality)`
+  gives the RAW instant, and the reading with half the bracket added to
+  the clock's own accuracy there. That pair is what a line from RAW to
+  the clock is anchored on. `clock_sample_between()`,
+  `take_clock_sample()` and `read_clock_sample(read, quality, tries)`
+  are the two steps in one, for any clock with a read function:
+  `read_utc` for the system clock, `read_monotonic`, or a PHC's.
+
+A caller that cannot use a wide sample refuses it with `within(limit)`.
+
+```cpp
+RawSample<uint32_t> const latched = read_raw_sample(read_timestamp_register, 3);
+if (latched.when.within(Nanoseconds{2'000})) {
+    // latched.value was in the register at latched.when.time, give or take 2 us.
+}
+
+ClockSample<UtcClock> const sample = read_clock_sample(read_utc, utc_quality.quality(), 3);
+if (sample.reading.within(Nanoseconds{3'000'000})) {
+    // sample.raw and sample.reading.time are one instant on two clocks.
+}
+```
 
 A step of the system clock is a new `epoch`. The type `UtcClock` names
 the timescale only: whether a local GPS receiver or a distant NTP server
@@ -556,7 +614,7 @@ are cautious and claim nothing about the hardware.
 | Bound at each sync | Measured on the running machine | Not set: the fit's worst miss plus half the bracket of the paired read, with the fixed error added | |
 | The limit | Each user of the time | `AccuracyLimit` | |
 | Wake margins | The machine's scheduling latency | `TimerConfig::raw_spin_guard_ns`, `busy_wait_threshold_ns`, `raw_line_sample_interval_ns` | 50 µs, 200 µs, 100 ms |
-| How the system treats its clocks | The operating system | `MonotonicRawLineConfig` (`drift_bound_ppb`, `sleep_rate_margin_ppb`, `max_rate_ppm`), reached through `TimerConfig::raw_line_drift_bound_ppb` and `raw_line_sleep_rate_margin_ppb`; `UtcClockQualityTracker::Config` (`system_growth_per_second`, `step_rate_ppb`, `step_margin`) | Linux's |
+| How the system treats its clocks | The operating system | `MonotonicRawLineConfig` (`drift_bound_ppb`, `sleep_rate_margin_ppb`, `max_rate_ppm`), reached through `TimerConfig::raw_line_drift_bound_ppb` and `raw_line_sleep_rate_margin_ppb`; `ClockQualityTracker::Config` (`growth_per_second`, `step_rate_ppb`, `step_margin`), with `ClockReporting<UtcClock>` for the system clock | Linux's |
 | TAI − UTC | Nobody's | A constant, 37 s | |
 
 The fixed error deserves a word. A bound built from measurements
@@ -628,8 +686,10 @@ EXPECT_FALSE(q.within(Nanoseconds{100'000}, MonotonicRawClock::from_ns(11'000'00
 
 Each tracker has a told form beside its asking one
 (`MonotonicRawTracker::push()` beside `sample()`,
-`UtcClockQualityTracker::observe()` beside `sample()`,
-`utc_sample_between()` beside `read_utc_bounded()`), and the timer's
+`ClockQualityTracker::observe()` beside `sample()`,
+`raw_sample_between()` and `take_raw_sample()` beside
+`read_raw_sample()`, `clock_sample_between()` and `take_clock_sample()`
+beside `read_clock_sample()`), and the timer's
 arithmetic is `TimerSchedule`, which is told the time and has no thread.
 A line, a rate and a bounded difference are values, so most of what
 they claim is a `static_assert`.
@@ -675,8 +735,13 @@ with each other on that, which is what the line between them needs.
   platform's clock code, one file per platform.
 - `realtime_monotonic_raw_line.hpp`: `MonotonicRawLine` and
   `MonotonicRawTracker`.
-- `realtime_utc_clock.hpp`: `UtcClockQualityTracker`, `UtcSample`,
-  `utc_sample_between()`, `read_utc_bounded()`.
+- `realtime_clock_sample.hpp`: `raw_between()`, `RawSample`,
+  `raw_sample_between()`, `better_sample()`, `take_raw_sample()`,
+  `read_raw_sample()`, `ClockSample`, `clock_sample_of()`,
+  `clock_sample_between()`, `take_clock_sample()`,
+  `read_clock_sample()`.
+- `realtime_clock_quality_tracker.hpp`: `ClockQualityTracker`,
+  `ClockReporting`, `UtcClockQualityTracker`.
 - `realtime_accuracy_limit.hpp`: `AccuracyLimit`, `AccuracyVerdict`,
   `AccuracyRecord`.
 - `realtime_timer*.hpp`: `Timer`, `TimerSchedule`, `TimerEvent`.

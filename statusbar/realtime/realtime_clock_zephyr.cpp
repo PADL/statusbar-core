@@ -61,9 +61,9 @@ auto read_utc_ns() noexcept -> int64_t
     return (static_cast<int64_t>(ts.tv_sec) * NS_PER_SECOND) + ts.tv_nsec;
 }
 
-auto read_system_clock_error() noexcept -> SystemClockError
+auto read_system_clock_error() noexcept -> ClockErrorReport
 {
-    return SystemClockError{};
+    return ClockErrorReport{};
 }
 
 }  // namespace statusbar::realtime

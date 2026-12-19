@@ -488,28 +488,30 @@ auto read_utc_ns() noexcept -> int64_t;
     return UtcClock::from_ns(read_utc_ns());
 }
 
-/// What the operating system says about how well its clock is
-/// synchronized: the figures its time daemon (NTP, chrony) maintains.
-struct SystemClockError
+/// What the keeper of a clock says about how well the clock is
+/// synchronized. For the system clock the keeper is the operating system,
+/// and these are the figures its time daemon (NTP, chrony) maintains; for
+/// another clock it is whatever servo holds it on its source.
+struct ClockErrorReport
 {
-    /// False while the system reports its clock unsynchronized, and where
-    /// the platform cannot say.
+    /// False while the keeper reports the clock unsynchronized, and where
+    /// nothing can say.
     bool synchronized{false};
 
-    /// The system's own worst-case error, which the daemon sets from its
-    /// source at each update and the system grows between updates.
+    /// The keeper's own worst-case error, set from its source at each
+    /// update. The operating system grows its figure between updates.
     Nanoseconds max_error{UNBOUNDED_ACCURACY};
 
-    /// The system's estimate of the typical error.
+    /// The keeper's estimate of the typical error.
     Nanoseconds estimated_error{UNBOUNDED_ACCURACY};
 
-    auto operator==(SystemClockError const&) const noexcept -> bool = default;
+    auto operator==(ClockErrorReport const&) const noexcept -> bool = default;
 };
 
 /// Ask the operating system for its clock's synchronization state. One
 /// system call: for a tick owner to make at its sampling rate, not on a
 /// fast path.
-[[nodiscard]] auto read_system_clock_error() noexcept -> SystemClockError;
+[[nodiscard]] auto read_system_clock_error() noexcept -> ClockErrorReport;
 
 //
 // Clock Source Concept

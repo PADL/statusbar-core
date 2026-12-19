@@ -1,16 +1,19 @@
 // Copyright 2026 Jeff Koftinoff <jeff.koftinoff@statusbar.com>
 // SPDX-License-Identifier: MIT
 
-// UtcClockQualityTracker: the system clock's worst-case accuracy, taken from
-// what the operating system reports and coasted on the deployment's own
-// drift figure. Every test but the last is told its readings: the times are
-// made up, so each case is exact and none waits.
+// ClockQualityTracker: a clock's worst-case accuracy, taken from what its
+// keeper reports and coasted on the deployment's own drift figure. Most of
+// the tests are of the system clock's tracker, whose keeper is the
+// operating system; the last ones are of a clock nobody described. Every
+// test is told its readings: the times are made up, so each case is exact
+// and none waits.
 
-#include "statusbar/realtime/realtime_utc_clock.hpp"
+#include "statusbar/realtime/realtime_clock_quality_tracker.hpp"
 
 #include "statusbar/test/test.hpp"
 
 #include <chrono>
+#include <concepts>
 #include <cstdint>
 
 using namespace statusbar::realtime;
@@ -34,7 +37,7 @@ constexpr auto at(int64_t raw_ns, int64_t utc_shift_ns = 0) -> At
     return {.raw = MonotonicRawClock::from_ns(raw_ns), .utc = UtcClock::from_ns(UTC_AT_RAW_ZERO_NS + raw_ns + utc_shift_ns)};
 }
 
-constexpr auto reported(bool synchronized, int64_t max_error_us) -> SystemClockError
+constexpr auto reported(bool synchronized, int64_t max_error_us) -> ClockErrorReport
 {
     return {
         .synchronized = synchronized,
@@ -42,10 +45,52 @@ constexpr auto reported(bool synchronized, int64_t max_error_us) -> SystemClockE
         .estimated_error = std::chrono::microseconds{10}};
 }
 
-auto observe(UtcClockQualityTracker& tracker, At const& when, SystemClockError const& what) -> void
+auto observe(UtcClockQualityTracker& tracker, At const& when, ClockErrorReport const& what) -> void
 {
     tracker.observe(when.raw, when.utc, what);
 }
+
+constexpr auto raw_ns(int64_t const ns) -> MonotonicRawClock::time_point
+{
+    return MonotonicRawClock::from_ns(ns);
+}
+
+/// A hardware clock on TAI at @p raw_ns of uptime, @p shift_ns away from
+/// where it started.
+constexpr auto tai_at(int64_t const raw_ns, int64_t const shift_ns = 0) -> TaiClock::time_point
+{
+    return TaiClock::from_ns(UTC_AT_RAW_ZERO_NS + (37 * BILLION) + raw_ns + shift_ns);
+}
+
+/// What a servo that does not age its figure says of the clock it holds.
+constexpr auto servo(bool const locked, int64_t const max_error_ns) -> ClockErrorReport
+{
+    return {.synchronized = locked, .max_error = Nanoseconds{max_error_ns}, .estimated_error = Nanoseconds{max_error_ns / 4}};
+}
+
+/// Reads for a clock the platform does not read by itself. Only their
+/// types are looked at.
+auto tai_read() noexcept -> TaiClock::time_point
+{
+    return tai_at(0);
+}
+
+auto servo_report() noexcept -> ClockErrorReport
+{
+    return servo(true, 80);
+}
+
+template <typename TrackerT>
+concept SamplesByItself = requires(TrackerT tracker) { tracker.sample(); };
+
+template <typename TrackerT>
+concept ReadsByItself = requires(TrackerT const tracker) { tracker.read_bounded(3); };
+
+template <typename TrackerT, typename ReadT, typename ReportT>
+concept SamplesWith = requires(TrackerT tracker, ReadT& read, ReportT& report) { tracker.sample(read, report); };
+
+template <typename TrackerT, typename ReadT>
+concept ReadsWith = requires(TrackerT const tracker, ReadT& read) { tracker.read_bounded(read, 3); };
 
 }  // namespace
 
@@ -232,7 +277,7 @@ TEST(utc_clock_quality, a_negative_fixed_error_adds_nothing)
 TEST(utc_clock_quality, how_the_system_grows_its_figure_is_the_deployments_to_state)
 {
     // A system that adds 100 us at each second, where Linux adds 500.
-    UtcClockQualityTracker tracker{{.system_growth_per_second = std::chrono::microseconds{100}}};
+    UtcClockQualityTracker tracker{{.growth_per_second = std::chrono::microseconds{100}}};
     observe(tracker, at(10 * BILLION), reported(true, 1'000));
     observe(tracker, at(11 * BILLION), reported(true, 1'100));  // its own growth
     EXPECT_EQ(MonotonicRawClock::to_ns(tracker.quality().synced_at), 10 * BILLION);
@@ -266,84 +311,100 @@ TEST(utc_clock_quality, what_counts_as_a_step_is_the_deployments_to_state)
     EXPECT_EQ(exact.quality().epoch, uint64_t{1});
 }
 
+TEST(utc_clock_quality, a_sample_already_paired_with_raw_is_observed_as_its_three_readings_are)
+{
+    UtcClockQualityTracker by_sample;
+    UtcClockQualityTracker by_readings;
+    At const first = at(10 * BILLION);
+    At const later = at(11 * BILLION, 200'000'000);  // a step
+
+    by_readings.observe(first.raw, first.utc, reported(true, 1'470));
+    by_readings.observe(later.raw, later.utc, reported(true, 900));
+    by_sample.observe(clock_sample_between(first.raw, first.utc, first.raw, by_sample.quality()), reported(true, 1'470));
+    by_sample.observe(
+        clock_sample_between(later.raw - Nanoseconds{400}, later.utc, later.raw + Nanoseconds{400}, by_sample.quality()),
+        reported(true, 900));
+
+    EXPECT_TRUE(by_sample.quality() == by_readings.quality());
+    EXPECT_EQ(by_sample.quality().epoch, uint64_t{1});
+    EXPECT_EQ(MonotonicRawClock::to_ns(by_sample.quality().synced_at), 11 * BILLION);
+}
+
 //
-// A Reading Between Two RAW Reads
+// The System Clock's Tracker, And Another Clock's
 //
 
-namespace {
-
-/// The system clock known to 2 ms at RAW second 100, wandering at most 50 ppm since, on timeline 4.
-constexpr ClockQuality NTP{
-    .synced_at = MonotonicRawClock::from_ns(100 * BILLION),
-    .bound_at_sync = std::chrono::milliseconds{2},
-    .epoch = 4,
-    .drift_bound_ppb = 50'000,
-    .time_source = TimeSource::ntp};
-
-constexpr UtcClock::time_point READING = UtcClock::from_ns(UTC_AT_RAW_ZERO_NS + (100 * BILLION));
-
-constexpr auto raw_at(int64_t const ns_past_100s) -> MonotonicRawClock::time_point
+TEST(clock_quality_tracker, the_system_clocks_tracker_is_the_template_for_the_system_clock)
 {
-    return MonotonicRawClock::from_ns((100 * BILLION) + ns_past_100s);
+    static_assert(std::same_as<UtcClockQualityTracker, ClockQualityTracker<UtcClock>>);
+    static_assert(PlatformReportedClock<UtcClock>);
+    static_assert(UtcClockQualityTracker::Config{}.growth_per_second == std::chrono::microseconds{500});
+    static_assert(UtcClockQualityTracker::Config{}.time_source == TimeSource::ntp);
+    // It can do its own reading.
+    static_assert(SamplesByItself<UtcClockQualityTracker> && ReadsByItself<UtcClockQualityTracker>);
 }
 
-}  // namespace
-
-TEST(utc_sample, a_reading_belongs_to_the_middle_of_the_two_raw_reads_around_it)
+TEST(clock_quality_tracker, a_clock_nobody_described_must_be_given_its_reads)
 {
-    constexpr UtcSample sample = utc_sample_between(raw_at(1'000), READING, raw_at(1'400), NTP);
-    static_assert(sample.raw == raw_at(1'200));
-    static_assert(sample.utc.time == READING);
-    static_assert(sample.utc.epoch == 4);
-    // The clock's own 2 ms, a rounded-up nanosecond of drift, and half the bracket.
-    static_assert(sample.utc.accuracy == Nanoseconds{2'000'000 + 1 + 200});
+    static_assert(!PlatformReportedClock<TaiClock>);
+    using TaiTracker = ClockQualityTracker<TaiClock>;
+    static_assert((!SamplesByItself<TaiTracker>) && (!ReadsByItself<TaiTracker>));
+    static_assert(SamplesWith<TaiTracker, decltype(tai_read), decltype(servo_report)>);
+    static_assert(ReadsWith<TaiTracker, decltype(tai_read)>);
+    // A read of another clock is not this clock's, and a report is not a read.
+    static_assert(!SamplesWith<TaiTracker, decltype(read_utc), decltype(servo_report)>);
+    static_assert(!ReadsWith<TaiTracker, decltype(read_utc)>);
+    static_assert(!SamplesWith<TaiTracker, decltype(servo_report), decltype(tai_read)>);
 }
 
-TEST(utc_sample, half_an_odd_bracket_is_rounded_up)
+TEST(clock_quality_tracker, a_clock_nobody_described_has_a_keeper_that_does_not_age_its_figure)
 {
-    constexpr UtcSample sample = utc_sample_between(raw_at(0), READING, raw_at(5), NTP);
-    static_assert(sample.raw == raw_at(3));
-    static_assert(sample.utc.accuracy == Nanoseconds{2'000'000 + 1 + 3});
-    // Two reads that fell in the same count of the clock: no bracket, nothing added.
-    constexpr UtcSample at_once = utc_sample_between(raw_at(0), READING, raw_at(0), NTP);
-    static_assert(at_once.raw == raw_at(0) && at_once.utc.accuracy == Nanoseconds{2'000'000});
+    static_assert(ClockQualityTracker<TaiClock>::Config{}.growth_per_second == Nanoseconds{0});
+    static_assert(ClockQualityTracker<TaiClock>::Config{}.time_source == TimeSource::internal_oscillator);
 }
 
-TEST(utc_sample, a_clock_nobody_bounded_gives_a_reading_nobody_bounded)
+//
+// A Clock Held By A Servo
+//
+
+TEST(servo_clock_quality, every_synchronized_report_of_a_keeper_that_does_not_age_its_figure_is_an_update)
 {
-    constexpr UtcSample sample = utc_sample_between(raw_at(1'000), READING, raw_at(1'400), ClockQuality{});
-    static_assert(sample.raw == raw_at(1'200) && sample.utc.time == READING);
-    static_assert(!sample.utc.is_bounded());
+    ClockQualityTracker<TaiClock> tracker{{.drift_bound_ppb = 10'000, .time_source = TimeSource::ptp}};
+    tracker.observe(raw_ns(10 * BILLION), tai_at(10 * BILLION), servo(true, 80));
+    EXPECT_EQ(MonotonicRawClock::to_ns(tracker.quality().synced_at), 10 * BILLION);
+
+    // The same 80 ns a second later: the servo vouches for it again.
+    tracker.observe(raw_ns(11 * BILLION), tai_at(11 * BILLION), servo(true, 80));
+    EXPECT_EQ(MonotonicRawClock::to_ns(tracker.quality().synced_at), 11 * BILLION);
+    EXPECT_EQ(tracker.quality().bound_at_sync, Nanoseconds{80});
+    EXPECT_EQ(tracker.quality().time_source, TimeSource::ptp);
+    EXPECT_EQ(tracker.quality().uncertainty(raw_ns(11 * BILLION)), Nanoseconds{80});
 }
 
-TEST(utc_sample, a_bracket_that_runs_backwards_or_does_not_fit_pairs_nothing)
+TEST(servo_clock_quality, the_clock_coasts_when_its_servo_loses_its_source)
 {
-    constexpr UtcSample backwards = utc_sample_between(raw_at(1'400), READING, raw_at(1'000), NTP);
-    static_assert(backwards.raw == raw_at(1'400) && !backwards.utc.is_bounded());
-    static_assert(backwards.utc.time == READING && backwards.utc.epoch == 4);
+    ClockQualityTracker<TaiClock> tracker{{.drift_bound_ppb = 10'000}};
+    tracker.observe(raw_ns(10 * BILLION), tai_at(10 * BILLION), servo(true, 80));
+    tracker.observe(raw_ns(11 * BILLION), tai_at(11 * BILLION), servo(false, 80));
+    tracker.observe(raw_ns(20 * BILLION), tai_at(20 * BILLION), servo(false, 80));
 
-    constexpr UtcSample too_wide =
-        utc_sample_between(MonotonicRawClock::time_point::min(), READING, MonotonicRawClock::time_point::max(), NTP);
-    static_assert(!too_wide.utc.is_bounded());
-    static_assert(
-        !utc_sample_between(MonotonicRawClock::from_ns(0), READING, MonotonicRawClock::time_point::max(), NTP).utc.is_bounded());
+    // Anchored where the servo last vouched, grown at 10 ppm for 10 s.
+    EXPECT_EQ(MonotonicRawClock::to_ns(tracker.quality().synced_at), 10 * BILLION);
+    EXPECT_EQ(tracker.quality().uncertainty(raw_ns(20 * BILLION)), Nanoseconds{80 + 100'000});
+    EXPECT_EQ(tracker.quality().epoch, uint64_t{0});
 }
 
-// The one test on the real clocks. Whether this machine is synchronized, and
-// what its clock does between two reads, are not this test's business: it
-// only checks that what the tracker says agrees with itself.
-TEST(utc_clock_quality, sampling_the_real_clocks_gives_a_reading_that_agrees_with_itself)
+TEST(servo_clock_quality, a_step_of_any_clock_is_a_new_timeline)
 {
-    UtcClockQualityTracker tracker;
-    tracker.sample();
-    auto const quality = tracker.quality();
-    auto const now = tracker.read_bounded();
+    ClockQualityTracker<TaiClock> tracker;
+    tracker.observe(raw_ns(10 * BILLION), tai_at(10 * BILLION), servo(true, 80));
+    tracker.observe(raw_ns(11 * BILLION), tai_at(11 * BILLION, 37 * BILLION), servo(false, 80));
+    EXPECT_EQ(tracker.quality().epoch, uint64_t{1});
+    EXPECT_FALSE(tracker.quality().is_bounded());
 
-    EXPECT_EQ(now.is_bounded(), quality.is_bounded());
-    if (quality.is_bounded()) {
-        EXPECT_TRUE(now.accuracy >= quality.bound_at_sync);
-    }
-    EXPECT_EQ(quality.epoch, uint64_t{0});
+    tracker.observe(raw_ns(12 * BILLION), tai_at(12 * BILLION, 37 * BILLION), servo(true, 120));
+    EXPECT_EQ(tracker.quality().epoch, uint64_t{1});
+    EXPECT_EQ(tracker.quality().bound_at_sync, Nanoseconds{120});
 }
 
-TEST_MAIN(statusbar_realtime, realtime_utc_clock_test)
+TEST_MAIN(statusbar_realtime, realtime_clock_quality_tracker_test)

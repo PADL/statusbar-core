@@ -83,7 +83,7 @@ auto read_utc_ns() noexcept -> int64_t
     return read_clock_ns(CLOCK_REALTIME);
 }
 
-auto read_system_clock_error() noexcept -> SystemClockError
+auto read_system_clock_error() noexcept -> ClockErrorReport
 {
     constexpr int64_t NS_PER_MICROSECOND = 1'000;
 #if defined(__linux__)

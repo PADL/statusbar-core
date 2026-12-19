@@ -30,6 +30,7 @@ statusbar_add_module(
   realtime_base_test.cpp
   realtime_bounded_delta_test.cpp
   realtime_clock_line_test.cpp
+  realtime_clock_sample_test.cpp
   realtime_clock_test.cpp
   realtime_monotonic_raw_line_test.cpp
   realtime_rate_reference_test.cpp
@@ -37,7 +38,7 @@ statusbar_add_module(
   realtime_stats_test.cpp
   realtime_timer_test.cpp
   realtime_tripwire_test.cpp
-  realtime_utc_clock_test.cpp
+  realtime_clock_quality_tracker_test.cpp
   FUNCTIONAL_TESTS
   realtime_functional_test.cpp)
 
