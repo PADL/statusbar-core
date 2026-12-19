@@ -181,6 +181,13 @@ and saturating: `accumulated_drift()` rounds up, bounds add without
 overflow, and a bound that cannot be represented becomes
 `UNBOUNDED_ACCURACY`, which is inside no limit.
 
+Times, deltas and rates are signed, so arithmetic on them has the sign
+it has on paper, and signed overflow is undefined behaviour. A sum or a
+difference that might not fit is therefore asked about before it is
+made: `checked_add()` and `checked_subtract()` return the result, or no
+value. A rate is an integer too (`ScaledRate`), and scaling a delta by
+it is one multiply and a shift.
+
 ## Using the API
 
 Everything below is in namespace `statusbar::realtime`, from
@@ -291,6 +298,105 @@ Bounds only ever add. Going gPTP to RAW to UTC adds the bridge's bound
 and the system clock's bound, which is the right answer: the result can
 be wrong by both.
 
+A `BoundedTime` also says which timeline of its clock it is on, in
+`epoch`: the `ClockQuality::epoch` of the mapping that made it. A time
+on `CLOCK_MONOTONIC_RAW` is always on timeline 0, since RAW has only
+one, and so is a time made by hand without one.
+
+### Differences, and which came first
+
+Subtracting two bounded times gives a `BoundedDeltaTime`
+(`realtime_bounded_delta.hpp`): the difference, and an accuracy that is
+the sum of the two:
+
+```cpp
+BoundedDeltaTime const transit = heard - sent;   // value: 2 ms, accuracy: sent's plus heard's
+if (transit.within(Nanoseconds{2'000})) {
+    report(transit.value);
+}
+BoundedTime<GptpClock0> const due = sent + transit;   // the errors add again; sent's timeline
+```
+
+The difference claims no accuracy when either time claims none, when
+the two are on different timelines, or when it does not fit. Times on
+different clocks do not subtract at all: it is a compile error.
+
+With error bars, "which came first" has three answers. `order(a, b)`
+returns `Order::before` or `Order::after` only when that holds whatever
+the two errors are, and `Order::cannot_say` otherwise:
+
+```cpp
+if (order(deadline, now) == Order::before) {
+    // late, whatever the errors are
+}
+```
+
+### A line as a value
+
+Every clock that is not RAW is known as a line against it: at this RAW
+instant the other clock read that, and it runs at this rate against RAW.
+`RawClockToClock<OtherClockT, RateT>` (`realtime_clock_line.hpp`) is
+that line with its `ClockQuality`, as a plain value: trivially copyable,
+`constexpr`, holding no pointer and no atomic, and reading no clock.
+
+```cpp
+RawClockToClock<GptpClock0> const line{
+    .raw_anchor = sync_raw,        // the latest synchronization, on RAW
+    .other_anchor = sync_gptp,     // what the gPTP clock read then
+    .rate = *rate_ppb(2'000),      // it runs 2 ppm fast against RAW
+    .quality = quality};
+
+BoundedTime<GptpClock0> const media = line.to_other(raw_now);   // time, accuracy and timeline
+
+ClockToRawClock<GptpClock0> const back = inverse(line);   // one division, once
+BoundedTime<MonotonicRawClock> const launch = back.to_raw(presentation_time);
+```
+
+The rate is an integer, `ScaledRate<Shift>` (`realtime_scaled_rate.hpp`):
+the ratio less one, times 2^Shift, in 32 bits. The shift is a template
+argument, so each line pays for the range it needs and no more:
+
+| Rate type | Step | Range | For |
+|---|---|---|---|
+| `RateOffset` (`ScaledRate<41>`) | 2^-41, 0.45 ppt | -975.6 to +976.6 ppm | a network clock; the form IEEE 802.1AS carries |
+| `WideRateOffset` (`ScaledRate<34>`) | 2^-34, 0.058 ppb | -11.1 to +12.5 % | a clock a servo may hold far from nominal |
+| `UnitRate` | none | exactly one | a ratio nobody measured |
+
+A form holds only rates that have an inverse in it. Going back from a
+slow clock takes a rate further from one than the clock's own (10 % slow
+goes back 11.1 % fast), so the range ends a little sooner on the slow
+side: at `MIN_SCALED`, the last rate whose inverse still fits. A value
+outside the range cannot be made, so `inverse()` always answers and
+every line has a way back.
+
+`rate_ppb()` makes a rate from parts per billion and `from_scaled()`
+from a scaled value off the wire. Each returns no value for a rate
+outside the range; neither truncates. `scale(delta, rate)` is
+the delta times the ratio, rounded down, for a delta of up to 2^61 ns
+(73 years) either way, and no value past that. A line built on
+`UnitRate` stores no rate and multiplies nothing; what the unmeasured
+ratio costs goes into the quality's `drift_bound_ppb`.
+
+A conversion whose arithmetic would not fit returns the line's anchor
+and `UNBOUNDED_ACCURACY`. It never returns a wrapped time that looks
+like an answer.
+
+The way back, `ClockToRawClock`, holds the inverse rate. Its bound is
+the forward line's, widened by `inverse_error()`: one step of the rate
+over the delta, and three nanoseconds for the roundings. Its result is
+on RAW's one timeline, so it can be compared with any other RAW
+instant.
+
+Whoever follows the other clock makes a new line at each
+synchronization and stores it in a `PublishedLine<LineT>`; a reader
+loads one copy per cycle and converts with it. Neither blocks. The line
+carries its quality in the same value, so a reader cannot pair one
+line with another line's quality.
+
+These types stand beside `ClockSource`, `ClockAdapter` and
+`MonotonicRawLine`, which the timers still use. New code that needs a
+conversion takes a line.
+
 ### Judging a clock
 
 ```cpp
@@ -346,6 +452,15 @@ if (utc.within(Nanoseconds{3'000'000})) {
     TaiClock::time_point const tai = to_tai(utc.time);   // exact: a constant offset
 }
 ```
+
+A read of the system clock has an error of its own: it took time, and
+the instant the reading belongs to lies somewhere in that time.
+`read_utc_bounded(quality)` reads RAW, the system clock and RAW again,
+and returns a `UtcSample`: the reading, paired with the RAW instant in
+the middle of the two, with half their distance added to the bound.
+That pair is what a line from RAW to UTC is anchored on.
+`utc_sample_between(before, utc, after, quality)` is the same
+arithmetic told its three readings.
 
 A step of the system clock is a new `epoch`. The type `UtcClock` names
 the timescale only: whether a local GPS receiver or a distant NTP server
@@ -481,7 +596,10 @@ deployment states them in its configuration file.
   "synchronized" flag.
 - Treat a change of `epoch` (or `TimerEvent::timeline`, or
   `AccuracyVerdict::timeline_changed`) as a different clock. Do not
-  subtract across it.
+  subtract across it. Two `BoundedTime`s subtracted across it give a
+  difference with no accuracy.
+- Add or subtract times that came from outside (a wire format, a
+  configuration file) with `checked_add()` and `checked_subtract()`.
 - Configure the drift bound from what the deployment knows about its
   oscillator and its temperature range. 15 ppm
   (`DEFAULT_HOLDOVER_DRIFT_PPB`) is the figure when it knows nothing.
@@ -510,8 +628,11 @@ EXPECT_FALSE(q.within(Nanoseconds{100'000}, MonotonicRawClock::from_ns(11'000'00
 
 Each tracker has a told form beside its asking one
 (`MonotonicRawTracker::push()` beside `sample()`,
-`UtcClockQualityTracker::observe()` beside `sample()`), and the timer's
+`UtcClockQualityTracker::observe()` beside `sample()`,
+`utc_sample_between()` beside `read_utc_bounded()`), and the timer's
 arithmetic is `TimerSchedule`, which is told the time and has no thread.
+A line, a rate and a bounded difference are values, so most of what
+they claim is a `static_assert`.
 A unit test never sleeps and never asserts how long something took.
 
 ## Porting
@@ -540,13 +661,22 @@ with each other on that, which is what the line between them needs.
 
 - `realtime_clock.hpp`: `Clock<Tag>` and the clock aliases,
   `Nanoseconds`, the clock reads and the sleep, `accumulated_drift()`,
-  `ClockQuality`, `BoundedTime`, `ClockSource`, `ClockAdapter`,
+  `checked_add()` and `checked_subtract()`, `ClockQuality`,
+  `BoundedTime`, `ClockSource`, `ClockAdapter`,
   `MonotonicRawClockAdapter` and the concepts.
+- `realtime_bounded_delta.hpp`: `BoundedDeltaTime`, the difference and
+  the sum of bounded times, `Order` and `order()`.
+- `realtime_scaled_rate.hpp`: `ScaledRate`, `RateOffset`,
+  `WideRateOffset`, `UnitRate`, `rate_ppb()`, `from_scaled()`, `scale()`, `inverse()`,
+  `inverse_error()`.
+- `realtime_clock_line.hpp`: `RawClockToClock`, `ClockToRawClock`,
+  `inverse()` of a line, `PublishedLine`.
 - `realtime_clock.cpp`, `realtime_clock_zephyr.cpp`: the
   platform's clock code, one file per platform.
 - `realtime_monotonic_raw_line.hpp`: `MonotonicRawLine` and
   `MonotonicRawTracker`.
-- `realtime_utc_clock.hpp`: `UtcClockQualityTracker`.
+- `realtime_utc_clock.hpp`: `UtcClockQualityTracker`, `UtcSample`,
+  `utc_sample_between()`, `read_utc_bounded()`.
 - `realtime_accuracy_limit.hpp`: `AccuracyLimit`, `AccuracyVerdict`,
   `AccuracyRecord`.
 - `realtime_timer*.hpp`: `Timer`, `TimerSchedule`, `TimerEvent`.
