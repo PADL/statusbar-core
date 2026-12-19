@@ -489,6 +489,45 @@ blocks, or fails when `STATUSBAR_BLOCK_STATEMENTS_STRICT=1`; build the
 the gate first runs the check on a cast it has to report and fails if
 nothing comes back.
 
+## The retiring-names gate
+
+`check-retiring-names.sh`, at core's root, refuses a change that adds a
+use of a name listed in `retiring-names.txt` beside it. Each line of the
+list is a name and what to use instead:
+
+```
+OldName        use NewName (realtime_new.hpp)
+Old::member    the caller is told the time
+```
+
+```
+sh core/check-retiring-names.sh                  # the staged C and C++
+sh core/check-retiring-names.sh --since main     # everything changed since a ref
+sh core/check-retiring-names.sh a.cpp b.hpp      # these files, every line
+```
+
+Only the lines a change adds are looked at, so the uses already in the
+tree block nobody: they are the callers still to move. A name is matched
+as a whole word, and in code only: what follows `//` on a line is not
+looked at. It checks the repository the caller stands in, so core's
+copy and core's list serve every package.
+
+`check-block-statements.sh` runs it first, with the same arguments, so
+the pre-commit hook and CI run both. It needs no build.
+
+An exception goes on the line and gives its reason:
+
+```cpp
+old_form(x);  // retiring-name-ok: the test of old_form itself
+```
+
+A mark with no reason fails the gate. The tests of an old form and the
+header that declares it are where an exception belongs.
+
+A name goes on the list when what replaces it is on main, and comes off
+when the name is removed. `cmake/tests/run-retiring-names-tests.sh` (the
+test `retiring_names_gate`) tries the gate in a scratch repository.
+
 ## `embed_file.cmake`
 
 Run in script mode, it writes a C++ source holding the bytes of a file:

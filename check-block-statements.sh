@@ -95,6 +95,17 @@ esac
 REPO=$(git rev-parse --show-toplevel 2>/dev/null || true)
 [ -n "$REPO" ] || REPO="$(cd "$(dirname "$0")" && pwd)"
 
+# ---- the names on their way out -------------------------------------------
+# The gate beside this one asks the same change another question: does it
+# add a use of a name on retiring-names.txt? Everything that runs this gate
+# (the pre-commit hook, CI) so runs that one as well. It goes first because
+# it needs no build and no clang-tidy, so what it refuses is known at once.
+# STATUSBAR_RETIRING_NAMES_GATE=0 leaves it out.
+NAMES_GATE="$(cd "$(dirname "$0")" && pwd)/check-retiring-names.sh"
+if [ "${STATUSBAR_RETIRING_NAMES_GATE:-1}" = "1" ] && [ -f "$NAMES_GATE" ]; then
+    sh "$NAMES_GATE" "$@" || exit 1
+fi
+
 unavailable() {
     if [ "$STRICT" = "1" ]; then
         echo "check-block-statements: $1" >&2

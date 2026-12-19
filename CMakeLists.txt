@@ -130,3 +130,11 @@ add_test(
   NAME cmake_install_export
   COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/cmake/tests/run-install-export-tests.sh
           ${CMAKE_COMMAND} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/module.cmake)
+
+# The gate that refuses a new use of a name on retiring-names.txt, tried in a
+# scratch repository. Skipped where there is no git to make one with.
+add_test(
+  NAME retiring_names_gate
+  COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/cmake/tests/run-retiring-names-tests.sh
+          ${CMAKE_CURRENT_SOURCE_DIR}/check-retiring-names.sh)
+set_tests_properties(retiring_names_gate PROPERTIES SKIP_RETURN_CODE 77)

@@ -1,0 +1,12 @@
+# Copyright 2026 Jeff Koftinoff <jeff.koftinoff@statusbar.com>
+# SPDX-License-Identifier: MIT
+#
+# Names on their way out, read by check-retiring-names.sh: a change may not
+# add a use of one. One name a line, then what to use instead:
+#
+#     OldName        use NewName (realtime_new.hpp)
+#     Old::member    the caller is told the time
+#
+# A name is matched as a whole word, in code and not in comments. A name
+# goes on this list when what replaces it is on main, and comes off when the
+# name is removed. Nothing is listed yet.
