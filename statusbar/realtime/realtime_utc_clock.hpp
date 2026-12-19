@@ -18,12 +18,67 @@
 /// bound at that instant and grows it itself, at the drift the deployment
 /// configures. While the daemon keeps updating, the two agree. When updates
 /// stop, the clock coasts on the configured figure.
+///
+/// A read of the system clock has an error of its own, apart from how well
+/// the clock is known: the read took time, and the instant it belongs to
+/// lies somewhere in that time. utc_sample_between() pairs a reading with
+/// the CLOCK_MONOTONIC_RAW instant in the middle of two RAW reads around
+/// it and adds half their distance to the bound. read_utc_bounded() makes
+/// the three reads.
 
 #include "statusbar/realtime/realtime_clock.hpp"
 
 #include <cstdint>
+#include <optional>
 
 namespace statusbar::realtime {
+
+/// A reading of the system clock and the CLOCK_MONOTONIC_RAW instant it
+/// belongs to: what a line from RAW to UTC is anchored on.
+struct UtcSample
+{
+    MonotonicRawClock::time_point raw{};
+    BoundedTime<UtcClock> utc{};
+
+    auto operator==(UtcSample const&) const noexcept -> bool = default;
+};
+
+/// Told form: a reading of the system clock taken between two readings of
+/// CLOCK_MONOTONIC_RAW. The reading belongs to the middle of the two, give
+/// or take half their distance (rounded up), and that half is added to how
+/// well the clock is known there. A bracket that runs backwards, or that
+/// does not fit, pairs the reading with @p before and claims no accuracy.
+/// @param before The CLOCK_MONOTONIC_RAW reading taken first
+/// @param utc The system clock reading taken between the two
+/// @param after The CLOCK_MONOTONIC_RAW reading taken last
+/// @param utc_quality How well the system clock is known (a UtcClockQualityTracker's quality())
+[[nodiscard]] constexpr auto utc_sample_between(
+    MonotonicRawClock::time_point const before,
+    UtcClock::time_point const utc,
+    MonotonicRawClock::time_point const after,
+    ClockQuality const& utc_quality) noexcept -> UtcSample
+{
+    std::optional<Nanoseconds> const bracket = checked_subtract(after.time_since_epoch(), before.time_since_epoch());
+    if (!bracket || *bracket < Nanoseconds::zero() || *bracket == Nanoseconds::max()) {
+        return {.raw = before, .utc = {.time = utc, .accuracy = UNBOUNDED_ACCURACY, .epoch = utc_quality.epoch}};
+    }
+    Nanoseconds const half = (*bracket + Nanoseconds{1}) / 2;
+    MonotonicRawClock::time_point const raw = before + half;
+    return {
+        .raw = raw,
+        .utc = {.time = utc, .accuracy = detail::add_accuracy(utc_quality.uncertainty(raw), half), .epoch = utc_quality.epoch}};
+}
+
+/// Asking form, for the owner of a tick: reads CLOCK_MONOTONIC_RAW, the
+/// system clock and CLOCK_MONOTONIC_RAW again. Three clock reads, so it is
+/// an edge: what it returns is told to everything after it.
+/// @param utc_quality How well the system clock is known
+[[nodiscard]] inline auto read_utc_bounded(ClockQuality const& utc_quality) noexcept -> UtcSample
+{
+    MonotonicRawClock::time_point const before = read_monotonic_raw();
+    UtcClock::time_point const utc = read_utc();
+    return utc_sample_between(before, utc, read_monotonic_raw(), utc_quality);
+}
 
 /// Tracks the system clock's ClockQuality from what the operating system
 /// reports. Single-threaded: one owner observes, and publishes quality()

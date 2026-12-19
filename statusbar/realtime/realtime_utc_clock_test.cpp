@@ -266,6 +266,69 @@ TEST(utc_clock_quality, what_counts_as_a_step_is_the_deployments_to_state)
     EXPECT_EQ(exact.quality().epoch, uint64_t{1});
 }
 
+//
+// A Reading Between Two RAW Reads
+//
+
+namespace {
+
+/// The system clock known to 2 ms at RAW second 100, wandering at most 50 ppm since, on timeline 4.
+constexpr ClockQuality NTP{
+    .synced_at = MonotonicRawClock::from_ns(100 * BILLION),
+    .bound_at_sync = std::chrono::milliseconds{2},
+    .epoch = 4,
+    .drift_bound_ppb = 50'000,
+    .time_source = TimeSource::ntp};
+
+constexpr UtcClock::time_point READING = UtcClock::from_ns(UTC_AT_RAW_ZERO_NS + (100 * BILLION));
+
+constexpr auto raw_at(int64_t const ns_past_100s) -> MonotonicRawClock::time_point
+{
+    return MonotonicRawClock::from_ns((100 * BILLION) + ns_past_100s);
+}
+
+}  // namespace
+
+TEST(utc_sample, a_reading_belongs_to_the_middle_of_the_two_raw_reads_around_it)
+{
+    constexpr UtcSample sample = utc_sample_between(raw_at(1'000), READING, raw_at(1'400), NTP);
+    static_assert(sample.raw == raw_at(1'200));
+    static_assert(sample.utc.time == READING);
+    static_assert(sample.utc.epoch == 4);
+    // The clock's own 2 ms, a rounded-up nanosecond of drift, and half the bracket.
+    static_assert(sample.utc.accuracy == Nanoseconds{2'000'000 + 1 + 200});
+}
+
+TEST(utc_sample, half_an_odd_bracket_is_rounded_up)
+{
+    constexpr UtcSample sample = utc_sample_between(raw_at(0), READING, raw_at(5), NTP);
+    static_assert(sample.raw == raw_at(3));
+    static_assert(sample.utc.accuracy == Nanoseconds{2'000'000 + 1 + 3});
+    // Two reads that fell in the same count of the clock: no bracket, nothing added.
+    constexpr UtcSample at_once = utc_sample_between(raw_at(0), READING, raw_at(0), NTP);
+    static_assert(at_once.raw == raw_at(0) && at_once.utc.accuracy == Nanoseconds{2'000'000});
+}
+
+TEST(utc_sample, a_clock_nobody_bounded_gives_a_reading_nobody_bounded)
+{
+    constexpr UtcSample sample = utc_sample_between(raw_at(1'000), READING, raw_at(1'400), ClockQuality{});
+    static_assert(sample.raw == raw_at(1'200) && sample.utc.time == READING);
+    static_assert(!sample.utc.is_bounded());
+}
+
+TEST(utc_sample, a_bracket_that_runs_backwards_or_does_not_fit_pairs_nothing)
+{
+    constexpr UtcSample backwards = utc_sample_between(raw_at(1'400), READING, raw_at(1'000), NTP);
+    static_assert(backwards.raw == raw_at(1'400) && !backwards.utc.is_bounded());
+    static_assert(backwards.utc.time == READING && backwards.utc.epoch == 4);
+
+    constexpr UtcSample too_wide =
+        utc_sample_between(MonotonicRawClock::time_point::min(), READING, MonotonicRawClock::time_point::max(), NTP);
+    static_assert(!too_wide.utc.is_bounded());
+    static_assert(
+        !utc_sample_between(MonotonicRawClock::from_ns(0), READING, MonotonicRawClock::time_point::max(), NTP).utc.is_bounded());
+}
+
 // The one test on the real clocks. Whether this machine is synchronized, and
 // what its clock does between two reads, are not this test's business: it
 // only checks that what the tracker says agrees with itself.

@@ -11,6 +11,7 @@
 #include "statusbar/test/test.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 
 using namespace statusbar::realtime;
@@ -122,6 +123,21 @@ TEST(monotonic_raw_tracker, sampling_the_clocks_gives_a_line_through_the_live_of
     int64_t const offset = line.consume_fixed().offset_ns;
     EXPECT_TRUE(offset >= mono - raw_after - slack);
     EXPECT_TRUE(offset <= mono - raw_before + slack);
+}
+
+TEST(utc_sample, a_bounded_read_of_the_real_clocks_lies_between_two_reads_of_raw)
+{
+    // How well the clock is known is told, so the bound is this figure and
+    // the bracket the read measured for itself: nothing here depends on load.
+    ClockQuality const known{.synced_at = read_monotonic_raw(), .bound_at_sync = std::chrono::milliseconds{2}, .epoch = 1};
+    auto const before = read_monotonic_raw();
+    UtcSample const sample = read_utc_bounded(known);
+    auto const after = read_monotonic_raw();
+
+    EXPECT_TRUE(sample.raw >= before && sample.raw <= after);
+    EXPECT_TRUE(sample.utc.accuracy >= known.bound_at_sync);
+    EXPECT_TRUE(sample.utc.accuracy <= known.bound_at_sync + (after - before) + Nanoseconds{1});
+    EXPECT_EQ(sample.utc.epoch, uint64_t{1});
 }
 
 TEST(realtime_timer_event, a_running_timer_tells_the_raw_instant_it_entered_the_callback)
