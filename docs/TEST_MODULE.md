@@ -113,6 +113,9 @@ assertion to pass.
   `hex_to_bytes` helpers; include on demand.
 - `statusbar/test/test_data.hpp` — `functional_test_data()`: where a
   functional test finds a data file, on the build machine or a target.
+- `statusbar/test/test_seed.hpp` — `test::seed()`: the seed a test gives
+  to code that draws random values, fixed unless `STATUSBAR_TEST_SEED`
+  names another. See [SEEDED_RANDOM_MODULE.md](SEEDED_RANDOM_MODULE.md).
 
 ## Dependencies
 

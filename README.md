@@ -82,6 +82,7 @@ STATUSBAR_SKIP_FUNCTIONAL_TESTS=1 ./local-build.sh
 | `realtime` | Typed clocks, realtime timers, memory locking | [REALTIME_MODULE.md](docs/REALTIME_MODULE.md) |
 | `safe_arith` | Overflow-checked integer arithmetic | [SAFE_ARITH_MODULE.md](docs/SAFE_ARITH_MODULE.md) |
 | `secure_random` | Random bytes from the operating system | [SECURE_RANDOM_MODULE.md](docs/SECURE_RANDOM_MODULE.md) |
+| `seeded_random` | Repeatable random values from a seed | [SEEDED_RANDOM_MODULE.md](docs/SEEDED_RANDOM_MODULE.md) |
 | `sm` | Compile-time state machines and their text DSL | [SM_MODULE.md](docs/SM_MODULE.md) |
 | `stats` | Descriptive statistics and histograms | [STATS_MODULE.md](docs/STATS_MODULE.md) |
 | `status` | `Status` / `StatusValue`, asserts, the exception boundary | [STATUS_MODULE.md](docs/STATUS_MODULE.md) |

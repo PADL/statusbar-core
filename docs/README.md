@@ -30,6 +30,7 @@ two-minute orientation, then dive into its headers under
 | realtime     | Hard-realtime utilities: memlock, SCHED_FIFO, affinity, deadline timers, tripwires. | [REALTIME_MODULE.md](REALTIME_MODULE.md)   |
 | safe_arith   | Overflow-detecting integer arithmetic helpers wrapping the compiler builtins.       | [SAFE_ARITH_MODULE.md](SAFE_ARITH_MODULE.md)         |
 | secure_random| Cryptographic-quality random byte generation (getrandom / arc4random_buf).          | [SECURE_RANDOM_MODULE.md](SECURE_RANDOM_MODULE.md)   |
+| seeded_random| A small generator that repeats exactly from its seed on every system, with its own range draw. | [SEEDED_RANDOM_MODULE.md](SEEDED_RANDOM_MODULE.md)   |
 | sm           | C++23 compile-time state machines with entry/exit hooks, a text DSL for tables, and DOT/Markdown output. | [SM_MODULE.md](SM_MODULE.md)               |
 | stats        | Descriptive statistics, histograms, and lock-free atomic accumulators.              | [STATS_MODULE.md](STATS_MODULE.md)         |
 | status       | `std::expected` error handling, `STATUSBAR_ASSERT`, and the exception boundary (`throw_or_abort`, `catch_or_status`). | [STATUS_MODULE.md](STATUS_MODULE.md)       |

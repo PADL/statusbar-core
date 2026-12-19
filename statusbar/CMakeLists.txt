@@ -59,6 +59,7 @@ add_subdirectory(status)
 add_subdirectory(safe_arith)
 add_subdirectory(checksum)
 add_subdirectory(secure_random)
+add_subdirectory(seeded_random)
 add_subdirectory(fmt)
 add_subdirectory(buffer)
 add_subdirectory(ieee)
@@ -95,6 +96,7 @@ if(NOT STATUSBAR_AGGREGATE_BUILD)
     INTERFACE statusbar-status
               statusbar-safe_arith
               statusbar-secure_random
+              statusbar-seeded_random
               statusbar-fmt
               statusbar-buffer
               statusbar-ieee
