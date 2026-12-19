@@ -12,6 +12,7 @@
 #include "statusbar/realtime/realtime_bounded_delta.hpp"
 #include "statusbar/realtime/realtime_clock.hpp"
 #include "statusbar/realtime/realtime_monotonic_raw_line.hpp"
+#include "statusbar/realtime/realtime_scaled_rate.hpp"
 #include "statusbar/realtime/realtime_timer.hpp"
 #include "statusbar/realtime/realtime_timer_base.hpp"
 #include "statusbar/realtime/realtime_timer_config.hpp"
