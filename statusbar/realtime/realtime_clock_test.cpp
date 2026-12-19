@@ -12,6 +12,7 @@
 #include <chrono>
 #include <concepts>
 #include <cstdint>
+#include <optional>
 #include <type_traits>
 
 using namespace statusbar::realtime;
@@ -92,6 +93,30 @@ TEST(clock_types, tai_is_a_constant_offset_from_utc)
     static_assert(std::is_same_v<decltype(to_tai(utc)), TaiClock::time_point>);
     static_assert(TaiClock::to_ns(to_tai(utc)) == 1'795'000'037'000'000'000LL);
     static_assert(to_utc(to_tai(utc)) == utc);
+}
+
+//
+// Checked Deltas
+//
+
+TEST(checked_deltas, a_sum_or_a_difference_that_fits_is_the_answer)
+{
+    using std::chrono::seconds;
+    static_assert(checked_add(seconds{1}, seconds{3}) == seconds{4});
+    static_assert(checked_subtract(seconds{1}, seconds{3}) == seconds{-2});  // signed: a value, not a wrap
+    static_assert(checked_add(Nanoseconds::max() - Nanoseconds{1}, Nanoseconds{1}) == Nanoseconds::max());
+    static_assert(checked_subtract(Nanoseconds::min() + Nanoseconds{1}, Nanoseconds{1}) == Nanoseconds::min());
+    static_assert(std::is_same_v<decltype(checked_add(seconds{1}, seconds{3})), std::optional<Nanoseconds>>);
+}
+
+TEST(checked_deltas, one_that_does_not_fit_is_no_answer)
+{
+    static_assert(!checked_add(Nanoseconds::max(), Nanoseconds{1}));
+    static_assert(!checked_add(Nanoseconds::min(), Nanoseconds{-1}));
+    static_assert(!checked_subtract(Nanoseconds::min(), Nanoseconds{1}));
+    static_assert(!checked_subtract(Nanoseconds::max(), Nanoseconds{-1}));
+    // The span between the two ends of a clock is one of them.
+    static_assert(!checked_subtract(Nanoseconds::max(), Nanoseconds::min()));
 }
 
 //
@@ -427,7 +452,7 @@ TEST(clock_quality, is_plain_integers)
     static_assert(std::is_trivially_copyable_v<ClockQuality>);
     static_assert(std::is_trivially_copyable_v<BoundedTime<GptpClock0>>);
     static_assert(sizeof(ClockQuality) <= 32);
-    static_assert(sizeof(BoundedTime<GptpClock0>) == 16);
+    static_assert(sizeof(BoundedTime<GptpClock0>) == 24);
     static_assert(static_cast<uint8_t>(TimeSource::gnss) == 0x20);
     static_assert(static_cast<uint8_t>(TimeSource::internal_oscillator) == 0xA0);
 
@@ -455,6 +480,18 @@ TEST(bounded_time, a_default_bounded_time_claims_no_accuracy)
     static_assert(good.within(Nanoseconds{40}));
     static_assert(!good.within(Nanoseconds{39}));
     static_assert(!std::is_same_v<BoundedTime<GptpClock0>, BoundedTime<MonotonicRawClock>>);
+}
+
+TEST(bounded_time, says_which_timeline_it_is_on)
+{
+    // A time made without one is on timeline 0, as before there were any.
+    constexpr BoundedTime<GptpClock0> plain{.time = GptpClock0::from_ns(5), .accuracy = Nanoseconds{40}};
+    static_assert(plain.epoch == 0 && BoundedTime<GptpClock0>{}.epoch == 0);
+
+    constexpr BoundedTime<GptpClock0> later{.time = GptpClock0::from_ns(5), .accuracy = Nanoseconds{40}, .epoch = 3};
+    static_assert(later.epoch == 3 && later.within(Nanoseconds{40}));
+    // The same count on another timeline is another time.
+    static_assert(!(plain == later));
 }
 
 //
@@ -508,6 +545,35 @@ TEST(bounded_adapter, now_bounded_is_the_time_with_the_accuracy_at_that_instant)
     EXPECT_EQ(now.accuracy.count(), int64_t{32'000});
     EXPECT_TRUE(adapter.quality() == SYNCED);
     EXPECT_EQ(adapter.accuracy_at(raw_s(100)).count(), int64_t{2'000});
+}
+
+TEST(bounded_adapter, a_time_from_the_adapter_is_on_the_sources_timeline)
+{
+    QualifiedSource source;
+    source.reported = SYNCED;  // timeline 7
+    QualifiedAdapter const adapter{source};
+    EXPECT_EQ(adapter.now_bounded().epoch, uint64_t{7});
+    EXPECT_EQ(
+        adapter.from_raw(BoundedTime<MonotonicRawClock>{.time = raw_s(130), .accuracy = Nanoseconds{300}}).epoch, uint64_t{7});
+
+    // The source moves to another grandmaster: what the adapter gives from then on says so.
+    source.reported.epoch = 8;
+    EXPECT_EQ(adapter.now_bounded().epoch, uint64_t{8});
+}
+
+TEST(bounded_adapter, a_raw_instant_is_on_raws_one_timeline)
+{
+    QualifiedSource source;
+    source.reported = SYNCED;
+    QualifiedAdapter const adapter{source};
+    BoundedTime<GptpClock0> const gptp{
+        .time = GptpClock0::from_ns(130'000'000'000 + QualifiedSource::OFFSET_NS), .accuracy = Nanoseconds{300}, .epoch = 7};
+    EXPECT_EQ(adapter.to_raw(gptp).epoch, uint64_t{0});
+    static_assert(MonotonicRawClockAdapter::to_raw(BoundedTime<MonotonicRawClock>{}).epoch == 0);
+
+    // A source that reports no quality names no timeline either.
+    MockClockSource const plain_source;
+    EXPECT_EQ(MockGptpAdapter{plain_source}.now_bounded().epoch, uint64_t{0});
 }
 
 TEST(bounded_adapter, a_conversion_adds_its_own_accuracy_to_the_one_it_is_given)

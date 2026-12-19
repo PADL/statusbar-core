@@ -26,7 +26,10 @@
 /// that grows from the last synchronization, so that a follower which has
 /// lost its master can keep its rate and offset and coast, and whoever
 /// uses the time decides whether it is still good enough. A time carried
-/// with that accuracy is a BoundedTime. All of it is integer arithmetic.
+/// with that accuracy is a BoundedTime, which also says which timeline it
+/// is on. All of it is integer arithmetic, and a sum or a difference that
+/// might not fit is asked about before it is made (checked_add(),
+/// checked_subtract()).
 ///
 /// This header includes no operating-system header (the standard library
 /// and the header-only overflow checks are all it needs). The clock reads and
@@ -40,6 +43,7 @@
 #include <chrono>
 #include <concepts>
 #include <cstdint>
+#include <optional>
 #include <ratio>
 
 namespace statusbar::realtime {
@@ -49,6 +53,19 @@ namespace statusbar::realtime {
 /// deadline is the same value, even though the two clocks tick at rates a
 /// few ppm apart.
 using Nanoseconds = std::chrono::duration<int64_t, std::nano>;
+
+/// `a + b`, or nothing when the sum does not fit. Signed overflow is
+/// undefined behaviour, so the sum is asked about before it is made.
+[[nodiscard]] constexpr auto checked_add(Nanoseconds const a, Nanoseconds const b) noexcept -> std::optional<Nanoseconds>
+{
+    return can_add(a.count(), b.count()) ? std::optional{a + b} : std::nullopt;
+}
+
+/// `a - b`, or nothing when the difference does not fit.
+[[nodiscard]] constexpr auto checked_subtract(Nanoseconds const a, Nanoseconds const b) noexcept -> std::optional<Nanoseconds>
+{
+    return can_subtract(a.count(), b.count()) ? std::optional{a - b} : std::nullopt;
+}
 
 //
 // Clock Type Tags
@@ -418,6 +435,13 @@ struct ClockQuality
 /// functions return, and what they take to carry a bound through a
 /// conversion.
 ///
+/// It also says which timeline of its clock it is on: the ClockQuality::epoch
+/// of the mapping that produced it. A clock that steps, or follows another
+/// grandmaster, is a new timeline, and two times on different timelines
+/// have no difference anyone can bound (see realtime_bounded_delta.hpp).
+/// CLOCK_MONOTONIC_RAW never changes its timeline: a time on it is on
+/// timeline 0, as is a time whose maker reported no quality.
+///
 /// @tparam ClockT The clock the time is on
 template <ClockType ClockT>
 struct BoundedTime
@@ -426,6 +450,10 @@ struct BoundedTime
 
     typename ClockT::time_point time{};
     Nanoseconds accuracy{UNBOUNDED_ACCURACY};
+
+    /// Which timeline of the clock the time is on. A name and never a
+    /// quantity: it is compared for equality and nothing else.
+    uint64_t epoch{0};
 
     /// Whether any accuracy is claimed at all
     [[nodiscard]] constexpr auto is_bounded() const noexcept -> bool
@@ -582,15 +610,18 @@ class ClockAdapter
     }
 
     /// Current time in this clock's domain, with its worst-case accuracy
+    /// and the timeline it is on
     [[nodiscard]] auto now_bounded() const -> BoundedTime<ClockT>
     {
         time_point const time = now();
-        return {.time = time, .accuracy = accuracy_at(to_raw(time))};
+        ClockQuality const known = quality_or_none();
+        return {.time = time, .accuracy = known.uncertainty(to_raw(time)), .epoch = known.epoch};
     }
 
     /// The CLOCK_MONOTONIC_RAW instant of a bounded time in this clock's
     /// domain. The result's accuracy is the input's plus this mapping's
-    /// at the converted instant.
+    /// at the converted instant, and it is on CLOCK_MONOTONIC_RAW's one
+    /// timeline.
     /// @param bounded Time point in this clock's domain, with its accuracy
     [[nodiscard]] auto to_raw(BoundedTime<ClockT> bounded) const -> BoundedTime<MonotonicRawClock>
     {
@@ -600,14 +631,30 @@ class ClockAdapter
 
     /// The time in this clock's domain of a bounded CLOCK_MONOTONIC_RAW
     /// instant. The result's accuracy is the input's plus this mapping's
-    /// at that instant.
+    /// at that instant, and its timeline is the source's.
     /// @param bounded Time point on CLOCK_MONOTONIC_RAW, with its accuracy
     [[nodiscard]] auto from_raw(BoundedTime<MonotonicRawClock> bounded) const -> BoundedTime<ClockT>
     {
-        return {.time = from_raw(bounded.time), .accuracy = detail::add_accuracy(bounded.accuracy, accuracy_at(bounded.time))};
+        ClockQuality const known = quality_or_none();
+        return {
+            .time = from_raw(bounded.time),
+            .accuracy = detail::add_accuracy(bounded.accuracy, known.uncertainty(bounded.time)),
+            .epoch = known.epoch};
     }
 
   private:
+    /// The source's quality, read once so that an accuracy and a timeline
+    /// taken from it belong together. One that claims nothing when the
+    /// source reports none.
+    [[nodiscard]] auto quality_or_none() const -> ClockQuality
+    {
+        if constexpr (QualifiedClockSource<Source>) {
+            return source_->quality();
+        } else {
+            return ClockQuality{};
+        }
+    }
+
     Source const* source_;
 };
 

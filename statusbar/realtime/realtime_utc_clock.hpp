@@ -124,7 +124,7 @@ class UtcClockQualityTracker
     [[nodiscard]] auto read_bounded() const noexcept -> BoundedTime<UtcClock>
     {
         auto const raw = read_monotonic_raw();
-        return {.time = read_utc(), .accuracy = quality_.uncertainty(raw)};
+        return {.time = read_utc(), .accuracy = quality_.uncertainty(raw), .epoch = quality_.epoch};
     }
 
   private:
