@@ -242,12 +242,12 @@ class StateMachine
         : observer_{obs}
     {}
 
-    /// Handle an event, performing UCT chain before and after (if UCT is supported)
-    /// event_time defaults to current time if not specified
+    /// Handle an event, performing UCT chain before and after (if UCT is supported).
+    /// The machine reads no clock: the caller tells it the time of the event.
     /// @param ctx Mutable reference to the state machine context
     /// @param event The event to process
-    /// @param event_time Timestamp for the event (defaults to now)
-    void handle_event(Context& ctx, Event event, TimePoint event_time = Clock::now())
+    /// @param event_time The time of the event, as the caller was told it
+    void handle_event(Context& ctx, Event event, TimePoint event_time)
     {
         if constexpr (has_uct_event) {
             process_uct_chain(ctx, event_time);
@@ -269,7 +269,7 @@ class StateMachine
     /// hook, then the UCT chain. Machines using the Start-state + UCT idiom
     /// get their real initial state's entry hook via that first UCT
     /// transition and don't need to call this.
-    void start(Context& ctx, TimePoint event_time = Clock::now())
+    void start(Context& ctx, TimePoint event_time)
     {
         if constexpr (has_hooks) {
             auto const& entry_hook = Table.get_entry_hook(state_);

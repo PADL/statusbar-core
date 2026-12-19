@@ -93,10 +93,15 @@ What a told function looks like:
   reads the RX clock once and forwards; a reactor adapter that drains a port
   from `on_ready` reads raw once per pass. It is documented as a
   convenience, never as the API.
-- **A default argument for setup and edge calls:** `start(reactor,
-  TimePoint now = sm::Clock::now())`. A caller with a time tells it; a tool
-  reacting to a keypress takes the default. Only where the default needs no
-  member state, and never on a virtual function.
+- **No default argument reads a clock.** `start(reactor, TimePoint now)`
+  has no default. A caller with a time tells it. A tool reacting to a
+  keypress reads its clock at the call, where the read shows. A test names
+  a fixed instant. Through 4.1.4, 56 declarations defaulted `now` to
+  `Clock::now()`, and a unit test that left the argument out read the real
+  clock without saying so.
+- **A destructor is told no time.** One that has to stop a running object
+  stops it at the latest time the object was told, which the object keeps
+  for that one use. It reads no clock.
 - **Callbacks fired from a state machine carry its time.** A handler stashes
   the time it was told (`last_event_time_`) and passes it to each hook:
   `on_connect(idx, stream, mac, now)`, `on_talker_listener(id, ready, now)`,

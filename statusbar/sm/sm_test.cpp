@@ -570,7 +570,7 @@ TEST(sm_core, uct_auto_initialization)
     with_uct::Machine machine;
 
     // First event should trigger UCT chain first (Start -> Ready via initialize)
-    machine.handle_event(ctx, with_uct::Def::Event::Go);
+    machine.handle_event(ctx, with_uct::Def::Event::Go, TimePoint{});
 
     // Should have transitioned Start -> Ready (UCT) -> Running (Go)
     EXPECT_EQ(machine.current_state(), with_uct::Def::State::Running);
@@ -583,16 +583,16 @@ TEST(sm_core, transitions_with_uct)
     with_uct::Machine machine;
 
     // Trigger UCT + Go
-    machine.handle_event(ctx, with_uct::Def::Event::Go);
+    machine.handle_event(ctx, with_uct::Def::Event::Go, TimePoint{});
     EXPECT_EQ(machine.current_state(), with_uct::Def::State::Running);
 
     // Stop
-    machine.handle_event(ctx, with_uct::Def::Event::Stop);
+    machine.handle_event(ctx, with_uct::Def::Event::Stop, TimePoint{});
     EXPECT_EQ(machine.current_state(), with_uct::Def::State::Stopped);
     EXPECT_EQ(ctx.last_action, "stop_running");
 
     // Reset back to Ready
-    machine.handle_event(ctx, with_uct::Def::Event::Reset);
+    machine.handle_event(ctx, with_uct::Def::Event::Reset, TimePoint{});
     EXPECT_EQ(machine.current_state(), with_uct::Def::State::Ready);
     EXPECT_EQ(ctx.last_action, "do_reset");
 }
@@ -603,11 +603,11 @@ TEST(sm_core, ignored_events_with_uct)
     with_uct::Machine machine;
 
     // Trigger UCT + Go to get to Running
-    machine.handle_event(ctx, with_uct::Def::Event::Go);
+    machine.handle_event(ctx, with_uct::Def::Event::Go, TimePoint{});
     int count_before = ctx.action_count;
 
     // Go event in Running state should be ignored (no transition defined)
-    machine.handle_event(ctx, with_uct::Def::Event::Go);
+    machine.handle_event(ctx, with_uct::Def::Event::Go, TimePoint{});
     EXPECT_EQ(machine.current_state(), with_uct::Def::State::Running);
     EXPECT_EQ(ctx.action_count, count_before);  // No action executed
 }
@@ -618,7 +618,7 @@ TEST(sm_core, reset_state_machine)
     with_uct::Machine machine;
 
     // Get to Running state
-    machine.handle_event(ctx, with_uct::Def::Event::Go);
+    machine.handle_event(ctx, with_uct::Def::Event::Go, TimePoint{});
     EXPECT_EQ(machine.current_state(), with_uct::Def::State::Running);
 
     // Reset the state machine
@@ -646,12 +646,12 @@ TEST(sm_core, transitions_without_uct)
     without_uct::Machine machine;
 
     // Activate
-    machine.handle_event(ctx, without_uct::Def::Event::Activate);
+    machine.handle_event(ctx, without_uct::Def::Event::Activate, TimePoint{});
     EXPECT_EQ(machine.current_state(), without_uct::Def::State::Active);
     EXPECT_EQ(ctx.value, 1);
 
     // Deactivate
-    machine.handle_event(ctx, without_uct::Def::Event::Deactivate);
+    machine.handle_event(ctx, without_uct::Def::Event::Deactivate, TimePoint{});
     EXPECT_EQ(machine.current_state(), without_uct::Def::State::Idle);
     EXPECT_EQ(ctx.value, 0);
 }
@@ -662,16 +662,16 @@ TEST(sm_core, ignored_events_without_uct)
     without_uct::Machine machine;
 
     // Deactivate in Idle state should be ignored
-    machine.handle_event(ctx, without_uct::Def::Event::Deactivate);
+    machine.handle_event(ctx, without_uct::Def::Event::Deactivate, TimePoint{});
     EXPECT_EQ(machine.current_state(), without_uct::Def::State::Idle);
 
     // Activate to get to Active
-    machine.handle_event(ctx, without_uct::Def::Event::Activate);
+    machine.handle_event(ctx, without_uct::Def::Event::Activate, TimePoint{});
     EXPECT_EQ(machine.current_state(), without_uct::Def::State::Active);
 
     // Activate again in Active state should be ignored
     ctx.value = 99;  // Change value to verify no action
-    machine.handle_event(ctx, without_uct::Def::Event::Activate);
+    machine.handle_event(ctx, without_uct::Def::Event::Activate, TimePoint{});
     EXPECT_EQ(machine.current_state(), without_uct::Def::State::Active);
     EXPECT_EQ(ctx.value, 99);  // Value unchanged
 }
@@ -690,7 +690,7 @@ TEST(sm_core, observer_records_transitions)
     StateMachine<with_uct::Def, with_uct::table, Obs> machine{obs};
 
     // First event triggers UCT + Go
-    machine.handle_event(ctx, with_uct::Def::Event::Go);
+    machine.handle_event(ctx, with_uct::Def::Event::Go, TimePoint{});
 
     // Should have recorded two transitions
     EXPECT_EQ(transitions.size(), 2);
@@ -718,11 +718,11 @@ TEST(sm_core, observer_no_notification_on_ignored_event)
     StateMachine<with_uct::Def, with_uct::table, Obs> machine{obs};
 
     // Get to Running state
-    machine.handle_event(ctx, with_uct::Def::Event::Go);
+    machine.handle_event(ctx, with_uct::Def::Event::Go, TimePoint{});
     size_t count_after_go = transitions.size();
 
     // Go in Running is ignored - should not record
-    machine.handle_event(ctx, with_uct::Def::Event::Go);
+    machine.handle_event(ctx, with_uct::Def::Event::Go, TimePoint{});
     EXPECT_EQ(transitions.size(), count_after_go);
 }
 
@@ -738,7 +738,7 @@ TEST(sm_core, noop_self_transition_no_observer_notification)
     StateMachine<with_uct::Def, with_uct::table, Obs> machine{obs};
 
     // Get to Ready state (UCT transition)
-    machine.handle_event(ctx, with_uct::Def::Event::Reset);
+    machine.handle_event(ctx, with_uct::Def::Event::Reset, TimePoint{});
 
     // The table has: t.at(State::Ready, Event::Reset) = T::transition(State::Ready)
     // This is a self-transition (Ready -> Ready with no action)
@@ -746,7 +746,7 @@ TEST(sm_core, noop_self_transition_no_observer_notification)
     EXPECT_EQ(count_after_uct, 1);  // Just the UCT Start->Ready
 
     // Reset in Ready is a no-action self-transition
-    machine.handle_event(ctx, with_uct::Def::Event::Reset);
+    machine.handle_event(ctx, with_uct::Def::Event::Reset, TimePoint{});
 
     // Observer should NOT be notified (state didn't change and no action ran)
     EXPECT_EQ(transitions.size(), count_after_uct);
@@ -1311,7 +1311,7 @@ TEST(sm_hooks, uct_and_transition_fire_hooks_in_uml_order)
 
     // UCT chain: Begin -> Idle fires entry(Idle); then Go: Idle -> Running
     // fires go_action then entry(Running). Idle has no exit hook.
-    machine.handle_event(ctx, with_hooks::Def::Event::Go);
+    machine.handle_event(ctx, with_hooks::Def::Event::Go, TimePoint{});
 
     EXPECT_EQ(ctx.trace.size(), 3);
     EXPECT_EQ(ctx.trace[0], "enter_idle");
@@ -1325,11 +1325,11 @@ TEST(sm_hooks, exit_runs_before_entry_on_transition)
     with_hooks::Context ctx;
     with_hooks::Machine machine;
 
-    machine.handle_event(ctx, with_hooks::Def::Event::Go);
+    machine.handle_event(ctx, with_hooks::Def::Event::Go, TimePoint{});
     ctx.trace.clear();
 
     // Running -> Idle: exit(Running) then entry(Idle)
-    machine.handle_event(ctx, with_hooks::Def::Event::Stop);
+    machine.handle_event(ctx, with_hooks::Def::Event::Stop, TimePoint{});
 
     EXPECT_EQ(ctx.trace.size(), 2);
     EXPECT_EQ(ctx.trace[0], "exit_running");
@@ -1342,11 +1342,11 @@ TEST(sm_hooks, self_transition_reruns_exit_and_entry)
     with_hooks::Context ctx;
     with_hooks::Machine machine;
 
-    machine.handle_event(ctx, with_hooks::Def::Event::Go);
+    machine.handle_event(ctx, with_hooks::Def::Event::Go, TimePoint{});
     ctx.trace.clear();
 
     // Kick loops Running -> Running with no action: the state box re-executes
-    machine.handle_event(ctx, with_hooks::Def::Event::Kick);
+    machine.handle_event(ctx, with_hooks::Def::Event::Kick, TimePoint{});
 
     EXPECT_EQ(ctx.trace.size(), 2);
     EXPECT_EQ(ctx.trace[0], "exit_running");
@@ -1363,11 +1363,11 @@ TEST(sm_hooks, hook_only_self_transition_notifies_observer)
     with_hooks::Context ctx;
     StateMachine<with_hooks::Def, with_hooks::table, Obs> machine{obs};
 
-    machine.handle_event(ctx, with_hooks::Def::Event::Go);
+    machine.handle_event(ctx, with_hooks::Def::Event::Go, TimePoint{});
     size_t const count_after_go = transitions.size();
 
     // Kick has no action and no state change, but hooks ran -> notify
-    machine.handle_event(ctx, with_hooks::Def::Event::Kick);
+    machine.handle_event(ctx, with_hooks::Def::Event::Kick, TimePoint{});
 
     EXPECT_EQ(transitions.size(), count_after_go + 1);
     EXPECT_EQ(transitions.back().old_state, with_hooks::Def::State::Running);
@@ -1381,7 +1381,7 @@ TEST(sm_hooks, start_runs_initial_entry_hook_and_uct_chain)
     with_hooks::Machine machine;
 
     // Begin has no entry hook; the UCT chain lands in Idle firing its hook
-    machine.start(ctx);
+    machine.start(ctx, TimePoint{});
 
     EXPECT_EQ(ctx.trace.size(), 1);
     EXPECT_EQ(ctx.trace[0], "enter_idle");
@@ -1393,7 +1393,7 @@ TEST(sm_hooks, reset_is_hard_and_runs_no_hooks)
     with_hooks::Context ctx;
     with_hooks::Machine machine;
 
-    machine.handle_event(ctx, with_hooks::Def::Event::Go);
+    machine.handle_event(ctx, with_hooks::Def::Event::Go, TimePoint{});
     ctx.trace.clear();
 
     machine.reset();

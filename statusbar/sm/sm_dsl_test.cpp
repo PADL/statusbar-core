@@ -131,7 +131,7 @@ TEST(sm_dsl, parsed_machine_runs_with_actions_and_hooks)
     dsl_machine::Machine machine;
 
     // UCT: Start -> Idle (init); Go: Idle -> Running (log_go + entry hook)
-    machine.handle_event(ctx, dsl_machine::Def::Event::Go);
+    machine.handle_event(ctx, dsl_machine::Def::Event::Go, TimePoint{});
 
     EXPECT_EQ(machine.current_state(), dsl_machine::Def::State::Running);
     EXPECT_EQ(ctx.trace.size(), 3);
@@ -145,10 +145,10 @@ TEST(sm_dsl, self_loop_reruns_hooks)
     dsl_machine::Context ctx;
     dsl_machine::Machine machine;
 
-    machine.handle_event(ctx, dsl_machine::Def::Event::Go);
+    machine.handle_event(ctx, dsl_machine::Def::Event::Go, TimePoint{});
     ctx.trace.clear();
 
-    machine.handle_event(ctx, dsl_machine::Def::Event::Kick);
+    machine.handle_event(ctx, dsl_machine::Def::Event::Kick, TimePoint{});
 
     EXPECT_EQ(ctx.trace.size(), 2);
     EXPECT_EQ(ctx.trace[0], "exit_running");

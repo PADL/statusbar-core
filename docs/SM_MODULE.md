@@ -192,10 +192,10 @@ paths out.
   (same state, no action) is invisible to the observer.
 - A machine is **told the time**: `handle_event(ctx, event, now)` and
   `start(ctx, now)` take the `TimePoint` of the frame or tick being
-  handled, and every action receives it. The defaulted `Clock::now()`
-  argument is for setup and edge calls that own no tick; production
-  drivers (reactor handlers, timers) always pass the time they were
-  told. See core's [TIME_POLICY.md](TIME_POLICY.md).
+  handled, and every action receives it. Neither has a default: a
+  reactor handler or a timer passes the time it was told, a tool's
+  setup reads its clock at the call, and a test names a fixed instant.
+  See core's [TIME_POLICY.md](TIME_POLICY.md).
 - Actions have signature `void(Context&, TimePoint)`. The name shown in
   DOT/Markdown comes from `function_name<Fn>`, which parses
   `std::source_location::current().function_name()` for both Clang and
