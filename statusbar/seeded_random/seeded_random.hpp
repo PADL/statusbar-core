@@ -22,6 +22,10 @@ namespace statusbar {
 /// same run every time, and a program that wants a run nobody can predict
 /// draws its seed from secure_random_bytes() where it starts.
 ///
+/// Code deep in a program, which should not make everything above it carry
+/// a seed down, takes its seed from the program's global seed instead: see
+/// seeded_random_global.hpp.
+///
 /// The standard library's engines give the same sequence everywhere too, but
 /// its distributions do not: std::uniform_int_distribution answers differently
 /// from one standard library to the next. below() is this module's own range

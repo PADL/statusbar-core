@@ -119,8 +119,11 @@ assertion to pass.
 
 ## Dependencies
 
-- **Statusbar modules:** none. The framework is the root of the
-  dependency graph so every other module's tests can link it.
+- **Statusbar modules:** the headers of `seeded_random`, which need
+  nothing else: the framework sets the global seed before every test (see
+  [SEEDED_RANDOM_MODULE.md](SEEDED_RANDOM_MODULE.md)). Otherwise the
+  framework is the root of the dependency graph, so every other module's
+  tests can link it.
 - **System / external:** `<exception>`, `<print>`, `<stdexcept>`,
   `<string>`, `<string_view>`, `<type_traits>`, `<vector>` from the
   C++23 standard library, plus `<array>` and `<cstdint>` for the

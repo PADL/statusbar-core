@@ -3,6 +3,9 @@
 
 #include "statusbar/test/test.hpp"
 
+#include "statusbar/seeded_random/seeded_random_global.hpp"
+#include "statusbar/test/test_seed.hpp"
+
 namespace statusbar::test {
 
 std::vector<TestInfo> TestRegister::tests;
@@ -24,6 +27,9 @@ auto TestRegister::begin_test() noexcept -> void
     g_current_test_failed = false;
     g_current_test_skipped = false;
     g_current_test_skip_reason = "";
+    // Code that takes its seed from the global seed draws the same values in
+    // every run of a test, whichever tests ran before it.
+    set_global_seed(seed());
 }
 
 auto TestRegister::body_did_not_fail(TestInfo const& info) -> bool
