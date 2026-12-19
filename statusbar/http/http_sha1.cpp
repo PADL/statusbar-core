@@ -3,8 +3,9 @@
 
 #include "statusbar/http/http_sha1.hpp"
 
+#include <algorithm>
+#include <array>
 #include <bit>
-#include <cstring>
 
 namespace statusbar::http {
 
@@ -57,6 +58,58 @@ void sha1_block(uint32_t state[5], uint8_t const block[64]) noexcept
     state[4] += e;
 }
 
+/// The count of message bits, most significant byte first, into the eight
+/// bytes at @p at.
+void store_bit_count(uint8_t* const at, uint64_t const bits) noexcept
+{
+    for (int i = 0; i < 8; ++i) {
+        at[i] = uint8_t(bits >> (56 - (8 * i)));
+    }
+}
+
+/// The padded end of the message: what is left of the input after its whole
+/// blocks, the 0x80 mark, zeros and the bit count. One block, or two when
+/// the count does not fit behind what is left.
+void sha1_finish(uint32_t state[5], std::span<uint8_t const> const rest, uint64_t const message_bytes) noexcept
+{
+    uint8_t tail[128] = {};
+    // Copied as a range: an empty input is a view with no bytes and maybe
+    // no address, and memcpy may not be handed a null pointer even for
+    // zero bytes.
+    std::ranges::copy(rest, tail);
+    tail[rest.size()] = 0x80;
+    size_t const tail_len = rest.size() + 1 + 8 <= 64 ? 64 : 128;
+    store_bit_count(tail + tail_len - 8, message_bytes * 8);
+    for (size_t at = 0; at < tail_len; at += 64) {
+        sha1_block(state, tail + at);
+    }
+}
+
+/// The five words of the state, most significant byte first.
+void store_digest(uint32_t const state[5], std::span<uint8_t, 20> const digest) noexcept
+{
+    for (int i = 0; i < 5; ++i) {
+        digest[size_t(i) * 4] = uint8_t(state[i] >> 24);
+        digest[(size_t(i) * 4) + 1] = uint8_t(state[i] >> 16);
+        digest[(size_t(i) * 4) + 2] = uint8_t(state[i] >> 8);
+        digest[(size_t(i) * 4) + 3] = uint8_t(state[i]);
+    }
+}
+
+/// SHA-1 of the client's key followed by the protocol's GUID (RFC 6455
+/// 4.2.2). A key too long to be one is cut short: the client refuses the
+/// answer to it either way.
+void sha1_of_key_and_guid(std::string_view const client_key, std::span<uint8_t, 20> const digest) noexcept
+{
+    std::array<uint8_t, 128> material{};
+    std::string_view const key = client_key.substr(0, material.size() - WS_GUID.size());
+    // Copied as ranges: a request without the header gives an empty key
+    // with no address.
+    auto const after_key = std::ranges::copy(key, material.begin()).out;
+    std::ranges::copy(WS_GUID, after_key);
+    sha1(std::span<uint8_t const>{material}.first(key.size() + WS_GUID.size()), digest);
+}
+
 }  // namespace
 
 void sha1(std::span<uint8_t const> input, std::span<uint8_t, 20> digest) noexcept
@@ -67,28 +120,8 @@ void sha1(std::span<uint8_t const> input, std::span<uint8_t, 20> digest) noexcep
     for (; at + 64 <= input.size(); at += 64) {
         sha1_block(state, input.data() + at);
     }
-
-    // Final block(s): remainder + 0x80 pad + zero fill + 64-bit bit length.
-    uint8_t tail[128] = {};
-    size_t const remainder = input.size() - at;
-    std::memcpy(tail, input.data() + at, remainder);
-    tail[remainder] = 0x80;
-    size_t const tail_len = remainder + 1 + 8 <= 64 ? 64 : 128;
-    uint64_t const bits = uint64_t(input.size()) * 8;
-    for (int i = 0; i < 8; ++i) {
-        tail[tail_len - 8 + i] = uint8_t(bits >> (56 - (8 * i)));
-    }
-    sha1_block(state, tail);
-    if (tail_len == 128) {
-        sha1_block(state, tail + 64);
-    }
-
-    for (int i = 0; i < 5; ++i) {
-        digest[size_t(i) * 4] = uint8_t(state[i] >> 24);
-        digest[(size_t(i) * 4) + 1] = uint8_t(state[i] >> 16);
-        digest[(size_t(i) * 4) + 2] = uint8_t(state[i] >> 8);
-        digest[(size_t(i) * 4) + 3] = uint8_t(state[i]);
-    }
+    sha1_finish(state, input.subspan(at), input.size());
+    store_digest(state, digest);
 }
 
 auto base64_encode(std::span<uint8_t const> input, std::span<char> out) noexcept -> size_t
@@ -125,14 +158,8 @@ auto base64_encode(std::span<uint8_t const> input, std::span<char> out) noexcept
 
 auto ws_accept_key(std::string_view client_key) noexcept -> WsAcceptKey
 {
-    uint8_t material[128];
-    size_t const n = std::min(client_key.size(), sizeof material - WS_GUID.size());
-    std::memcpy(material, client_key.data(), n);
-    std::memcpy(material + n, WS_GUID.data(), WS_GUID.size());
-
-    uint8_t digest[20];
-    sha1(std::span<uint8_t const>{material, n + WS_GUID.size()}, digest);
-
+    std::array<uint8_t, 20> digest{};
+    sha1_of_key_and_guid(client_key, digest);
     WsAcceptKey key{};
     (void)base64_encode(digest, key.chars);
     return key;

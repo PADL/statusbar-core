@@ -40,6 +40,25 @@ class EchoHandler : public HttpHandler
     std::vector<uint8_t> body;
 };
 
+/// Replies with a header whose value is an empty view with no address, and
+/// with a body that is one too.
+class EmptyValuesHandler : public HttpHandler
+{
+  public:
+    auto on_headers(HttpRequest const&, ResponseWriter&) -> Disposition override { return Disposition::buffer(); }
+
+    void on_body_chunk(HttpRequest const&, std::span<uint8_t const>) override {}
+
+    void on_complete(HttpRequest const&, ResponseWriter& writer) override
+    {
+        header_added = writer.add_header("X-Empty", std::string_view{});
+        sent = writer.send(200, "text/plain", std::span<uint8_t const>{});
+    }
+
+    bool header_added{false};
+    bool sent{false};
+};
+
 /// Streaming counter: accepts any length chunk by chunk, replies with the
 /// total from per-slot external storage.
 class CountHandler : public HttpHandler
@@ -193,6 +212,22 @@ TEST(http_handler, buffered_echo_round_trip)
     c.send_all("def");
     fx.pump();
     EXPECT_TRUE(body_of(c.received()) == "abcdef");
+}
+
+TEST(http_handler, a_header_value_and_a_body_with_no_bytes_and_no_address_are_sent_as_empty)
+{
+    Fixture fx;
+    EmptyValuesHandler handler;
+    EXPECT_TRUE(fx.server->add_route(HttpMethod::get, "/empty", handler));
+
+    ToldClient c{fx.site.wire};
+    c.send_all("GET /empty HTTP/1.1\r\nHost: t\r\n\r\n");
+    fx.pump();
+    std::string const response = c.received();
+    EXPECT_TRUE(handler.header_added && handler.sent);
+    EXPECT_TRUE(status_line(response) == "HTTP/1.1 200 OK");
+    EXPECT_TRUE(response.find("X-Empty: \r\n") != std::string::npos);
+    EXPECT_TRUE(header_value(response, "Content-Length") == "0" && body_of(response).empty());
 }
 
 TEST(http_handler, streaming_accepts_beyond_max_body)

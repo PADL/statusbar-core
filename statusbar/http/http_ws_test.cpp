@@ -9,7 +9,10 @@
 #include "statusbar/test/test.hpp"
 
 #include <array>
+#include <cstddef>
+#include <cstdint>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -141,9 +144,70 @@ struct Fixture
     }
 };
 
+/// SHA-1 of @p count letters 'a', as hex digits.
+auto sha1_hex_of_a(size_t const count) -> std::string
+{
+    static constexpr std::string_view DIGITS = "0123456789abcdef";
+    std::vector<uint8_t> const input(count, uint8_t{'a'});
+    std::array<uint8_t, 20> digest{};
+    sha1(input, digest);
+    std::string out;
+    for (uint8_t const byte : digest) {
+        out += {DIGITS[byte >> 4U], DIGITS[byte & 0x0fU]};
+    }
+    return out;
+}
+
+/// A message length and its SHA-1, from a reference implementation.
+struct Sha1Case
+{
+    size_t count;
+    std::string_view hex;
+};
+
 }  // namespace
 
 // ---- pure-codec and hash tests ---------------------------------------------
+
+TEST(http_ws, sha1_pads_right_at_every_length_around_a_block_end)
+{
+    // 55 is the longest message whose bit count fits behind it in one block; 56 to 64 take a second.
+    static constexpr std::array<Sha1Case, 12> CASES{{
+        {0, "da39a3ee5e6b4b0d3255bfef95601890afd80709"},
+        {1, "86f7e437faa5a7fce15d1ddcb9eaeaea377667b8"},
+        {54, "b05d71c64979cb95fa74a33cdb31a40d258ae02e"},
+        {55, "c1c8bbdc22796e28c0e15163d20899b65621d65a"},
+        {56, "c2db330f6083854c99d4b5bfb6e8f29f201be699"},
+        {57, "f08f24908d682555111be7ff6f004e78283d989a"},
+        {63, "03f09f5b158a7a8cdad920bddc29b81c18a551f5"},
+        {64, "0098ba824b5c16427bd7a1122a5a442a25ec644d"},
+        {65, "11655326c708d70319be2610e8a57d9a5b959d3b"},
+        {119, "ee971065aaa017e0632a8ca6c77bb3bf8b1dfc56"},
+        {120, "f34c1488385346a55709ba056ddd08280dd4c6d6"},
+        {128, "ad5b3fdbcb526778c2839d2f151ea753995e26a0"},
+    }};
+    for (Sha1Case const& c : CASES) {
+        EXPECT_TRUE(sha1_hex_of_a(c.count) == c.hex);
+    }
+}
+
+TEST(http_ws, sha1_of_an_input_with_no_bytes_and_no_address_is_the_empty_digest)
+{
+    std::array<uint8_t, 20> digest{};
+    sha1(std::span<uint8_t const>{}, digest);
+    EXPECT_EQ(digest[0], 0xda);
+    EXPECT_EQ(digest[19], 0x09);
+}
+
+TEST(http_ws, the_accept_key_of_a_missing_or_overlong_key_is_still_an_answer)
+{
+    // A request without the header gives an empty key with no address: the answer is the GUID's own.
+    EXPECT_TRUE(ws_accept_key(std::string_view{}).view() == "Kfh9QIsMVZcl6xEPYxPHzW8SZ8w=");
+    // A key longer than any real one is cut at 92 characters and overruns nothing.
+    std::string const overlong(200, 'k');
+    EXPECT_TRUE(ws_accept_key(overlong).view() == "LY9EluoxzTck+ySKVLqXrQNaqCc=");
+    EXPECT_TRUE(ws_accept_key(overlong).view() == ws_accept_key(std::string_view{overlong}.substr(0, 92)).view());
+}
 
 TEST(http_ws, sha1_and_base64_vectors)
 {

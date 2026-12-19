@@ -109,12 +109,12 @@ namespace {
     return at + separator.size() + name.size();
 }
 
-/// Copy @p text to @p at.
+/// Copy @p text to @p at. As a range: an empty text may have no address,
+/// which memcpy may not be handed.
 /// @return where the next character goes
 [[nodiscard]] auto put(char* at, std::string_view text) noexcept -> char*
 {
-    std::memcpy(at, text.data(), text.size());
-    return at + text.size();
+    return std::ranges::copy(text, at).out;
 }
 
 /// A static route's Cache-Control header line, written into @p line: the
@@ -260,7 +260,8 @@ auto HttpEngine::Connection::append_tx(std::span<uint8_t const> bytes) noexcept 
     if (tx_len + bytes.size() > tx.size()) {
         return false;
     }
-    std::memcpy(tx.data() + tx_len, bytes.data(), bytes.size());
+    // As a range: empty bytes may have no address, which memcpy may not be handed.
+    std::ranges::copy(bytes, std::span{tx}.subspan(tx_len).begin());
     tx_len += bytes.size();
     return true;
 }
@@ -273,7 +274,7 @@ void HttpEngine::Connection::stage_tx(size_t len) noexcept
 
 void HttpEngine::Connection::stage_fixed(std::string_view bytes) noexcept
 {
-    std::memcpy(tx.data(), bytes.data(), bytes.size());
+    std::ranges::copy(bytes, tx.begin());
     stage_tx(bytes.size());
 }
 
@@ -1441,7 +1442,8 @@ auto HttpEngine::ws_append_message(size_t slot, WsFrameHeader const& header, std
         ws_fail(slot, 1009, now_ns);
         return FrameOutcome::failed;
     }
-    std::memcpy(c.ws_msg.data() + c.ws_msg_len, payload.data(), payload.size());
+    // As a range: an empty payload may have no address, which memcpy may not be handed.
+    std::ranges::copy(payload, std::span{c.ws_msg}.subspan(c.ws_msg_len).begin());
     c.ws_msg_len += payload.size();
     c.ws_fragmented = !header.fin;
     return FrameOutcome::handled;
