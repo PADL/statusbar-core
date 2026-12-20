@@ -104,6 +104,21 @@ using FileDescriptor = ::statusbar::FileDescriptor;
     return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINPROGRESS;
 }
 
+/// What a send the kernel refused is reported as, from the errno it left (@p error_number):
+/// would_block where the socket's own send buffer is full (EAGAIN: frames sent before are still
+/// waiting below), no_buffer_space where the queue below would not take the frame (ENOBUFS),
+/// and send_failed for anything else.
+[[nodiscard]] inline auto send_refusal(int const error_number) noexcept -> NetError
+{
+    if ((error_number == EAGAIN) || (error_number == EWOULDBLOCK) || (error_number == EINPROGRESS)) {
+        return NetError::would_block;
+    }
+    if (error_number == ENOBUFS) {
+        return NetError::no_buffer_space;
+    }
+    return NetError::send_failed;
+}
+
 /// Check if an error indicates the operation was interrupted
 [[nodiscard]] inline auto was_interrupted() noexcept -> bool
 {

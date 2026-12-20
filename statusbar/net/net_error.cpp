@@ -49,6 +49,8 @@ auto NetErrorCategory::message(int ev) const -> std::string
             return "Invalid argument";
         case NetError::invalid_handle:
             return "Invalid slot handle";
+        case NetError::no_buffer_space:
+            return "No buffer space";
         case NetError::not_supported:
             return "Operation not supported on this platform";
         default:

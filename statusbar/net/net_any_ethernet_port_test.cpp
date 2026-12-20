@@ -169,6 +169,29 @@ TEST(any_ethernet_port, a_test_port_counts_flushes_and_cycles_and_can_refuse_com
     EXPECT_EQ(test->tx_pending(), size_t{1});
 }
 
+// A test port told an error refuses its commits with that error, until it is told to take them again;
+// refuse_commits(true) after that refuses with send_failed as it always did.
+TEST(any_ethernet_port, a_test_port_refuses_commits_with_the_error_it_is_given)
+{
+    AnyEthernetPort port;
+    EXPECT_TRUE(port.open_test({.hardware_address = ieee::Eui48{0x02, 0, 0, 0, 0, 1}, .frame_pool_size = 1}).has_value());
+    auto* const test = port.as<TestPortContext>();
+    auto const commit = [&port]() -> Status {
+        auto const slot = port.tx_start(0);
+        return slot.has_value() ? port.tx_commit(slot->handle, 60) : Status{failure(slot.error())};
+    };
+    test->refuse_commits_with(NetError::would_block);
+    EXPECT_TRUE(commit() == Status{failure(NetError::would_block)});
+    test->refuse_commits_with(NetError::no_buffer_space);
+    EXPECT_TRUE(commit() == Status{failure(NetError::no_buffer_space)});
+    test->refuse_commits(true);
+    EXPECT_TRUE(commit() == Status{failure(NetError::send_failed)});
+    EXPECT_EQ(test->tx_pending(), size_t{0});
+    test->refuse_commits(false);
+    EXPECT_TRUE(commit().has_value());
+    EXPECT_EQ(test->tx_pending(), size_t{1});
+}
+
 // The pin path reaches the xdp backend: one outside bpffs is refused as
 // such, before the interface is looked up or anything is attached.
 TEST(any_ethernet_port, the_xdp_backend_accepts_the_pin_path)

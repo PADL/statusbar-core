@@ -27,6 +27,7 @@ void TestPortContext::forget_traffic() noexcept
 void TestPortContext::reset_test_controls() noexcept
 {
     refuse_commits_ = false;
+    commit_refusal_ = NetError::send_failed;
     tx_flushes_ = 0;
     cycles_begun_ = 0;
     cycles_ended_ = 0;
@@ -67,7 +68,7 @@ auto TestPortContext::tx_commit(uint64_t handle, size_t len) -> Status
     }
     if (refuse_commits_) {
         free_list_.push_back(handle);
-        return failure(NetError::send_failed);
+        return failure(commit_refusal_);
     }
     capture_tx(handle, len);
     free_list_.push_back(handle);

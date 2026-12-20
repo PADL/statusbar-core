@@ -18,9 +18,11 @@
 #include "statusbar/ieee/ieee_protocols.hpp"
 #include "statusbar/net/net_error.hpp"
 #include "statusbar/net/net_rawnet_filter.hpp"
+#include "statusbar/net/net_socket.hpp"
 #include "statusbar/test/test.hpp"
 
 #include <array>
+#include <cerrno>
 #include <cstdint>
 #include <span>
 #include <vector>
@@ -93,6 +95,19 @@ TEST(rawnet_talker, a_valid_filter_on_a_closed_socket_is_not_connected)
         return;
     }
     EXPECT_EQ(status.error(), make_error_code(NetError::not_connected));
+}
+
+// A send the kernel refused is reported by what its errno says: the socket's own send buffer full,
+// the queue below refusing the frame, or anything else.
+TEST(rawnet_talker, a_refused_send_is_named_by_its_errno)
+{
+    EXPECT_TRUE(send_refusal(EAGAIN) == NetError::would_block);
+    EXPECT_TRUE(send_refusal(EWOULDBLOCK) == NetError::would_block);
+    EXPECT_TRUE(send_refusal(ENOBUFS) == NetError::no_buffer_space);
+    EXPECT_TRUE(send_refusal(ENETDOWN) == NetError::send_failed);
+    EXPECT_TRUE(send_refusal(EMSGSIZE) == NetError::send_failed);
+    EXPECT_TRUE(send_refusal(EPERM) == NetError::send_failed);
+    EXPECT_TRUE(make_error_code(NetError::no_buffer_space).message() == "No buffer space");
 }
 
 TEST(rawnet_talker, set_priority_on_a_closed_socket_is_not_connected)

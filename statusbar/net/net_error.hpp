@@ -34,6 +34,7 @@ enum class NetError
     invalid_argument,
     invalid_handle,
     not_supported,
+    no_buffer_space,
 };
 
 /// Error category for NetError

@@ -8,6 +8,7 @@
 /// Satisfies the EthernetPort concept.
 
 #include "statusbar/ieee/ieee.hpp"
+#include "statusbar/net/net_error.hpp"
 #include "statusbar/net/net_ethernet_port.hpp"
 #include "statusbar/status/status.hpp"
 
@@ -179,7 +180,17 @@ class TestPortContext
     [[nodiscard]] auto cycles_ended() const noexcept -> size_t { return cycles_ended_; }
 
     /// Refuse every tx_commit() (NetError::send_failed, the slot freed) until called with false.
-    void refuse_commits(bool const refuse) noexcept { refuse_commits_ = refuse; }
+    void refuse_commits(bool const refuse) noexcept
+    {
+        refuse_commits_ = refuse;
+        commit_refusal_ = NetError::send_failed;
+    }
+    /// Refuse every tx_commit() with @p error (the slot freed) until refuse_commits(false).
+    void refuse_commits_with(NetError const error) noexcept
+    {
+        refuse_commits_ = true;
+        commit_refusal_ = error;
+    }
 
     /// Returns the list of multicast groups joined so far.
     [[nodiscard]] auto joined_multicast_groups() const noexcept -> std::span<ieee::Eui48 const>
@@ -204,6 +215,7 @@ class TestPortContext
 
     bool valid_{false};
     bool refuse_commits_{false};
+    NetError commit_refusal_{NetError::send_failed};
     size_t tx_flushes_{0};
     size_t cycles_begun_{0};
     size_t cycles_ended_{0};

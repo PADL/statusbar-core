@@ -248,7 +248,7 @@ void RawnetContext::close() noexcept
 }
 
 [[nodiscard]] auto RawnetContext::send(std::span<uint8_t const> full_frame) const noexcept -> StatusValue<ssize_t>
-{
+{  // NOLINT(statusbar-block-statements) a frame built field by field, then sent: waits for a split
     if (fd_ < 0) {
         return failure(NetError::not_connected);
     }
@@ -270,17 +270,14 @@ void RawnetContext::close() noexcept
     } while (sent_len < 0 && errno == EINTR);
 
     if (sent_len < 0) {
-        if (would_block()) {
-            return failure(NetError::would_block);
-        }
-        return failure(NetError::send_failed);
+        return failure(send_refusal(errno));
     }
 
     return success(static_cast<ssize_t>(sent_len - ETHERNET_HEADER_SIZE));
 }
 
 [[nodiscard]] auto RawnetContext::send(Eui48 const* dest_mac, std::span<uint8_t const> payload) noexcept -> StatusValue<ssize_t>
-{
+{  // NOLINT(statusbar-block-statements) a frame built field by field, then sent: waits for a split
     if (fd_ < 0) {
         return failure(NetError::not_connected);
     }
@@ -322,10 +319,7 @@ void RawnetContext::close() noexcept
     } while (sent_len < 0 && errno == EINTR);
 
     if (sent_len < 0) {
-        if (would_block()) {
-            return failure(NetError::would_block);
-        }
-        return failure(NetError::send_failed);
+        return failure(send_refusal(errno));
     }
 
     return success(static_cast<ssize_t>(sent_len - ETHERNET_HEADER_SIZE));
@@ -333,7 +327,7 @@ void RawnetContext::close() noexcept
 
 [[nodiscard]] auto RawnetContext::send_vlan(
     Eui48 const* dest_mac, std::span<uint8_t const> payload, uint16_t vlan_id, uint8_t pcp) noexcept -> StatusValue<ssize_t>
-{
+{  // NOLINT(statusbar-block-statements) a frame built field by field, then sent: waits for a split
     if (fd_ < 0) {
         return failure(NetError::not_connected);
     }
@@ -378,10 +372,7 @@ void RawnetContext::close() noexcept
     } while (sent_len < 0 && errno == EINTR);
 
     if (sent_len < 0) {
-        if (would_block()) {
-            return failure(NetError::would_block);
-        }
-        return failure(NetError::send_failed);
+        return failure(send_refusal(errno));
     }
 
     // Egress tap: hand the exact on-wire frame (full L2, VLAN tag included) to an
@@ -812,17 +803,14 @@ void RawnetContext::close() noexcept
     } while (sent_len < 0 && errno == EINTR);
 
     if (sent_len < 0) {
-        if (would_block()) {
-            return failure(NetError::would_block);
-        }
-        return failure(NetError::send_failed);
+        return failure(send_refusal(errno));
     }
 
     return success(static_cast<ssize_t>(sent_len - ETHERNET_HEADER_SIZE));
 }
 
 [[nodiscard]] auto RawnetContext::send(Eui48 const* dest_mac, std::span<uint8_t const> payload) noexcept -> StatusValue<ssize_t>
-{
+{  // NOLINT(statusbar-block-statements) a frame built field by field, then sent: waits for a split
     if (fd_ < 0) {
         return failure(NetError::not_connected);
     }
@@ -853,10 +841,7 @@ void RawnetContext::close() noexcept
     } while (sent_len < 0 && errno == EINTR);
 
     if (sent_len < 0) {
-        if (would_block()) {
-            return failure(NetError::would_block);
-        }
-        return failure(NetError::send_failed);
+        return failure(send_refusal(errno));
     }
 
     return success(static_cast<ssize_t>(sent_len - ETHERNET_HEADER_SIZE));
@@ -864,7 +849,7 @@ void RawnetContext::close() noexcept
 
 [[nodiscard]] auto RawnetContext::send_vlan(
     Eui48 const* dest_mac, std::span<uint8_t const> payload, uint16_t vlan_id, uint8_t pcp) noexcept -> StatusValue<ssize_t>
-{
+{  // NOLINT(statusbar-block-statements) a frame built field by field, then sent: waits for a split
     if (fd_ < 0) {
         return failure(NetError::not_connected);
     }
@@ -896,10 +881,7 @@ void RawnetContext::close() noexcept
     } while (sent_len < 0 && errno == EINTR);
 
     if (sent_len < 0) {
-        if (would_block()) {
-            return failure(NetError::would_block);
-        }
-        return failure(NetError::send_failed);
+        return failure(send_refusal(errno));
     }
 
     // Egress tap: hand the exact on-wire frame (full L2, VLAN tag included) to an
