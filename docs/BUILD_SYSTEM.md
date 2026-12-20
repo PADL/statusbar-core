@@ -498,8 +498,9 @@ line that begins `NOT CHECKED`; `STATUSBAR_BLOCK_STATEMENTS_STRICT=1`
 makes that a failure. Before it looks at any file it runs the plugin on
 a block over the limit, and fails if nothing is reported: a plugin built
 for one LLVM can load into another, list its check and count nothing.
-`STATUSBAR_BUILD_DIR`, `STATUSBAR_TIDY_PLUGIN` and `CLANG_TIDY_EXE`
-override what it finds. `tidy/run-tidy-tests.sh` asserts the exact
+A test or a fuzzer is not parsed: both rules exempt it, so clang-tidy
+could only fail on it. `STATUSBAR_BUILD_DIR`, `STATUSBAR_TIDY_PLUGIN`
+and `CLANG_TIDY_EXE` override what it finds. `tidy/run-tidy-tests.sh` asserts the exact
 lines the plugin reports against fixtures holding one case per
 exemption.
 
