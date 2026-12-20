@@ -141,6 +141,38 @@ expect_gate "a check that lists and does not fire fails the gate" 1 "does not re
 expect_gate "and names the clang-tidy it was run with" 1 "silent-tidy version 0.0" \
     STATUSBAR_TIDY_PLUGIN="$PLUGIN" CLANG_TIDY_EXE="$TMP/silent-tidy" STATUSBAR_BLOCK_STATEMENTS_STRICT=1
 
+# A test that does not parse (one built only in another configuration, say):
+# both rules exempt it, so the gate does not parse it and passes, strict too.
+# A bare NOLINT in it still fails.
+EXEMPT_REPO="$TMP/exempt-repo"
+mkdir -p "$EXEMPT_REPO" "$TMP/exempt-build"
+printf 'int broken(\n{\n    return 0;\n}\n' > "$EXEMPT_REPO/broken_test.cpp"
+printf 'int fine()\n{  // NOLINT(statusbar-block-statements)\n    return 0;\n}\n' > "$EXEMPT_REPO/bare_test.cpp"
+cat > "$TMP/exempt-build/compile_commands.json" <<EOF
+[{"directory": "$EXEMPT_REPO", "file": "$EXEMPT_REPO/broken_test.cpp",
+  "arguments": ["clang++", "-std=c++23", "-c", "broken_test.cpp"]}]
+EOF
+git -C "$EXEMPT_REPO" init -q
+# @p 1 the name, @p 2 the file, @p 3 the exit status wanted, @p 4 a text its output must hold ("" for none).
+expect_exempt_gate() {
+    rc=0
+    out=$(cd "$EXEMPT_REPO" && env STATUSBAR_BUILD_DIR="$TMP/exempt-build" STATUSBAR_TIDY_PLUGIN="$PLUGIN" \
+        CLANG_TIDY_EXE="$CLANG_TIDY" STATUSBAR_BLOCK_STATEMENTS_STRICT=1 "$GATE" "$2" 2>&1) || rc=$?
+    if [ -z "$4" ]; then
+        said=$([ -z "$out" ] && echo yes || true)
+    else
+        said=$(printf '%s\n' "$out" | grep -q "$4" && echo yes || true)
+    fi
+    if [ "$rc" = "$3" ] && [ "$said" = yes ]; then
+        echo "PASS: $1"
+    else
+        echo "FAIL: $1 — expected exit $3 and '$4', got exit $rc and: $out" >&2
+        fail=1
+    fi
+}
+expect_exempt_gate "a test that does not parse is not parsed, and passes a strict gate" broken_test.cpp 0 ""
+expect_exempt_gate "a bare NOLINT in a test still fails" bare_test.cpp 1 "NOLINT(statusbar-block-statements) with no reason"
+
 # ---- statusbar-discarded-status ---------------------------------------------
 # The fixtures that hold findings are .cc and .hh: the gate reads *.cpp, *.hpp
 # and *.h of a change, and would refuse every cast these files exist to hold.

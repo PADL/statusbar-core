@@ -44,6 +44,10 @@
 # but it always says so, in a line that begins NOT CHECKED. Say
 # STATUSBAR_BLOCK_STATEMENTS_STRICT=1 to make that a failure instead.
 #
+# A test or a fuzzer (*_test.cpp, *_fuzzer.cpp) is not parsed: both rules
+# exempt it, so clang-tidy could only fail on it, never report. A bare NOLINT
+# on a line the change touches fails the gate there as anywhere.
+#
 # A source of a platform choice the build did not take (a Zephyr file in a
 # Linux build, say) is compiled only for that platform, so this build cannot
 # parse it. The build lists such files in statusbar-other-platform-sources.txt
@@ -405,6 +409,12 @@ for f in $files; do
         echo "check-block-statements: OTHER PLATFORM: $f is compiled only for a platform choice this build did not take" >&2
         continue
     fi
+
+    # Both rules exempt a test and a fuzzer, and only findings in the file
+    # under test are kept, so linting one finds nothing: it is not parsed.
+    case "$f" in
+        *_test.cpp | *_fuzzer.cpp) continue ;;
+    esac
 
     if ! flags=$(compile_flags "$f"); then
         skipped "$f: $BUILD_DIR/compile_commands.json is empty"
