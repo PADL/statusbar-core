@@ -440,7 +440,7 @@ namespace {
 [[nodiscard]] auto gptp_event_told_now() -> TimerEvent<GptpClock0>
 {
     return TimerEvent<GptpClock0>{
-        .scheduled_time = GptpClock0::from_ns(1'780'000'000'000'000'000),
+        .scheduled = {.time = GptpClock0::from_ns(1'780'000'000'000'000'000)},
         .error = GptpClock0::duration{0},
         .wake_count = 7,
         .skipped_counts = 0,
@@ -474,7 +474,39 @@ TEST(tripwire_bridge, the_wake_hands_back_the_told_raw_start_not_a_schedule_cloc
     int64_t const start = observe_wake_and_handle_tripwire(monitor, event);
 
     EXPECT_EQ(start, event.wake_raw_ns());
-    EXPECT_NE(start, event.scheduled_time_ns() + event.error_ns());
+    EXPECT_NE(start, GptpClock0::to_ns(event.scheduled.time) + event.error_ns());
+}
+
+TEST(tripwire_bridge, a_late_wake_is_recorded_with_the_instant_it_was_scheduled_for_and_the_instant_it_came)
+{
+    TraceConfig config;
+    config.enable_tracing = false;
+    config.tripwire_threshold_ns = 30'000;
+    constexpr int64_t SCHEDULED_NS = 1'780'000'000'000'000'000;
+    TimerEvent<GptpClock0> const late{
+        .scheduled = {.time = GptpClock0::from_ns(SCHEDULED_NS)},
+        .error = GptpClock0::duration{50'000},
+        .wake_count = 9,
+        .skipped_counts = 0,
+        .wake_raw = MonotonicRawClock::from_ns(123),
+    };
+
+    TripwireMonitor gated(config);
+    EXPECT_EQ(observe_wake_and_handle_tripwire(gated, late), int64_t{0});
+    EXPECT_TRUE(gated.tripwire().has_fired());
+    TripwireEvent const told_gated = gated.tripwire().consume_event();
+    EXPECT_FALSE(told_gated.fired_on_duration);
+    EXPECT_EQ(told_gated.tick, uint64_t{9});
+    EXPECT_EQ(told_gated.sched_ns, SCHEDULED_NS);
+    EXPECT_EQ(told_gated.now_ns, SCHEDULED_NS + 50'000);
+    EXPECT_EQ(told_gated.late_ns, int64_t{50'000});
+
+    TripwireMonitor plain(config);
+    EXPECT_TRUE(observe_and_handle_tripwire(plain, late));
+    TripwireEvent const told_plain = plain.tripwire().consume_event();
+    EXPECT_EQ(told_plain.sched_ns, SCHEDULED_NS);
+    EXPECT_EQ(told_plain.now_ns, SCHEDULED_NS + 50'000);
+    EXPECT_EQ(told_plain.late_ns, int64_t{50'000});
 }
 
 TEST(tripwire_bridge, a_gptp_scheduled_callback_that_overruns_trips_the_duration_tripwire)
@@ -505,7 +537,7 @@ TEST(tripwire_bridge, an_event_not_told_its_raw_entry_is_stamped_with_one_raw_re
 {
     TripwireMonitor monitor(duration_only_monitor_config(1'000'000));
     TimerEvent<GptpClock0> const event{
-        .scheduled_time = GptpClock0::from_ns(1'780'000'000'000'000'000),
+        .scheduled = {.time = GptpClock0::from_ns(1'780'000'000'000'000'000)},
         .error = GptpClock0::duration{0},
         .wake_count = 1,
         .skipped_counts = 0,

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "statusbar/realtime/realtime.hpp"
+#include "statusbar/status/statusbar_deprecated.hpp"
 #include "statusbar/test/test.hpp"
 
 #if defined(__linux__)
@@ -297,21 +298,22 @@ TEST(realtime_timer_construct, initial_stats_empty)
 TEST(realtime_timer_event, the_scheduled_time_is_on_the_events_clock)
 {
     TimerEvent<GptpClock0> event{
-        .scheduled_time = GptpClock0::from_ns(1'000'000'000),
+        .scheduled = {.time = GptpClock0::from_ns(1'000'000'000)},
         .error = Nanoseconds{500},
         .wake_count = 1,
         .skipped_counts = 0,
     };
 
-    static_assert(std::is_same_v<decltype(event.scheduled_time), GptpClock0::time_point>);
+    static_assert(std::is_same_v<decltype(event.scheduled), BoundedTime<GptpClock0>>);
+    static_assert(std::is_same_v<decltype(event.scheduled.time), GptpClock0::time_point>);
     static_assert(std::is_same_v<decltype(event.error), Nanoseconds>);
-    EXPECT_EQ(GptpClock0::to_ns(event.scheduled_time), int64_t{1'000'000'000});
+    EXPECT_EQ(GptpClock0::to_ns(event.scheduled.time), int64_t{1'000'000'000});
 }
 
 TEST(realtime_timer_event, the_error_is_a_signed_duration)
 {
     TimerEvent<MonotonicRawClock> event{
-        .scheduled_time = MonotonicRawClock::from_ns(0),
+        .scheduled = {.time = MonotonicRawClock::from_ns(0)},
         .error = Nanoseconds{-250},
         .wake_count = 1,
         .skipped_counts = 0,
@@ -323,7 +325,7 @@ TEST(realtime_timer_event, the_error_is_a_signed_duration)
 TEST(realtime_timer_event, fields_accessible)
 {
     TimerEvent<MonotonicRawClock> event{
-        .scheduled_time = MonotonicRawClock::from_ns(5000),
+        .scheduled = {.time = MonotonicRawClock::from_ns(5000)},
         .error = Nanoseconds{100},
         .wake_count = 42,
         .skipped_counts = 3,
@@ -336,29 +338,30 @@ TEST(realtime_timer_event, fields_accessible)
 TEST(realtime_timer_event, an_event_built_by_hand_was_not_told_its_raw_entry)
 {
     TimerEvent<> const by_hand{
-        .scheduled_time = MonotonicRawClock::from_ns(5000),
+        .scheduled = {.time = MonotonicRawClock::from_ns(5000)},
         .error = Nanoseconds{0},
         .wake_count = 1,
         .skipped_counts = 0,
     };
     static_assert(std::is_same_v<TimerEvent<>, TimerEvent<MonotonicRawClock>>);
     EXPECT_EQ(by_hand.wake_raw_ns(), int64_t{0});
-    // Nor an accuracy.
-    EXPECT_TRUE(by_hand.accuracy == UNBOUNDED_ACCURACY);
+    // Nor an accuracy, and it is on timeline 0.
+    EXPECT_FALSE(by_hand.scheduled.is_bounded());
+    EXPECT_TRUE(by_hand.scheduled.accuracy == UNBOUNDED_ACCURACY);
+    EXPECT_EQ(by_hand.scheduled.epoch, uint64_t{0});
 }
 
-TEST(realtime_timer_event, the_nanosecond_accessors_read_the_typed_fields)
+TEST(realtime_timer_event, the_nanosecond_accessors_read_the_typed_members)
 {
     // Kept for callbacks written against them.
     TimerEvent<GptpClock0> const event{
-        .scheduled_time = GptpClock0::from_ns(1'000'000'000),
+        .scheduled = {.time = GptpClock0::from_ns(1'000'000'000)},
         .error = Nanoseconds{-250},
         .wake_count = 1,
         .skipped_counts = 0,
         .wake_raw = MonotonicRawClock::from_ns(77),
     };
 
-    EXPECT_EQ(event.scheduled_time_ns(), int64_t{1'000'000'000});
     EXPECT_EQ(event.error_ns(), int64_t{-250});
     EXPECT_EQ(event.wake_raw_ns(), int64_t{77});
 }
@@ -1214,12 +1217,12 @@ TEST(realtime_timer_schedule, the_event_tells_the_schedule_and_how_the_wait_ende
     schedule.begin(MonotonicRawClock::from_ns(10 * SCHEDULE_PERIOD.count()));
 
     auto const event = schedule.event(waited(4'000'300, 2));
-    EXPECT_TRUE(event.scheduled_time == schedule.deadline().scheduled);
+    EXPECT_TRUE(event.scheduled.time == schedule.deadline().scheduled);
     EXPECT_EQ(event.error.count(), int64_t{4'000'300});
     EXPECT_EQ(event.wake_count, int64_t{12});
     EXPECT_EQ(event.skipped_counts, int64_t{2});
     // The RAW clock is its own reference: the schedule is exact.
-    EXPECT_EQ(event.accuracy.count(), int64_t{0});
+    EXPECT_EQ(event.scheduled.accuracy.count(), int64_t{0});
     // When the callback is entered is the thread's to stamp, not the schedule's.
     EXPECT_TRUE(event.wake_raw == MonotonicRawClock::time_point{});
 }
@@ -1240,7 +1243,7 @@ TEST(realtime_timer_schedule, a_schedule_on_a_gptp_adapter_is_laid_in_gptp_and_w
     EXPECT_EQ(scheduled_gptp_ns, ToldSource::OFFSET_NS + (12 * SCHEDULE_PERIOD.count()));
     // ...and the wait is for the same instant on RAW.
     EXPECT_EQ(MonotonicRawClock::to_ns(schedule.deadline().raw_deadline), 12 * SCHEDULE_PERIOD.count());
-    EXPECT_TRUE(schedule.event(waited()).scheduled_time == schedule.deadline().scheduled);
+    EXPECT_TRUE(schedule.event(waited()).scheduled.time == schedule.deadline().scheduled);
 }
 
 TEST(realtime_timer_schedule, both_instants_move_by_the_period_until_a_resync_converts_afresh)
@@ -1288,7 +1291,7 @@ TEST(realtime_timer_accuracy, a_source_without_quality_is_ready_while_healthy_an
 
     schedule.begin(GptpClock0::from_ns(ToldSource::OFFSET_NS));
     EXPECT_TRUE(schedule.accuracy() == UNBOUNDED_ACCURACY);
-    EXPECT_TRUE(schedule.event(waited()).accuracy == UNBOUNDED_ACCURACY);
+    EXPECT_TRUE(schedule.event(waited()).scheduled.accuracy == UNBOUNDED_ACCURACY);
 }
 
 TEST(realtime_timer_accuracy, a_schedule_waits_for_the_first_sync_then_coasts_and_tells_the_growing_accuracy)
@@ -1314,22 +1317,22 @@ TEST(realtime_timer_accuracy, a_schedule_waits_for_the_first_sync_then_coasts_an
     // Started 300 us after the sync: the first wake is 4 ms after it.
     schedule.begin(GptpClock0::from_ns(ToldSource::OFFSET_NS + 1'000'300'000));
     EXPECT_EQ(MonotonicRawClock::to_ns(schedule.deadline().raw_deadline), int64_t{1'004'000'000});
-    EXPECT_EQ(schedule.event(waited()).accuracy.count(), int64_t{500 + 80});  // 4 ms at 20 ppm
+    EXPECT_EQ(schedule.event(waited()).scheduled.accuracy.count(), int64_t{500 + 80});  // 4 ms at 20 ppm
     schedule.advance(waited());
-    EXPECT_EQ(schedule.event(waited()).accuracy.count(), int64_t{500 + 120});  // 6 ms
+    EXPECT_EQ(schedule.event(waited()).scheduled.accuracy.count(), int64_t{500 + 120});  // 6 ms
 
     // Thirty seconds on (told as one long skip), still coasting, still on its grid.
     schedule.advance(waited(0, 14'999));
     EXPECT_TRUE(schedule.is_ready());
     EXPECT_EQ(MonotonicRawClock::to_ns(schedule.deadline().raw_deadline), int64_t{31'006'000'000});
-    EXPECT_EQ(schedule.event(waited()).accuracy.count(), int64_t{500 + 600'120});  // 30.006 s
+    EXPECT_EQ(schedule.event(waited()).scheduled.accuracy.count(), int64_t{500 + 600'120});  // 30.006 s
 
     // A new timeline with nothing known of it yet: the schedule goes on,
     // and each wake says that it can vouch for nothing.
     source.reported = ClockQuality{.epoch = 2};
     schedule.advance(waited());
     EXPECT_EQ(MonotonicRawClock::to_ns(schedule.deadline().raw_deadline), int64_t{31'008'000'000});
-    EXPECT_TRUE(schedule.event(waited()).accuracy == UNBOUNDED_ACCURACY);
+    EXPECT_TRUE(schedule.event(waited()).scheduled.accuracy == UNBOUNDED_ACCURACY);
 }
 
 //
@@ -1344,17 +1347,61 @@ TEST(realtime_timer_timeline, a_schedule_tells_the_timeline_its_grid_is_on)
     EXPECT_EQ(raw.timeline(), uint64_t{0});
     EXPECT_FALSE(raw.timeline_changed());
     EXPECT_FALSE(raw.follow_timeline(MonotonicRawClock::from_ns(11 * SCHEDULE_PERIOD.count())));
-    EXPECT_EQ(raw.event(waited()).timeline, uint64_t{0});
+    EXPECT_EQ(raw.event(waited()).scheduled.epoch, uint64_t{0});
 
     SteppingSource source{.reported = timeline_quality(7, 1'000'000'000, 500)};
     TimerSchedule<SteppingAdapter> schedule{SteppingAdapter{source}, {.period = SCHEDULE_PERIOD}};
     schedule.begin(GptpClock0::from_ns(source.offset_ns + 1'000'300'000));
     EXPECT_EQ(schedule.timeline(), uint64_t{7});
-    EXPECT_EQ(schedule.event(waited()).timeline, uint64_t{7});
+    EXPECT_EQ(schedule.event(waited()).scheduled.epoch, uint64_t{7});
     EXPECT_FALSE(schedule.timeline_changed());
     // Nothing to follow while the clock stays on the grid's timeline.
     EXPECT_FALSE(schedule.follow_timeline(MonotonicRawClock::from_ns(1'000'400'000)));
 }
+
+#if STATUSBAR_HAS_DEPRECATED_API()
+
+TEST(realtime_timer_event_old_members, a_timer_fills_them_with_what_scheduled_says)
+{
+    SteppingSource source{.reported = timeline_quality(7, 1'000'000'000, 500)};
+    TimerSchedule<SteppingAdapter> schedule{SteppingAdapter{source}, {.period = SCHEDULE_PERIOD}};
+    schedule.begin(GptpClock0::from_ns(source.offset_ns + 1'000'300'000));
+
+    auto const event = schedule.event(waited());
+    EXPECT_TRUE(event.scheduled.is_bounded());
+    EXPECT_EQ(event.scheduled.epoch, uint64_t{7});
+    EXPECT_TRUE(event.scheduled_time == event.scheduled.time);
+    EXPECT_TRUE(event.accuracy == event.scheduled.accuracy);
+    EXPECT_EQ(event.timeline, event.scheduled.epoch);
+    EXPECT_EQ(event.scheduled_time_ns(), GptpClock0::to_ns(event.scheduled.time));
+}
+
+TEST(realtime_timer_event_old_members, an_event_built_by_hand_from_them_claims_no_accuracy_in_scheduled)
+{
+    TimerEvent<GptpClock0> const from_old{
+        .scheduled_time = GptpClock0::from_ns(1'000'000'000),
+        .error = Nanoseconds{0},
+        .wake_count = 1,
+        .skipped_counts = 0,
+        .accuracy = Nanoseconds{500},
+        .timeline = 3,
+    };
+    EXPECT_EQ(from_old.scheduled_time_ns(), int64_t{1'000'000'000});
+    // Neither set of members is read from the other: a reader that asks
+    // `scheduled` for its bound is told there is none.
+    EXPECT_FALSE(from_old.scheduled.is_bounded());
+
+    TimerEvent<GptpClock0> const from_new{
+        .scheduled = {.time = GptpClock0::from_ns(1'000'000'000), .accuracy = Nanoseconds{500}, .epoch = 3},
+        .error = Nanoseconds{0},
+        .wake_count = 1,
+        .skipped_counts = 0,
+    };
+    EXPECT_TRUE(from_new.accuracy == UNBOUNDED_ACCURACY);
+    EXPECT_EQ(from_new.timeline, uint64_t{0});
+}
+
+#endif
 
 TEST(realtime_timer_timeline, a_grid_left_behind_coasts_unconverted_until_the_new_timeline_claims_a_bound)
 {
@@ -1370,8 +1417,8 @@ TEST(realtime_timer_timeline, a_grid_left_behind_coasts_unconverted_until_the_ne
     source.offset_ns -= HOUR_NS;
     source.reported = ClockQuality{.epoch = 2};
     EXPECT_TRUE(schedule.timeline_changed());
-    EXPECT_TRUE(schedule.event(waited()).accuracy == UNBOUNDED_ACCURACY);
-    EXPECT_EQ(schedule.event(waited()).timeline, uint64_t{1});
+    EXPECT_TRUE(schedule.event(waited()).scheduled.accuracy == UNBOUNDED_ACCURACY);
+    EXPECT_EQ(schedule.event(waited()).scheduled.epoch, uint64_t{1});
 
     // Five wakes on, through two resync points: the grid keeps its pace on
     // RAW. Had it been put through the new mapping, the next wake would be
@@ -1379,7 +1426,7 @@ TEST(realtime_timer_timeline, a_grid_left_behind_coasts_unconverted_until_the_ne
     for (int i = 1; i <= 5; ++i) {
         schedule.advance(waited(300));
         EXPECT_EQ(MonotonicRawClock::to_ns(schedule.deadline().raw_deadline), 1'004'000'000 + (i * SCHEDULE_PERIOD.count()));
-        EXPECT_TRUE(schedule.event(waited()).accuracy == UNBOUNDED_ACCURACY);
+        EXPECT_TRUE(schedule.event(waited()).scheduled.accuracy == UNBOUNDED_ACCURACY);
     }
     EXPECT_EQ(schedule.wake_count(), old_wake_count + 5);
 
@@ -1395,8 +1442,8 @@ TEST(realtime_timer_timeline, a_grid_left_behind_coasts_unconverted_until_the_ne
     // The cycle numbers are the new timeline's: an hour of them fewer.
     EXPECT_EQ(schedule.wake_count(), old_wake_count + 7 - (HOUR_NS / SCHEDULE_PERIOD.count()));
     auto const event = schedule.event(waited());
-    EXPECT_EQ(event.timeline, uint64_t{2});
-    EXPECT_EQ(event.accuracy.count(), int64_t{800 + 60});  // 3 ms past the sync at 20 ppm
+    EXPECT_EQ(event.scheduled.epoch, uint64_t{2});
+    EXPECT_EQ(event.scheduled.accuracy.count(), int64_t{800 + 60});  // 3 ms past the sync at 20 ppm
 }
 
 TEST(realtime_timer_timeline, a_thread_between_slices_of_a_long_wait_can_have_the_grid_laid_again)

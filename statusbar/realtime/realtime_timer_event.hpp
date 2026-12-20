@@ -7,6 +7,7 @@
 #include "statusbar/realtime/realtime_clock.hpp"
 #include "statusbar/sg14/inplace_function.h"
 #include "statusbar/stats/stats.hpp"
+#include "statusbar/status/statusbar_deprecated.hpp"
 
 #include <cstdint>
 
@@ -23,10 +24,36 @@ struct TimerEvent
     using time_point = ClockT::time_point;
     using duration = ClockT::duration;
 
-    time_point scheduled_time;  ///< The scheduled wake time (uncompensated)
-    duration error;             ///< Wake error (positive = late, negative = early)
-    int64_t wake_count;         ///< The cycle number of this wake: the adapter's time over the period, not a count from 1
-    int64_t skipped_counts;     ///< Number of missed wakes (0 = no misses)
+    /// The scheduled wake (uncompensated) as a time on the schedule's clock:
+    ///
+    ///   - scheduled.time is the scheduled instant;
+    ///   - scheduled.accuracy is how far the schedule's clock, as the
+    ///     timer's adapter maps it, may be from true at that instant. It
+    ///     grows while the adapter's source coasts without its master, so a
+    ///     callback can decide whether the time it is told is still good
+    ///     enough (scheduled.within(limit)). UNBOUNDED_ACCURACY when the
+    ///     adapter reports no quality;
+    ///   - scheduled.epoch is the timeline of the adapter's clock the
+    ///     schedule is laid on: its ClockQuality::epoch, 0 for an adapter
+    ///     that reports no quality. When it differs from the wake before,
+    ///     the clock moved to another timeline (a new grandmaster, a step)
+    ///     and the grid was laid again: scheduled.time and wake_count are
+    ///     not comparable with the earlier ones.
+    ///
+    /// An event built by hand without it claims no accuracy.
+    BoundedTime<ClockT> scheduled{};
+
+#if STATUSBAR_HAS_DEPRECATED_API()
+    /// scheduled.time, from before the three parts of the scheduled wake
+    /// were one member. A timer fills it; an event built by hand has only
+    /// what its maker set, so the old members and `scheduled` are not read
+    /// from each other.
+    time_point scheduled_time{};
+#endif
+
+    duration error;          ///< Wake error (positive = late, negative = early)
+    int64_t wake_count;      ///< The cycle number of this wake: the adapter's time over the period, not a count from 1
+    int64_t skipped_counts;  ///< Number of missed wakes (0 = no misses)
 
     /// The CLOCK_MONOTONIC_RAW instant the timer entered the callback: the
     /// start the callback's own duration is measured from, told rather than
@@ -35,24 +62,16 @@ struct TimerEvent
     /// "not told".
     MonotonicRawClock::time_point wake_raw{};
 
-    /// The worst-case accuracy of this wake's schedule: how far the
-    /// schedule's clock, as the timer's adapter maps it, may be from true at
-    /// the scheduled instant. It grows while the adapter's source coasts
-    /// without its master, so a callback can decide whether the time it is
-    /// told is still good enough. UNBOUNDED_ACCURACY when the adapter
-    /// reports no quality, and for an event built by hand.
+#if STATUSBAR_HAS_DEPRECATED_API()
+    /// scheduled.accuracy, as scheduled_time is scheduled.time.
     Nanoseconds accuracy{UNBOUNDED_ACCURACY};
 
-    /// The timeline of the adapter's clock the schedule is laid on: its
-    /// ClockQuality::epoch, 0 for an adapter that reports no quality and
-    /// for an event built by hand. When it differs from the wake before,
-    /// the clock moved to another timeline (a new grandmaster, a step) and
-    /// the grid was laid again: scheduled_time and wake_count are not
-    /// comparable with the earlier ones.
+    /// scheduled.epoch, as scheduled_time is scheduled.time.
     uint64_t timeline{0};
 
-    /// Get scheduled time as raw nanoseconds (for backward compatibility)
+    /// scheduled_time in nanoseconds.
     [[nodiscard]] constexpr auto scheduled_time_ns() const noexcept -> int64_t { return scheduled_time.time_since_epoch().count(); }
+#endif
 
     /// Get error as raw nanoseconds (for backward compatibility)
     [[nodiscard]] constexpr auto error_ns() const noexcept -> int64_t { return error.count(); }
@@ -66,7 +85,7 @@ struct TimerEvent
     {
         logging::console().status(
             "Wake: scheduled={} ns  error={} ns  count={}  skipped={} total_skipped={}",
-            self.scheduled_time_ns(),
+            ClockT::to_ns(self.scheduled.time),
             self.error_ns(),
             self.wake_count,
             self.skipped_counts,

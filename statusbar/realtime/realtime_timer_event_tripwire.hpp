@@ -32,8 +32,8 @@ namespace statusbar::realtime {
 template <ClockType ClockT>
 inline auto observe_wake_and_handle_tripwire(TripwireMonitor& monitor, TimerEvent<ClockT> const& event) -> int64_t
 {
-    int64_t const actual_time_ns = event.scheduled_time_ns() + event.error_ns();
-    monitor.tripwire().observe(event.wake_count, event.scheduled_time_ns(), actual_time_ns);
+    int64_t const scheduled_ns = ClockT::to_ns(event.scheduled.time);
+    monitor.tripwire().observe(event.wake_count, scheduled_ns, scheduled_ns + event.error_ns());
     if (monitor.check_and_handle_fired(event.wake_count, event.error_ns())) {
         return 0;  // Tripwire fired, caller should abort
     }
@@ -66,8 +66,8 @@ inline auto observe_duration_and_handle_tripwire(TripwireMonitor& monitor, Timer
 template <ClockType ClockT>
 inline auto observe_and_handle_tripwire(TripwireMonitor& monitor, TimerEvent<ClockT> const& event) -> bool
 {
-    int64_t const actual_time_ns = event.scheduled_time_ns() + event.error_ns();
-    monitor.tripwire().observe(event.wake_count, event.scheduled_time_ns(), actual_time_ns);
+    int64_t const scheduled_ns = ClockT::to_ns(event.scheduled.time);
+    monitor.tripwire().observe(event.wake_count, scheduled_ns, scheduled_ns + event.error_ns());
     return monitor.check_and_handle_fired(event.wake_count, event.error_ns());
 }
 

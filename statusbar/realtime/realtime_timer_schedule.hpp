@@ -15,6 +15,7 @@
 
 #include "statusbar/realtime/realtime_clock.hpp"
 #include "statusbar/realtime/realtime_timer_event.hpp"
+#include "statusbar/status/statusbar_deprecated.hpp"
 
 #include <chrono>
 #include <cstdint>
@@ -188,14 +189,18 @@ class TimerSchedule
     /// entered is not the schedule's to know: the thread stamps wake_raw.
     [[nodiscard]] auto event(WaitResult const& wait) const -> event_type
     {
-        return {
-            .scheduled_time = deadline_.scheduled,
+        event_type told{
+            .scheduled = {.time = deadline_.scheduled, .accuracy = accuracy(), .epoch = timeline_},
             .error = wait.error,
             .wake_count = wake_count_,
             .skipped_counts = wait.skipped_counts,
-            .accuracy = accuracy(),
-            .timeline = timeline_,
         };
+#if STATUSBAR_HAS_DEPRECATED_API()
+        told.scheduled_time = told.scheduled.time;
+        told.accuracy = told.scheduled.accuracy;
+        told.timeline = told.scheduled.epoch;
+#endif
+        return told;
     }
 
     /// Move on by one period, and by one more for each period the wait

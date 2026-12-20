@@ -570,10 +570,10 @@ using GptpAdapter = ClockAdapter<GptpClock0, OffsetSource>;
 Timer<GptpAdapter> timer{
     TimerConfig{.name = "media", .period_ns = 125'000, .cpu = 3},
     [](TimerEvent<GptpClock0> const& ev, stats::AtomicWakeStats::Snapshot const&) {
-        if (ev.accuracy > Nanoseconds{1'000'000}) {
-            return;            // an unbounded accuracy is the largest value, so it stops here too
+        if (!ev.scheduled.within(Nanoseconds{1'000'000})) {
+            return;            // an unbounded accuracy is within no limit, so it stops here too
         }
-        // ev.scheduled_time: the gPTP instant this wake was scheduled for
+        // ev.scheduled.time: the gPTP instant this wake was scheduled for
         // ev.wake_raw:       the RAW instant the callback was entered
         // ev.error:          how late (positive) or early the wake was
         // Tell both times down. Read no clock in here.
@@ -582,21 +582,31 @@ Timer<GptpAdapter> timer{
 timer.start();
 ```
 
-| `TimerEvent` field | Meaning |
+| `TimerEvent` member | Meaning |
 |---|---|
-| `scheduled_time` | The scheduled instant, on the schedule's clock |
+| `scheduled` | The scheduled wake, a `BoundedTime` on the schedule's clock |
+| `scheduled.time` | The scheduled instant |
+| `scheduled.accuracy` | Worst-case accuracy of the schedule at this wake |
+| `scheduled.epoch` | The adapter's `ClockQuality::epoch` the grid is laid on |
 | `error` | Wake error as a duration, positive when late |
 | `wake_count` | The cycle number: the adapter's time over the period |
 | `skipped_counts` | Wakes missed before this one |
 | `wake_raw` | The RAW instant the callback was entered |
-| `accuracy` | Worst-case accuracy of the schedule at this wake |
-| `timeline` | The adapter's `ClockQuality::epoch` the grid is laid on |
 
 A timer on a qualified adapter waits for the first bounded quality and
 then keeps its schedule while the source coasts, telling each wake the
-accuracy. When `timeline` differs from the wake before, the clock moved
-to another timeline and the grid was laid again: `scheduled_time` and
-`wake_count` are not comparable with the earlier ones.
+accuracy. When `scheduled.epoch` differs from the wake before, the clock
+moved to another timeline and the grid was laid again: `scheduled.time`
+and `wake_count` are not comparable with the earlier ones.
+
+`scheduled_time`, `accuracy`, `timeline` and `scheduled_time_ns()` are
+the old forms of `scheduled.time`, `scheduled.accuracy`,
+`scheduled.epoch` and `ClockT::to_ns(scheduled.time)`. A timer fills
+both. An event built by hand has only the members its maker set: the old
+ones and `scheduled` are not read from each other, so an event built
+from the old members claims no accuracy in `scheduled`. The next major
+release removes the old forms, and a build with
+`ENABLE_DEPRECATED_API=OFF` has none of them.
 
 `Timer<>` with no adapter argument schedules on RAW itself.
 
@@ -652,7 +662,7 @@ deployment states them in its configuration file.
 - Compare a time with its limit through `ClockQuality::within()`,
   `BoundedTime::within()` or an `AccuracyLimit`. Do not invent a
   "synchronized" flag.
-- Treat a change of `epoch` (or `TimerEvent::timeline`, or
+- Treat a change of `epoch` (a `TimerEvent`'s `scheduled.epoch`, or
   `AccuracyVerdict::timeline_changed`) as a different clock. Do not
   subtract across it. Two `BoundedTime`s subtracted across it give a
   difference with no accuracy.

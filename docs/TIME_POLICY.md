@@ -107,9 +107,10 @@ What a told function looks like:
   `on_connect(idx, stream, mac, now)`, `on_talker_listener(id, ready, now)`,
   `AemCommandResult::at`.
 - **A wake is told on every clock its consumer needs.** Core's timer reports
-  each wake as a `realtime::TimerEvent<ClockT>`: `scheduled_time`, `error`,
-  `wake_count`, `skipped_counts`, `wake_raw` (the raw instant the callback
-  was entered), `accuracy` and `epoch`. avb's media tick builds
+  each wake as a `realtime::TimerEvent<ClockT>`: `scheduled` (the scheduled
+  instant with its accuracy and its timeline, one `BoundedTime`), `error`,
+  `wake_count`, `skipped_counts` and `wake_raw` (the raw instant the
+  callback was entered). avb's media tick builds
   `TimerWakeInfo{actual_time, actual_raw}` from it, tells gPTP time to the
   talkers and raw time to the transmit gate and the RX drain, and nothing
   under it reads a clock.

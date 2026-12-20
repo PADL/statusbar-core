@@ -40,8 +40,8 @@ namespace statusbar::realtime {
 ///
 /// When the adapter's clock moves to another timeline (a new grandmaster, a step) the
 /// wakes go on at the old grid's pace, each telling UNBOUNDED_ACCURACY, until the new
-/// timeline claims a bound; the grid is then laid again on it and TimerEvent::timeline
-/// changes. stop() returns within WAIT_SLICE of being called whatever the period; a stop
+/// timeline claims a bound; the grid is then laid again on it and the event's
+/// scheduled.epoch changes. stop() returns within WAIT_SLICE of being called whatever the period; a stop
 /// asked for more than a slice before a wake leaves without that wake's callback.
 ///
 /// @tparam ClockAdapterT The clock adapter type (e.g., MonotonicRawClockAdapter, ClockAdapter<GptpClock<0>, PtpTimeBridge>)
