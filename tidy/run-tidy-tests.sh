@@ -59,7 +59,7 @@ expect() {
 # be reported. Every other block in that file is a case that must stay
 # silent: four() at 8, nested() at 27 (its inner block counted as one
 # statement), the switch body at 41 (six cases), the implicit copy assignment
-# located at struct SixMembers on 75, and the NOLINT-ed block at 95.
+# located at struct SixMembers on 76, and the NOLINT-ed block at 96.
 expect "only the five-statement block is reported" "17" "$(findings "$FIXTURE")"
 
 # Same file under a _test.cpp name: nothing at all.
