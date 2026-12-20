@@ -6,7 +6,6 @@
 #include "statusbar/test/test.hpp"
 
 #include <atomic>
-#include <chrono>
 #include <cstdint>
 #include <thread>
 
@@ -18,6 +17,28 @@ struct Pod
 {
     int64_t a;
     int64_t b;
+};
+
+/// Stops a test's producer thread and joins it as the test ends, whether at its last line or at a
+/// failed expectation, so a failure is reported as one and the thread is never left running.
+class StoppedAndJoined
+{
+  public:
+    StoppedAndJoined(std::atomic<bool>& stop, std::thread& thread) noexcept
+        : stop_{stop}
+        , thread_{thread}
+    {}
+    StoppedAndJoined(StoppedAndJoined const&) = delete;
+    auto operator=(StoppedAndJoined const&) -> StoppedAndJoined& = delete;
+    ~StoppedAndJoined()
+    {
+        stop_.store(true, std::memory_order_relaxed);
+        thread_.join();
+    }
+
+  private:
+    std::atomic<bool>& stop_;
+    std::thread& thread_;
 };
 
 }  // namespace
@@ -78,31 +99,43 @@ TEST(itc_atb_typed, spsc_stress_no_torn_reads_and_monotonic)
     };
 
     AtomicTripleBuffer<Quad> buf;
+    std::atomic<int64_t> observations{0};
+    std::atomic<bool> done{false};
     std::atomic<bool> stop{false};
 
-    // Producer publishes a strictly increasing sequence as fast as it
-    // can. Consumer loops, picks up each visible state, and checks
-    // both the field-redundancy invariants and monotonicity.
+    // The producer publishes a strictly increasing sequence as fast as it can. Its work is counted
+    // and no clock is read: ROUNDS bursts of publishes. After each burst it waits until the
+    // consumer has observed one more state. The consumer observes at least ROUNDS states on a host
+    // under any load, and far more where the two threads run at once.
+    int64_t const rounds = 100;
+    int64_t const publishes_per_round = 20'000;
     std::thread producer{[&]() noexcept {
         int64_t n = 0;
-        while (!stop.load(std::memory_order_relaxed)) {
-            buf.publish(Quad{
-                .a = n,
-                .b = ~n,
-                .c = n + 1,
-                .d = ~(n + 1),
-            });
-            ++n;
+        for (int64_t round = 0; (round < rounds) && (!stop.load(std::memory_order_relaxed)); ++round) {
+            int64_t const observed_before = observations.load(std::memory_order_relaxed);
+            for (int64_t i = 0; i < publishes_per_round; ++i) {
+                buf.publish(Quad{
+                    .a = n,
+                    .b = ~n,
+                    .c = n + 1,
+                    .d = ~(n + 1),
+                });
+                ++n;
+            }
+            while ((observations.load(std::memory_order_relaxed) == observed_before) && (!stop.load(std::memory_order_relaxed))) {
+                std::this_thread::yield();
+            }
         }
+        done.store(true, std::memory_order_relaxed);
     }};
+    StoppedAndJoined const joined{stop, producer};
 
+    // The consumer picks up each visible state and checks both the field-redundancy invariants
+    // and monotonicity.
     int64_t last_seen = -1;
-    int64_t observations = 0;
-    int64_t const observations_target = 100'000;
-    int64_t const time_budget_ms = 500;
-    auto const deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds{time_budget_ms};
-    while (observations < observations_target && std::chrono::steady_clock::now() < deadline) {
+    while (!done.load(std::memory_order_relaxed)) {
         if (!buf.can_consume()) {
+            std::this_thread::yield();  // the producer may be waiting for this thread's CPU
             continue;
         }
         Quad const q = buf.consume();
@@ -111,13 +144,10 @@ TEST(itc_atb_typed, spsc_stress_no_torn_reads_and_monotonic)
         EXPECT_EQ(q.c, q.a + 1);            // c == a + 1
         EXPECT_TRUE(q.a > last_seen);       // strictly newer
         last_seen = q.a;
-        ++observations;
+        observations.fetch_add(1, std::memory_order_relaxed);
     }
 
-    stop.store(true, std::memory_order_relaxed);
-    producer.join();
-
-    EXPECT_TRUE(observations >= int64_t{100});  // we observed *something* in the budget
+    EXPECT_TRUE(observations.load() >= rounds);
 }
 
 TEST_MAIN(statusbar_itc, itc_atomic_triple_buffer_test)

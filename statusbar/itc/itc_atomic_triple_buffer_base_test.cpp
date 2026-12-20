@@ -7,7 +7,6 @@
 
 #include <array>
 #include <atomic>
-#include <chrono>
 #include <cstdint>
 #include <thread>
 
@@ -22,6 +21,28 @@ namespace {
     }
     return a != b && a != c && b != c;
 }
+
+/// Stops a test's producer thread and joins it as the test ends, whether at its last line or at a
+/// failed expectation, so a failure is reported as one and the thread is never left running.
+class StoppedAndJoined
+{
+  public:
+    StoppedAndJoined(std::atomic<bool>& stop, std::thread& thread) noexcept
+        : stop_{stop}
+        , thread_{thread}
+    {}
+    StoppedAndJoined(StoppedAndJoined const&) = delete;
+    auto operator=(StoppedAndJoined const&) -> StoppedAndJoined& = delete;
+    ~StoppedAndJoined()
+    {
+        stop_.store(true, std::memory_order_relaxed);
+        thread_.join();
+    }
+
+  private:
+    std::atomic<bool>& stop_;
+    std::thread& thread_;
+};
 
 }  // namespace
 
@@ -151,22 +172,36 @@ TEST(itc_atb_base_handoff, a_held_slot_is_never_written_until_it_is_given_back)
 {
     AtomicTripleBufferBase buf;
     std::array<std::array<uint64_t, 4>, 3> slots{};
+    std::atomic<int64_t> holds{0};
+    std::atomic<bool> done{false};
     std::atomic<bool> stop{false};
 
+    // The producer's work is counted and no clock is read: ROUNDS bursts of fills. After each burst
+    // it waits until the reader has held one more slot. The reader holds at least ROUNDS slots on a
+    // host under any load, and far more where the two threads run at once.
+    int64_t const rounds = 100;
+    int64_t const fills_per_round = 20'000;
     std::thread producer{[&]() noexcept {
         uint64_t n = 1;
-        while (!stop.load(std::memory_order_relaxed)) {
-            auto& slot = slots[buf.writer_slot()];
-            slot.fill(n);
-            buf.commit_publish();
-            ++n;
+        for (int64_t round = 0; (round < rounds) && (!stop.load(std::memory_order_relaxed)); ++round) {
+            int64_t const held_before = holds.load(std::memory_order_relaxed);
+            for (int64_t i = 0; i < fills_per_round; ++i) {
+                auto& slot = slots[buf.writer_slot()];
+                slot.fill(n);
+                buf.commit_publish();
+                ++n;
+            }
+            while ((holds.load(std::memory_order_relaxed) == held_before) && (!stop.load(std::memory_order_relaxed))) {
+                std::this_thread::yield();
+            }
         }
+        done.store(true, std::memory_order_relaxed);
     }};
+    StoppedAndJoined const joined{stop, producer};
 
-    int64_t holds = 0;
-    auto const deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds{300};
-    while (holds < 20'000 && std::chrono::steady_clock::now() < deadline) {
+    while (!done.load(std::memory_order_relaxed)) {
         if (!buf.can_consume()) {
+            std::this_thread::yield();  // the producer may be waiting for this thread's CPU
             continue;
         }
         auto const& held = slots[buf.acquire_read_slot()];
@@ -176,13 +211,11 @@ TEST(itc_atb_base_handoff, a_held_slot_is_never_written_until_it_is_given_back)
         }
         auto const again = held;
         EXPECT_TRUE(first == again);
-        EXPECT_TRUE(first[0] == first[1] && first[1] == first[2] && first[2] == first[3]);
-        ++holds;
+        EXPECT_TRUE((first[0] == first[1]) && (first[1] == first[2]) && (first[2] == first[3]));
+        holds.fetch_add(1, std::memory_order_relaxed);
     }
 
-    stop.store(true, std::memory_order_relaxed);
-    producer.join();
-    EXPECT_TRUE(holds >= int64_t{100});
+    EXPECT_TRUE(holds.load() >= rounds);
 }
 
 TEST_MAIN(statusbar_itc, itc_atomic_triple_buffer_base_test)
