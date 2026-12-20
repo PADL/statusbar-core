@@ -49,6 +49,12 @@ auto AnyEthernetPort::honours_launch_time() const noexcept -> bool
     return false;
 }
 
+auto AnyEthernetPort::untimed_frames_reach(tc::TxQueuePath const& /*path*/) const -> StatusValue<std::optional<tc::TimedQueue>>
+{
+    // A driver port hands its frames to the network driver: no queueing discipline holds them.
+    return std::optional<tc::TimedQueue>{};
+}
+
 auto AnyEthernetPort::describe() const -> std::string
 {
     if (as<EthernetDriverPort>() != nullptr) {

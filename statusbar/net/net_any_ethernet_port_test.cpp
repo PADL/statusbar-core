@@ -64,6 +64,8 @@ TEST(any_ethernet_port, a_closed_port_is_closed_in_every_answer)
     EXPECT_FALSE(port.backend().has_value());
     EXPECT_FALSE(port.tx_rx_independent());
     EXPECT_FALSE(port.honours_launch_time());
+    auto const reached = port.untimed_frames_reach({.bound_queue = 9});
+    EXPECT_TRUE(reached.has_value() && (!reached->has_value()));  // nothing asked of interface 0
     EXPECT_EQ(port.describe(), std::string{"closed"});
     EXPECT_EQ(port.interface_index(), 0U);
     EXPECT_FALSE(port.hardware_address().is_set());
@@ -122,6 +124,8 @@ TEST(any_ethernet_port, a_test_port_captures_tx_and_returns_injected_rx)
     EXPECT_FALSE(port.backend().has_value());
     EXPECT_FALSE(port.tx_rx_independent());
     EXPECT_FALSE(port.honours_launch_time());
+    auto const reached = port.untimed_frames_reach({.priority = 3});
+    EXPECT_TRUE(reached.has_value() && (!reached->has_value()));  // in process: no interface's queues
     EXPECT_TRUE(port.describe().starts_with("test"));
     auto const slot = port.tx_start(1234);
     EXPECT_TRUE(slot.has_value());

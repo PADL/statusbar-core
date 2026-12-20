@@ -51,6 +51,7 @@
 #include "statusbar/ieee/ieee.hpp"
 #include "statusbar/net/net_any_ethernet_port_config.hpp"
 #include "statusbar/net/net_ethernet_port.hpp"
+#include "statusbar/net/net_tc_launch_time.hpp"
 #include "statusbar/status/status.hpp"
 
 // The back ends this build carries: the build writes the _chosen header from
@@ -101,6 +102,16 @@ class AnyEthernetPort
     /// false for every other, which accepts the time and ignores it. False
     /// while closed.
     [[nodiscard]] auto honours_launch_time() const noexcept -> bool;
+
+    /// The TX queue in launch-time mode that the frames this port sends by
+    /// @p path reach with no launch time on them (tc::timed_queue_reached),
+    /// or nullopt. Nullopt without asking for a closed port, a test port and
+    /// a port that honours launch time; and always where the ports are the
+    /// network driver's (STATUSBAR_ETHERNET_PORTS=driver), whose frames pass
+    /// no queueing discipline. Where it asks, it reads the interface's
+    /// qdiscs through a socket of its own: for the thread that opened the
+    /// port, not for a real-time one.
+    [[nodiscard]] auto untimed_frames_reach(tc::TxQueuePath const& path) const -> StatusValue<std::optional<tc::TimedQueue>>;
 
     /// One line for a startup log: the backend and what it actually got,
     /// e.g. "xdp (native, zero-copy)" or "rawnet (AF_PACKET, two sockets)".

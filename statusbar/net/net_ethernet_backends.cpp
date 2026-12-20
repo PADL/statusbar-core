@@ -87,6 +87,14 @@ auto AnyEthernetPort::honours_launch_time() const noexcept -> bool
     return (xdp != nullptr) && xdp->tx_launch_time();
 }
 
+auto AnyEthernetPort::untimed_frames_reach(tc::TxQueuePath const& path) const -> StatusValue<std::optional<tc::TimedQueue>>
+{
+    if ((!backend().has_value()) || honours_launch_time()) {
+        return std::optional<tc::TimedQueue>{};
+    }
+    return tc::timed_queue_reached(static_cast<int>(interface_index()), path);
+}
+
 auto AnyEthernetPort::describe() const -> std::string
 {
     if (auto const* xdp = as<XdpContext>(); xdp != nullptr) {

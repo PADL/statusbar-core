@@ -58,6 +58,9 @@ TEST(any_ethernet_port, rawnet_round_trips_a_frame_on_loopback)
     EXPECT_TRUE(port.backend().has_value());
     EXPECT_TRUE(*port.backend() == EthernetBackend::rawnet);
     EXPECT_TRUE(port.tx_rx_independent());
+    // The loopback has no mqprio root: its queues hold no launch-time one for a frame of any priority.
+    auto const reached = port.untimed_frames_reach({.priority = 3});
+    EXPECT_TRUE(reached.has_value() && (!reached->has_value()));
     EXPECT_TRUE(port.fd() >= 0);
     EXPECT_EQ(port.describe(), std::string{"rawnet (AF_PACKET, two sockets)"});
 

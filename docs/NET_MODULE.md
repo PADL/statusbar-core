@@ -224,7 +224,11 @@ frames can reach (the queue an AF_XDP socket is bound to, or the queues
 of the traffic class the root maps the frames' priority to) and looks
 for an offloaded `etf` on each. It only reads and needs no privilege.
 `AnyEthernetPort::honours_launch_time()` says whether a port's frames
-carry a time at all.
+carry a time at all, and `AnyEthernetPort::untimed_frames_reach(path)`
+puts the two together for an open port: it asks only where the port's
+frames carry no time. A caller that holds a port asks the port, since
+with `STATUSBAR_ETHERNET_PORTS=driver` the frames pass no queueing
+discipline, the answer is always "none", and no `tc` source is linked.
 
 **Frames that carry a time.** `XdpConfig::tx_launch_time` registers the
 UMEM with room for TX metadata; then `tx_start(launch_time_ns)` or
