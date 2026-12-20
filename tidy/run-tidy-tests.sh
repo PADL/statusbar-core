@@ -174,6 +174,32 @@ expect_exempt_gate() {
 expect_exempt_gate "a test that does not parse is not parsed, and passes a strict gate" broken_test.cpp 0 ""
 expect_exempt_gate "a bare NOLINT in a test still fails" bare_test.cpp 1 "NOLINT(statusbar-block-statements) with no reason"
 
+# A file of the change that does not parse: clang-tidy reports an error and no
+# block, which is nothing counted, not a clean file. The gate fails, strict or not.
+PARSE_REPO="$TMP/parse-repo"
+mkdir -p "$PARSE_REPO" "$TMP/parse-build"
+printf 'int broken(\n{\n    return 0;\n}\n' > "$PARSE_REPO/broken.cpp"
+cat > "$TMP/parse-build/compile_commands.json" <<EOF
+[{"directory": "$PARSE_REPO", "file": "$PARSE_REPO/broken.cpp",
+  "arguments": ["clang++", "-std=c++23", "-c", "broken.cpp"]}]
+EOF
+git -C "$PARSE_REPO" init -q
+# @p 1 the name, @p 2 STATUSBAR_BLOCK_STATEMENTS_STRICT: the gate must exit 1 and name the file.
+expect_parse_gate() {
+    rc=0
+    out=$(cd "$PARSE_REPO" && env STATUSBAR_BUILD_DIR="$TMP/parse-build" STATUSBAR_TIDY_PLUGIN="$PLUGIN" \
+        CLANG_TIDY_EXE="$CLANG_TIDY" STATUSBAR_BLOCK_STATEMENTS_STRICT="$2" "$GATE" broken.cpp 2>&1) || rc=$?
+    if [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q "broken.cpp did not parse" &&
+        printf '%s\n' "$out" | grep -q "no block of it was counted"; then
+        echo "PASS: $1"
+    else
+        echo "FAIL: $1 — expected exit 1 and 'broken.cpp did not parse', got exit $rc and: $out" >&2
+        fail=1
+    fi
+}
+expect_parse_gate "a file that does not parse fails the gate" 0
+expect_parse_gate "and fails a strict gate the same way" 1
+
 # ---- statusbar-discarded-status ---------------------------------------------
 # The fixtures that hold findings are .cc and .hh: the gate reads *.cpp, *.hpp
 # and *.h of a change, and would refuse every cast these files exist to hold.

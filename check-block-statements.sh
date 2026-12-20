@@ -39,10 +39,10 @@
 # before 22, everything from 22 on) and this gate must not.
 #
 # Exits 0 without checking anything when the tools are not available (no
-# plugin, no compile_commands.json, a clang-tidy that cannot load the plugin,
-# a file that does not parse): a gate that cannot run must not block a commit,
-# but it always says so, in a line that begins NOT CHECKED. Say
-# STATUSBAR_BLOCK_STATEMENTS_STRICT=1 to make that a failure instead.
+# plugin, no compile_commands.json, a clang-tidy that cannot load the plugin):
+# a gate that cannot run must not block a commit, but it always says so, in a
+# line that begins NOT CHECKED. Say STATUSBAR_BLOCK_STATEMENTS_STRICT=1 to make
+# that a failure instead.
 #
 # A test or a fuzzer (*_test.cpp, *_fuzzer.cpp) is not parsed: both rules
 # exempt it, so clang-tidy could only fail on it, never report. A bare NOLINT
@@ -59,7 +59,9 @@
 # plugin is tried on a block that is over the limit before any file is
 # looked at: a plugin built against one LLVM and loaded into the clang-tidy
 # of another can list its check and then report nothing, which would pass
-# every block there is.
+# every block there is. A file of the change that clang-tidy cannot parse is
+# the same: its report is empty because nothing in it was counted, and the
+# gate names the file and fails, strict or not.
 #
 # The second rule, statusbar-discarded-status, rides the same run of
 # clang-tidy: a Status or StatusValue cast to void with no comment on the
@@ -381,6 +383,7 @@ skipped() {
 }
 
 fail=0
+fail_parse=0
 fail_blocks=0
 fail_casts=0
 unchecked=0
@@ -451,11 +454,12 @@ for f in $files; do
         --header-filter='.*' \
         --quiet "$tu" -- -I"$TMP" -iquote "$REPO/$(dirname "$f")" "$@") > "$report" 2>&1 || true
 
-    # A file clang-tidy could not parse was not checked; say so rather than
-    # read an empty report as a clean one.
+    # A file clang-tidy could not parse was not counted: its empty report is
+    # no clean one, so it fails the gate.
     errors=$(grep -E '(^|[[:space:]])error: |^Error |^Error while processing' "$report" || true)
     if [ -n "$errors" ]; then
-        skipped "$f did not parse: $(printf '%s\n' "$errors" | head -n 3 | sed "s|$TMP/||g" | tr '\n' ' ')"
+        echo "check-block-statements: $f did not parse: $(printf '%s\n' "$errors" | head -n 3 | sed "s|$TMP/||g" | tr '\n' ' ')" >&2
+        fail_parse=1
         continue
     fi
 
@@ -531,7 +535,12 @@ if [ "$fail_casts" -ne 0 ]; then
     echo "check-block-statements: a line you touched casts a Status to void and no comment says why." >&2
     echo "Handle the result, or say on the cast's line or the line above why it may be discarded." >&2
 fi
-if [ "$fail" -ne 0 ]; then
+if [ "$fail_parse" -ne 0 ]; then
+    echo "" >&2
+    echo "check-block-statements: a file of this change did not parse, so no block of it was counted." >&2
+    echo "Fix what clang-tidy reports, or name a build whose compile_commands.json compiles it in STATUSBAR_BUILD_DIR." >&2
+fi
+if [ "$fail" -ne 0 ] || [ "$fail_parse" -ne 0 ]; then
     exit 1
 fi
 if [ "$unchecked" -ne 0 ]; then
