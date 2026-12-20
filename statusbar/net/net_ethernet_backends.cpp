@@ -81,6 +81,12 @@ auto AnyEthernetPort::tx_rx_independent() const noexcept -> bool
     return std::holds_alternative<RawnetPort>(port_);
 }
 
+auto AnyEthernetPort::honours_launch_time() const noexcept -> bool
+{
+    auto const* const xdp = as<XdpContext>();
+    return (xdp != nullptr) && xdp->tx_launch_time();
+}
+
 auto AnyEthernetPort::describe() const -> std::string
 {
     if (auto const* xdp = as<XdpContext>(); xdp != nullptr) {

@@ -62,6 +62,46 @@ enum class LaunchTimeMode : std::uint8_t
 /// is handed to the driver.
 inline constexpr std::int32_t DEFAULT_ETF_DELTA_NS = 150'000;
 
+/// A TX queue in launch-time mode, as an offloaded etf on its class puts it.
+struct TimedQueue
+{
+    std::uint16_t queue{0};        ///< the TX queue
+    std::int32_t etf_delta_ns{0};  ///< its etf's delta
+
+    auto operator==(TimedQueue const&) const noexcept -> bool = default;
+};
+
+/// How a port's frames come to one of an interface's TX queues: bound to one
+/// queue, as an AF_XDP socket is, or by their skb priority through the root's
+/// priority map, as the frames of a packet socket are - with or without
+/// PACKET_QDISC_BYPASS.
+struct TxQueuePath
+{
+    /// The queue the port is bound to. Unset: the frames go by `priority`.
+    std::optional<std::uint16_t> bound_queue{};
+    /// The skb priority of the frames.
+    std::uint8_t priority{0};
+};
+
+/// The launch-time queue the frames of @p path reach on interface @p ifindex,
+/// or nullopt where the queue they reach has no launch time.
+///
+/// For a port that gives its frames **no** launch time. A queue in
+/// launch-time mode is for frames that each carry a time. Frames with none
+/// leave it late, and a socket that sends faster than they leave has its
+/// sends refused once its send buffer is full (`NetError::would_block`).
+/// Nothing else reports it: the driver takes every frame it is handed.
+///
+/// Only an mqprio root is understood: its priority map and queue ranges say
+/// where the frames go, and the etf is looked for on the class of each queue
+/// they can reach. Under any other root the answer is nullopt.
+///
+/// Reads only, through a netlink socket of its own, and needs no privilege.
+/// Always nullopt where there are no qdiscs to read (not Linux).
+///
+/// @return The queue, nullopt, or what the kernel refused.
+[[nodiscard]] auto timed_queue_reached(int ifindex, TxQueuePath const& path) -> StatusValue<std::optional<TimedQueue>>;
+
 #if defined(__linux__)
 
 /// One TX queue kept for an AF_XDP socket's timed frames, on an interface no
@@ -155,6 +195,10 @@ enum class LaunchTimeQueueAction : std::uint8_t
 ///         is written.
 [[nodiscard]] auto settle_launch_time_queue(TcControl& tc, int ifindex, LaunchTimeQueue const& queue, LaunchTimeMode mode)
     -> StatusValue<LaunchTimeQueueAction>;
+
+/// timed_queue_reached() through @p tc.
+[[nodiscard]] auto timed_queue_reached(TcControl& tc, int ifindex, TxQueuePath const& path)
+    -> StatusValue<std::optional<TimedQueue>>;
 
 #endif  // __linux__
 

@@ -96,6 +96,12 @@ class AnyEthernetPort
     /// backends. False while closed, which is the safe answer.
     [[nodiscard]] auto tx_rx_independent() const noexcept -> bool;
 
+    /// Whether a launch time given to tx_start() goes to the interface with
+    /// the frame: true for the xdp backend opened with xdp_tx_launch_time,
+    /// false for every other, which accepts the time and ignores it. False
+    /// while closed.
+    [[nodiscard]] auto honours_launch_time() const noexcept -> bool;
+
     /// One line for a startup log: the backend and what it actually got,
     /// e.g. "xdp (native, zero-copy)" or "rawnet (AF_PACKET, two sockets)".
     [[nodiscard]] auto describe() const -> std::string;

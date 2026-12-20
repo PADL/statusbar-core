@@ -255,6 +255,13 @@ struct QdiscInfo
     bool has_mqprio_params{false};
     MqprioQdisc mqprio{};
 
+    /// Set when the qdisc is an etf and its options carried a tc_etf_qopt:
+    /// the clock, the delta and the flags. `etf.offload` is what says the
+    /// interface itself holds each frame of that queue until the frame's
+    /// launch time.
+    bool has_etf_params{false};
+    EtfQdisc etf{};
+
     [[nodiscard]] auto kind_name() const noexcept -> std::string_view { return std::string_view{kind.data()}; }
 };
 

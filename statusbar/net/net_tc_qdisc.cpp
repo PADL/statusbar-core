@@ -443,8 +443,33 @@ auto store_cbs_params(std::span<std::uint8_t const> payload, QdiscInfo& info) no
     info.has_cbs_params = true;
 }
 
-/// Walk a nest of attributes looking for TCA_CBS_PARMS.
-auto parse_cbs_options(std::span<std::uint8_t const> nest, QdiscInfo& info) noexcept -> void
+auto store_etf_params(std::span<std::uint8_t const> payload, QdiscInfo& info) noexcept -> void
+{
+    tc_etf_qopt qopt{};
+    std::memcpy(&qopt, payload.data(), sizeof(qopt));
+    auto const flags = static_cast<std::uint32_t>(qopt.flags);
+    info.etf = EtfQdisc{
+        .parent = info.parent,
+        .clockid = qopt.clockid,
+        .delta_ns = qopt.delta,
+        .offload = (flags & TC_ETF_OFFLOAD_ON) != 0,
+        .deadline_mode = (flags & TC_ETF_DEADLINE_MODE_ON) != 0,
+        .skip_sock_check = (flags & TC_ETF_SKIP_SOCK_CHECK) != 0,
+    };
+    info.has_etf_params = true;
+}
+
+/// The one attribute of a qdisc's options nest that holds its parameters,
+/// and what stores them.
+struct OptionsParameters
+{
+    std::uint16_t type{0};
+    std::size_t size{0};
+    void (*store)(std::span<std::uint8_t const>, QdiscInfo&) noexcept {nullptr};
+};
+
+/// Walk a nest of attributes looking for the one @p wanted names.
+auto parse_options_nest(std::span<std::uint8_t const> nest, OptionsParameters const& wanted, QdiscInfo& info) noexcept -> void
 {
     std::size_t at = 0;
     while (at + RTATTR_SIZE <= nest.size()) {
@@ -455,14 +480,17 @@ auto parse_cbs_options(std::span<std::uint8_t const> nest, QdiscInfo& info) noex
         }
         auto const payload = nest.subspan(at + RTATTR_SIZE, attribute.rta_len - RTATTR_SIZE);
         // A payload too small to hold the struct must not produce a
-        // confident set of slopes: the shaper reads these back precisely to
-        // learn what a driver clamped, so a guess is worse than nothing.
-        if (attribute.rta_type == TCA_CBS_PARMS && payload.size() >= sizeof(tc_cbs_qopt)) {
-            store_cbs_params(payload, info);
+        // confident set of parameters: the shaper reads a cbs back precisely
+        // to learn what a driver clamped, so a guess is worse than nothing.
+        if ((attribute.rta_type == wanted.type) && (payload.size() >= wanted.size)) {
+            wanted.store(payload, info);
         }
         at += align4(attribute.rta_len);
     }
 }
+
+constexpr OptionsParameters CBS_PARAMETERS{.type = TCA_CBS_PARMS, .size = sizeof(tc_cbs_qopt), .store = store_cbs_params};
+constexpr OptionsParameters ETF_PARAMETERS{.type = TCA_ETF_PARMS, .size = sizeof(tc_etf_qopt), .store = store_etf_params};
 
 /// The kernel reports an mqprio's TCA_OPTIONS as a bare tc_mqprio_qopt; the
 /// nested attributes that may follow it describe offload modes and are not
@@ -485,7 +513,10 @@ auto apply_attribute(std::uint16_t type, std::span<std::uint8_t const> payload, 
         return;
     }
     if (type == TCA_OPTIONS && info.kind_name() == "cbs") {
-        parse_cbs_options(payload, info);
+        parse_options_nest(payload, CBS_PARAMETERS, info);
+    }
+    if ((type == TCA_OPTIONS) && (info.kind_name() == "etf")) {
+        parse_options_nest(payload, ETF_PARAMETERS, info);
     }
     if (type == TCA_OPTIONS && info.kind_name() == "mqprio" && payload.size() >= sizeof(tc_mqprio_qopt)) {
         store_mqprio_params(payload, info);

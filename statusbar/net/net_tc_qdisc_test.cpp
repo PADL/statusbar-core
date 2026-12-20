@@ -29,7 +29,9 @@
 
 #include <array>
 #include <cerrno>
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <span>
 #include <string>
 #include <string_view>
@@ -568,6 +570,72 @@ TEST(tc_qdisc, parse_qdisc_round_trips_the_cbs_builder_including_its_slopes)
     EXPECT_EQ(info->cbs.hicredit, 2);
     EXPECT_EQ(info->cbs.locredit, -249);
     EXPECT_TRUE(info->cbs.offload);
+}
+
+TEST(tc_qdisc, parse_qdisc_round_trips_the_etf_builder_including_its_flags)
+{
+    std::array<std::uint8_t, tc::MAX_REQUEST_SIZE> out{};
+    auto const length = tc::build_replace_etf(out, IFINDEX, sample_etf(), SEQ);
+    EXPECT_TRUE(length.has_value());
+    if (!length) {
+        return;
+    }
+
+    auto const info = tc::parse_qdisc({out.data(), *length});
+    EXPECT_TRUE(info.has_value());
+    if (!info) {
+        return;
+    }
+    EXPECT_EQ(info->kind_name(), "etf");
+    EXPECT_EQ(info->parent, tc::make_handle(0x8001, 1));
+    EXPECT_TRUE(info->has_etf_params);
+    EXPECT_TRUE(info->etf == sample_etf());
+    EXPECT_FALSE(info->has_cbs_params);
+    EXPECT_FALSE(info->has_mqprio_params);
+}
+
+// Each flag is read from its own bit: an etf that only times frames in the
+// qdisc layer (no offload) must not read as one the interface times.
+TEST(tc_qdisc, parse_qdisc_reads_each_etf_flag_from_its_own_bit)
+{
+    for (unsigned bits = 0; bits < 8; ++bits) {
+        auto qdisc = sample_etf();
+        qdisc.offload = (bits & 1U) != 0;
+        qdisc.deadline_mode = (bits & 2U) != 0;
+        qdisc.skip_sock_check = (bits & 4U) != 0;
+        qdisc.delta_ns = 200'000 + static_cast<std::int32_t>(bits);
+        std::array<std::uint8_t, tc::MAX_REQUEST_SIZE> out{};
+        auto const length = tc::build_replace_etf(out, IFINDEX, qdisc, SEQ);
+        EXPECT_TRUE(length.has_value());
+        auto const info = tc::parse_qdisc({out.data(), length.value_or(0)});
+        EXPECT_TRUE(info.has_value() && info->has_etf_params && (info->etf == qdisc));
+    }
+}
+
+// An etf whose options are too short to hold its parameters reports none,
+// as a cbs does: a guess at the offload flag is worse than no answer.
+TEST(tc_qdisc, parse_qdisc_reports_no_etf_parameters_from_a_short_options_blob)
+{
+    std::array<std::uint8_t, tc::MAX_REQUEST_SIZE> out{};
+    auto const length = tc::build_replace_etf(out, IFINDEX, sample_etf(), SEQ);
+    EXPECT_TRUE(length.has_value());
+    if (!length) {
+        return;
+    }
+    // Shorten the inner attribute by one octet: its payload no longer holds a tc_etf_qopt.
+    std::size_t const inner = *length - 12 - 4;
+    std::uint16_t inner_length = 0;
+    std::memcpy(&inner_length, out.data() + inner, sizeof(inner_length));
+    EXPECT_EQ(inner_length, std::uint16_t{16});
+    inner_length = 15;
+    std::memcpy(out.data() + inner, &inner_length, sizeof(inner_length));
+
+    auto const info = tc::parse_qdisc({out.data(), *length});
+    EXPECT_TRUE(info.has_value());
+    if (info) {
+        EXPECT_EQ(info->kind_name(), "etf");
+        EXPECT_FALSE(info->has_etf_params);
+    }
 }
 
 TEST(tc_qdisc, parse_qdisc_round_trips_the_kind_builder)

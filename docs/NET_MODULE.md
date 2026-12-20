@@ -213,6 +213,19 @@ announce to every `tc monitor` as a change. The request builders are pure
 functions tested without privilege, `parse_qdisc` and `parse_ack` are
 fuzzed, and `TcControl` is the interface a caller's tests record against.
 
+**A port that carries no time.** A queue in launch-time mode is only for
+frames that carry one. A port that gives its frames none (rawnet, mmap,
+or xdp opened without `tx_launch_time`) and sends into such a queue gets
+no error from anything: the frames leave late, the socket's send buffer
+fills, and sends are refused as `NetError::would_block`.
+`tc::timed_queue_reached(ifindex, path)` says whether a port is in that
+position. It reads the interface's `mqprio` root, takes the queues the
+frames can reach (the queue an AF_XDP socket is bound to, or the queues
+of the traffic class the root maps the frames' priority to) and looks
+for an offloaded `etf` on each. It only reads and needs no privilege.
+`AnyEthernetPort::honours_launch_time()` says whether a port's frames
+carry a time at all.
+
 **Frames that carry a time.** `XdpConfig::tx_launch_time` registers the
 UMEM with room for TX metadata; then `tx_start(launch_time_ns)` or
 `tx_set_launch_time(handle, ns)` (`try_tx_set_launch_time` keeps the

@@ -586,6 +586,174 @@ TEST(tc_launch_time, a_bad_layout_is_refused_before_anything_is_written)
     EXPECT_TRUE(recorder.requests().empty());
 }
 
+namespace {
+
+constexpr std::uint16_t THEIR_MAJOR = 0x9000;
+
+/// A root somebody else laid on ten TX queues: four traffic classes, priority 3
+/// on class 2 (queue 9 alone), priority 7 on class 3 (queue 7), priority 2 on
+/// class 1 (queues 4 to 6), everything else on class 0 (queues 0 to 3).
+[[nodiscard]] auto their_root() -> tc::QdiscInfo
+{
+    auto info = installed("mqprio", tc::make_handle(THEIR_MAJOR, 0), tc::ROOT);
+    info.has_mqprio_params = true;
+    info.mqprio.major = THEIR_MAJOR;
+    info.mqprio.num_tc = 4;
+    info.mqprio.prio_tc_map[2] = 1;
+    info.mqprio.prio_tc_map[3] = 2;
+    info.mqprio.prio_tc_map[7] = 3;
+    info.mqprio.count = {4, 3, 1, 1};
+    info.mqprio.offset = {0, 4, 9, 7};
+    return info;
+}
+
+/// An etf as the kernel reports one on the class of @p queue.
+[[nodiscard]] auto etf_on(std::uint16_t const queue, bool const offload, std::int32_t const delta_ns = 150'000) -> tc::QdiscInfo
+{
+    auto const parent = tc::make_handle(THEIR_MAJOR, static_cast<std::uint16_t>(queue + 1U));
+    auto info = installed("etf", tc::make_handle(0x800d, 0), parent);
+    info.has_etf_params = true;
+    info.etf = tc::EtfQdisc{.parent = parent, .delta_ns = delta_ns, .offload = offload, .skip_sock_check = true};
+    return info;
+}
+
+/// The classes the recorder was asked about after the root, in order.
+[[nodiscard]] auto classes_read(tc::TcRecorder const& recorder) -> std::vector<std::uint32_t>
+{
+    std::vector<std::uint32_t> parents;
+    for (auto const& request : recorder.requests().subspan(1)) {
+        parents.push_back(request.parent);
+    }
+    return parents;
+}
+
+using Reached = StatusValue<std::optional<tc::TimedQueue>>;
+
+}  // namespace
+
+// The case this exists for: the frames of priority 3 go to queue 9, and queue
+// 9 holds an offloaded etf an earlier program left there.
+TEST(tc_timed_queue, frames_sent_by_priority_reach_the_timed_queue_their_priority_maps_to)
+{
+    tc::TcRecorder recorder;
+    recorder.set_get_result_for(tc::ROOT, their_root());
+    recorder.set_get_result_for(tc::make_handle(THEIR_MAJOR, 10), etf_on(9, true, 150'000));
+    auto const reached = tc::timed_queue_reached(recorder, IFINDEX, {.priority = 3});
+    EXPECT_TRUE((reached == Reached{tc::TimedQueue{.queue = 9, .etf_delta_ns = 150'000}}));
+    EXPECT_TRUE((classes_read(recorder) == std::vector{tc::make_handle(THEIR_MAJOR, 10)}));
+    EXPECT_EQ(recorder.requests()[0].parent, tc::ROOT);
+    EXPECT_EQ(recorder.requests()[0].ifindex, IFINDEX);
+}
+
+// Another priority goes to another class, whose queues hold no etf: every
+// queue of that class is looked at and nothing is found.
+TEST(tc_timed_queue, a_priority_mapped_to_queues_without_an_etf_reaches_none)
+{
+    tc::TcRecorder recorder;
+    recorder.set_get_result_for(tc::ROOT, their_root());
+    recorder.set_get_result_for(tc::make_handle(THEIR_MAJOR, 10), etf_on(9, true));
+    EXPECT_TRUE(tc::timed_queue_reached(recorder, IFINDEX, {.priority = 2}) == Reached{std::nullopt});
+    EXPECT_TRUE(
+        (classes_read(recorder) ==
+         std::vector{tc::make_handle(THEIR_MAJOR, 5), tc::make_handle(THEIR_MAJOR, 6), tc::make_handle(THEIR_MAJOR, 7)}));
+    recorder.clear();
+    EXPECT_TRUE(tc::timed_queue_reached(recorder, IFINDEX, {.priority = 0}) == Reached{std::nullopt});
+    EXPECT_EQ(classes_read(recorder).size(), std::size_t{4});
+}
+
+// A class of several queues with the etf on one of them: found, on the queue
+// that has it.
+TEST(tc_timed_queue, an_etf_on_any_queue_of_the_class_is_found)
+{
+    tc::TcRecorder recorder;
+    recorder.set_get_result_for(tc::ROOT, their_root());
+    recorder.set_get_result_for(tc::make_handle(THEIR_MAJOR, 6), etf_on(5, true, 300'000));
+    auto const reached = tc::timed_queue_reached(recorder, IFINDEX, {.priority = 2});
+    EXPECT_TRUE((reached == Reached{tc::TimedQueue{.queue = 5, .etf_delta_ns = 300'000}}));
+}
+
+// An etf that is not offloaded times frames in the qdisc layer and leaves the
+// queue itself as it was. So does one that reported no parameters, and a
+// qdisc of another kind on the class.
+TEST(tc_timed_queue, only_an_offloaded_etf_makes_the_queue_a_timed_one)
+{
+    tc::TcRecorder recorder;
+    recorder.set_get_result_for(tc::ROOT, their_root());
+    recorder.set_get_result_for(tc::make_handle(THEIR_MAJOR, 10), etf_on(9, false));
+    EXPECT_TRUE(tc::timed_queue_reached(recorder, IFINDEX, {.priority = 3}) == Reached{std::nullopt});
+
+    tc::TcRecorder no_parameters;
+    no_parameters.set_get_result_for(tc::ROOT, their_root());
+    no_parameters.set_get_result_for(
+        tc::make_handle(THEIR_MAJOR, 10), installed("etf", tc::make_handle(0x800d, 0), tc::make_handle(THEIR_MAJOR, 10)));
+    EXPECT_TRUE(tc::timed_queue_reached(no_parameters, IFINDEX, {.priority = 3}) == Reached{std::nullopt});
+
+    tc::TcRecorder another_kind;
+    another_kind.set_get_result_for(tc::ROOT, their_root());
+    another_kind.set_get_result_for(
+        tc::make_handle(THEIR_MAJOR, 10), installed("cbs", tc::make_handle(0x800d, 0), tc::make_handle(THEIR_MAJOR, 10)));
+    EXPECT_TRUE(tc::timed_queue_reached(another_kind, IFINDEX, {.priority = 3}) == Reached{std::nullopt});
+}
+
+// A port bound to a queue reaches that queue whatever the priority map says.
+TEST(tc_timed_queue, a_port_bound_to_a_queue_reaches_that_queue_alone)
+{
+    tc::TcRecorder recorder;
+    recorder.set_get_result_for(tc::ROOT, their_root());
+    recorder.set_get_result_for(tc::make_handle(THEIR_MAJOR, 10), etf_on(9, true));
+    auto const bound_to_it = tc::timed_queue_reached(recorder, IFINDEX, {.bound_queue = 9, .priority = 0});
+    EXPECT_TRUE((bound_to_it == Reached{tc::TimedQueue{.queue = 9, .etf_delta_ns = 150'000}}));
+    recorder.clear();
+    EXPECT_TRUE(tc::timed_queue_reached(recorder, IFINDEX, {.bound_queue = 0, .priority = 3}) == Reached{std::nullopt});
+    EXPECT_TRUE((classes_read(recorder) == std::vector{tc::make_handle(THEIR_MAJOR, 1)}));
+}
+
+// No root, a root of another kind, and an mqprio that reported no layout: there
+// is no map to say where the frames go, and no class is read.
+TEST(tc_timed_queue, without_an_mqprio_layout_at_the_root_no_queue_is_reached)
+{
+    tc::TcRecorder nothing;
+    EXPECT_TRUE(tc::timed_queue_reached(nothing, IFINDEX, {.priority = 3}) == Reached{std::nullopt});
+    EXPECT_EQ(nothing.requests().size(), std::size_t{1});
+
+    tc::TcRecorder another_kind;
+    another_kind.set_get_result_for(tc::ROOT, installed("fq_codel", tc::make_handle(0x8001, 0), tc::ROOT));
+    EXPECT_TRUE(tc::timed_queue_reached(another_kind, IFINDEX, {.priority = 3}) == Reached{std::nullopt});
+    EXPECT_EQ(another_kind.requests().size(), std::size_t{1});
+
+    tc::TcRecorder no_layout;
+    no_layout.set_get_result_for(tc::ROOT, installed("mqprio", tc::make_handle(THEIR_MAJOR, 0), tc::ROOT));
+    EXPECT_TRUE(tc::timed_queue_reached(no_layout, IFINDEX, {.priority = 3}) == Reached{std::nullopt});
+    EXPECT_EQ(no_layout.requests().size(), std::size_t{1});
+}
+
+// A priority map entry that names a class the root does not have reaches
+// nothing, and a priority past the map is taken modulo its size as the kernel
+// takes it.
+TEST(tc_timed_queue, a_priority_is_read_through_the_map_and_a_class_the_root_lacks_reaches_nothing)
+{
+    auto root = their_root();
+    root.mqprio.prio_tc_map[5] = 9;
+    tc::TcRecorder recorder;
+    recorder.set_get_result_for(tc::ROOT, root);
+    recorder.set_get_result_for(tc::make_handle(THEIR_MAJOR, 10), etf_on(9, true));
+    EXPECT_TRUE(tc::timed_queue_reached(recorder, IFINDEX, {.priority = 5}) == Reached{std::nullopt});
+    EXPECT_TRUE(classes_read(recorder).empty());
+    auto const wrapped = tc::timed_queue_reached(recorder, IFINDEX, {.priority = 19});
+    EXPECT_TRUE((wrapped == Reached{tc::TimedQueue{.queue = 9, .etf_delta_ns = 150'000}}));
+}
+
+#else  // !__linux__
+
+// Where there are no qdiscs to read, no queue is a timed one.
+TEST(tc_timed_queue, no_queue_is_reached_where_there_are_no_qdiscs_to_read)
+{
+    auto const reached = tc::timed_queue_reached(1, tc::TxQueuePath{.priority = 3});
+    EXPECT_TRUE(reached.has_value() && (!reached->has_value()));
+    auto const bound = tc::timed_queue_reached(1, tc::TxQueuePath{.bound_queue = 0});
+    EXPECT_TRUE(bound.has_value() && (!bound->has_value()));
+}
+
 #endif  // __linux__
 
 TEST_MAIN(statusbar_net, net_tc_launch_time_test)

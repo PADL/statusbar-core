@@ -63,6 +63,7 @@ TEST(any_ethernet_port, a_closed_port_is_closed_in_every_answer)
     EXPECT_EQ(port.fd(), -1);
     EXPECT_FALSE(port.backend().has_value());
     EXPECT_FALSE(port.tx_rx_independent());
+    EXPECT_FALSE(port.honours_launch_time());
     EXPECT_EQ(port.describe(), std::string{"closed"});
     EXPECT_EQ(port.interface_index(), 0U);
     EXPECT_FALSE(port.hardware_address().is_set());
@@ -120,6 +121,7 @@ TEST(any_ethernet_port, a_test_port_captures_tx_and_returns_injected_rx)
     EXPECT_TRUE(port.valid());
     EXPECT_FALSE(port.backend().has_value());
     EXPECT_FALSE(port.tx_rx_independent());
+    EXPECT_FALSE(port.honours_launch_time());
     EXPECT_TRUE(port.describe().starts_with("test"));
     auto const slot = port.tx_start(1234);
     EXPECT_TRUE(slot.has_value());

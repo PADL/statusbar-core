@@ -169,6 +169,7 @@ TEST(any_ethernet_port, a_ring_backend_shares_state_between_tx_and_rx_or_is_not_
             EXPECT_TRUE(port.valid());
             EXPECT_TRUE(port.backend().has_value() && *port.backend() == backend);
             EXPECT_FALSE(port.tx_rx_independent());
+            EXPECT_FALSE(port.honours_launch_time());  // opened with no xdp_tx_launch_time
             EXPECT_TRUE(port.describe().starts_with(ethernet_backend_name(backend)));
         } else {
             // Not this platform, not this build, or not this privilege: the

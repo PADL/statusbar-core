@@ -398,6 +398,89 @@ auto settle_launch_time_queue(TcControl& tc, int const ifindex, LaunchTimeQueue 
     return settle_off(tc, ifindex, queue, *root);
 }
 
+namespace {
+
+/// The queues @p path's frames can reach under @p root: [first, past).
+struct QueueRange
+{
+    std::uint32_t first{0};
+    std::uint32_t past{0};
+};
+
+/// One bound queue, or the queues of the traffic class the root maps the
+/// priority to. Empty for a priority mapped to a class the root does not have.
+[[nodiscard]] auto queues_reached(MqprioQdisc const& root, TxQueuePath const& path) noexcept -> QueueRange
+{
+    if (path.bound_queue.has_value()) {
+        return QueueRange{.first = *path.bound_queue, .past = std::uint32_t{*path.bound_queue} + 1U};
+    }
+    std::size_t const traffic_class = root.prio_tc_map[path.priority % PRIO_MAP_SIZE];
+    if ((traffic_class >= root.num_tc) || (traffic_class >= MAX_TRAFFIC_CLASSES)) {
+        return QueueRange{};
+    }
+    std::uint32_t const first = root.offset[traffic_class];
+    return QueueRange{.first = first, .past = first + root.count[traffic_class]};
+}
+
+/// @p queue as a launch-time queue, where the class `major:(queue + 1)` holds
+/// an etf whose options say the interface does the timing.
+[[nodiscard]] auto timed_queue_at(TcControl& tc, int const ifindex, std::uint16_t const major, std::uint16_t const queue)
+    -> StatusValue<std::optional<TimedQueue>>
+{
+    auto const found = qdisc_at(tc, ifindex, make_handle(major, static_cast<std::uint16_t>(queue + 1U)));
+    if (!found) {
+        return forward_failure(found);
+    }
+    bool const timed = found->has_value() && ((*found)->kind_name() == "etf") && (*found)->has_etf_params && (*found)->etf.offload;
+    return timed ? std::optional<TimedQueue>{TimedQueue{.queue = queue, .etf_delta_ns = (*found)->etf.delta_ns}}
+                 : std::optional<TimedQueue>{};
+}
+
+/// The first launch-time queue among @p queues, the classes of root @p major.
+[[nodiscard]] auto first_timed_queue(TcControl& tc, int const ifindex, std::uint16_t const major, QueueRange const queues)
+    -> StatusValue<std::optional<TimedQueue>>
+{
+    // A class minor is 16 bits and the minor of queue q is q + 1.
+    std::uint32_t const past = std::min(queues.past, std::uint32_t{0xFFFF});
+    for (std::uint32_t queue = queues.first; queue < past; ++queue) {
+        auto timed = timed_queue_at(tc, ifindex, major, static_cast<std::uint16_t>(queue));
+        if ((!timed) || timed->has_value()) {
+            return timed;
+        }
+    }
+    return std::optional<TimedQueue>{};
+}
+
+}  // namespace
+
+auto timed_queue_reached(TcControl& tc, int const ifindex, TxQueuePath const& path) -> StatusValue<std::optional<TimedQueue>>
+{
+    auto const root = qdisc_at(tc, ifindex, ROOT);
+    if (!root) {
+        return forward_failure(root);
+    }
+    if ((!root->has_value()) || ((*root)->kind_name() != "mqprio") || (!(*root)->has_mqprio_params)) {
+        return std::optional<TimedQueue>{};
+    }
+    return first_timed_queue(tc, ifindex, handle_major((*root)->handle), queues_reached((*root)->mqprio, path));
+}
+
+auto timed_queue_reached(int const ifindex, TxQueuePath const& path) -> StatusValue<std::optional<TimedQueue>>
+{
+    TcClient client{};
+    if (auto const opened = client.open(); !opened) {
+        return forward_failure(opened);
+    }
+    return timed_queue_reached(client, ifindex, path);
+}
+
+#else  // !__linux__
+
+auto timed_queue_reached(int const /*ifindex*/, TxQueuePath const& /*path*/) -> StatusValue<std::optional<TimedQueue>>
+{
+    return std::optional<TimedQueue>{};
+}
+
 #endif  // __linux__
 
 }  // namespace statusbar::net::tc

@@ -22,6 +22,7 @@
 /// tc_mqprio_qopt 82 and tc_cbs_qopt 20, with every attribute payload
 /// padded up to a multiple of 4.
 
+#include "statusbar/net/net_tc_launch_time.hpp"
 #include "statusbar/net/net_tc_qdisc.hpp"
 #include "statusbar/net/net_tc_qdisc_recorder.hpp"
 #include "statusbar/test/test.hpp"
@@ -179,6 +180,23 @@ TEST(tc_qdisc, the_client_installs_a_receive_timeout)
     socklen_t length = sizeof(timeout);
     EXPECT_EQ(::getsockopt(client.fd(), SOL_SOCKET, SO_RCVTIMEO, &timeout, &length), 0);
     EXPECT_TRUE(timeout.tv_sec > 0 || timeout.tv_usec > 0);
+}
+// The whole question through a socket of its own, unprivileged: loopback has
+// no mqprio root, so no queue its frames reach is a timed one.
+TEST(tc_qdisc, loopback_frames_reach_no_timed_queue)
+{
+    auto const lo = ::if_nametoindex("lo");
+    EXPECT_TRUE(lo > 0);
+    if (lo == 0) {
+        return;
+    }
+    auto const by_priority = tc::timed_queue_reached(static_cast<int>(lo), tc::TxQueuePath{.priority = 3});
+    if (!by_priority) {
+        SKIP("a NETLINK_ROUTE socket could not be opened");
+    }
+    EXPECT_FALSE(by_priority->has_value());
+    auto const bound = tc::timed_queue_reached(static_cast<int>(lo), tc::TxQueuePath{.bound_queue = 0});
+    EXPECT_TRUE(bound.has_value() && (!bound->has_value()));
 }
 
 // ---------------------------------------------------------------------------

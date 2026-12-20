@@ -44,6 +44,11 @@ auto AnyEthernetPort::tx_rx_independent() const noexcept -> bool
     return as<EthernetDriverPort>() != nullptr;
 }
 
+auto AnyEthernetPort::honours_launch_time() const noexcept -> bool
+{
+    return false;
+}
+
 auto AnyEthernetPort::describe() const -> std::string
 {
     if (as<EthernetDriverPort>() != nullptr) {
