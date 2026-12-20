@@ -70,6 +70,7 @@ struct Member
     }
     Member() = default;
     Member(Member const&) = default;
+    auto operator==(Member const&) const -> bool = default;
 };
 
 struct SixMembers
