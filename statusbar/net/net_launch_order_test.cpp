@@ -710,6 +710,47 @@ TEST(launch_stamper, a_withdraw_after_an_unordered_stamp_leaves_the_last_frame)
     EXPECT_EQ(stamper.stamp(T + 200'000, T).time_ns, T + 500'000);
 }
 
+// Without send_untimed, an untimed lead stamps a frame with no wanted time that far past its commit's reading, so a NIC
+// that fetches it up to a tick later never finds it behind its time, nor does the kick. Such frames are ordered and
+// checked like any timed frame; a wanted time is kept, and a frame with no reading stays untimed.
+TEST(launch_stamper, an_untimed_lead_stamps_a_frame_with_no_wanted_time_ahead_of_its_fetch)
+{
+    constexpr std::uint64_t TICK = 125'000;
+    constexpr std::uint64_t FETCH = 90'000;  // the NIC fetches a tick's frames this long after the tick's reading
+    LaunchStamper stamper;
+    stamper.set_late_at_kick(true);
+    stamper.set_window({.untimed_lead_ns = TICK});
+    for (std::uint64_t tick = 0; tick < 16; ++tick) {
+        std::uint64_t const now = T + (tick * TICK);
+        auto const stamp = stamper.stamp(0, now);
+        EXPECT_TRUE(stamp.ordered);
+        EXPECT_EQ(stamp.time_ns, now + TICK);
+        EXPECT_TRUE(stamp.time_ns >= now + FETCH);
+        stamper.kicked(LaunchKick::accepted, [now] { return static_cast<std::int64_t>(now + FETCH); });
+    }
+    EXPECT_EQ(stamper.kick_check().kicked_late(), std::uint64_t{0});
+    EXPECT_EQ(stamper.order().launched_late(), std::uint64_t{0});
+    EXPECT_EQ(stamper.order().clamped(), std::uint64_t{0});
+    constexpr std::uint64_t LATER = T + (32 * TICK);
+    EXPECT_EQ(stamper.stamp(LATER + 300'000, LATER).time_ns, LATER + 300'000);
+    EXPECT_EQ(stamper.stamp(0, LATER).time_ns, LATER + 300'000);  // held behind the frame before, as any time
+    EXPECT_EQ(stamper.stamp(0, 0).time_ns, std::uint64_t{0});
+}
+
+// The untimed lead is off by default: a frame with no wanted time is stamped at the reading, which a NIC fetching it
+// later finds behind its time. With send_untimed the lead is not read: such a frame goes untimed.
+TEST(launch_stamper, by_default_or_with_send_untimed_the_untimed_lead_changes_nothing)
+{
+    LaunchStamper plain;
+    EXPECT_EQ(plain.window().untimed_lead_ns, std::uint64_t{0});
+    EXPECT_EQ(plain.stamp(0, T).time_ns, T);
+    LaunchStamper untimed;
+    untimed.set_window({.send_untimed = true, .untimed_lead_ns = 125'000});
+    auto const stamp = untimed.stamp(0, T);
+    EXPECT_EQ(stamp.time_ns, std::uint64_t{0});
+    EXPECT_FALSE(stamp.ordered);
+}
+
 // reset() zeroes the window's count with the order's and the kick check's.
 TEST(launch_stamper, reset_clears_every_counter)
 {
