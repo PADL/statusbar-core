@@ -450,6 +450,10 @@ struct LaunchWindow
     /// goes untimed rather than at a time the commit's reading may have left
     /// behind.
     bool send_untimed{false};
+    /// Without send_untimed, a frame with no wanted time is stamped this far
+    /// past now, so the NIC never fetches it behind its time (igc holds such a
+    /// frame, and its queue, to the next cycle); 0, the default: at now.
+    std::uint64_t untimed_lead_ns{0};
 
     auto operator==(LaunchWindow const&) const noexcept -> bool = default;
 };
@@ -509,15 +513,17 @@ class LaunchStamper
 
     /// next(@p wanted_ns, @p now_ns) kept inside the window: untimed and
     /// unordered where send_untimed sends a frame with no wanted time or
-    /// reading at once; past the horizon withdrawn, counted and untimed
-    /// (outside); late at the commit with send_untimed, ordered but untimed.
+    /// reading at once; else such a frame with a reading wanted at the
+    /// window's untimed lead past it; past the horizon withdrawn, counted and
+    /// untimed (outside); late at the commit with send_untimed, ordered but
+    /// untimed.
     [[nodiscard]] auto stamp(std::uint64_t const wanted_ns, std::uint64_t const now_ns) noexcept -> LaunchStamp
     {
         if (window_.send_untimed && (wanted_ns == 0 || now_ns == 0)) {
             withdrawable_ = false;
             return {};
         }
-        std::uint64_t const given = next(wanted_ns, now_ns);
+        std::uint64_t const given = next(wanted_in_window(wanted_ns, now_ns), now_ns);
         if (now_ns == 0 || given == 0) {
             return {.time_ns = given, .ordered = true};
         }
@@ -572,6 +578,13 @@ class LaunchStamper
     }
 
   private:
+    /// @p wanted_ns, or for a frame with none and a reading the window's untimed lead past @p now_ns.
+    [[nodiscard]] auto wanted_in_window(std::uint64_t const wanted_ns, std::uint64_t const now_ns) const noexcept -> std::uint64_t
+    {
+        bool const led = wanted_ns == 0 && now_ns != 0 && window_.untimed_lead_ns != 0;
+        return led ? now_ns + window_.untimed_lead_ns : wanted_ns;
+    }
+
     /// @p given against the window at @p now_ns.
     [[nodiscard]] auto windowed(std::uint64_t const given, std::uint64_t const now_ns) noexcept -> LaunchStamp
     {
