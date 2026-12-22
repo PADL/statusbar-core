@@ -146,6 +146,16 @@ class LaunchOrder
     /// call twice.
     auto withdraw() noexcept -> void { last_ns_ = before_ns_; }
 
+    /// The ordering forgotten: no time handed out so far holds back a later
+    /// frame (a clock that may have stepped, with no reading to tell by how
+    /// much). The counters are kept: steps() counts only steps a reading
+    /// showed. Real-time thread; safe to call twice.
+    auto restart() noexcept -> void
+    {
+        last_ns_ = 0;
+        before_ns_ = 0;
+    }
+
     /// next(wanted_ns, now()) for a caller that holds a clock rather than a
     /// time, e.g. `tai_now_ns`; the clock is read once per call.
     template <typename Now>
