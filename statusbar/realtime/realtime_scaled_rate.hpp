@@ -51,9 +51,9 @@ namespace detail {
 /// for step: a larger one has a finer step and a narrower range.
 ///
 /// A value of this type is always from MIN_SCALED to MAX_SCALED, and every
-/// such rate has an inverse in the same range. It is made by rate_ppb() or
-/// from_scaled(), which return nothing for a rate outside it, or by
-/// default, as a ratio of exactly one.
+/// such rate has an inverse in the same range. It is made by rate_ppb(),
+/// rate_from_ratio() or from_scaled(), which return nothing for a rate
+/// outside it, or by default, as a ratio of exactly one.
 ///
 /// @tparam Shift The power of two the offset is scaled by, from 31 to 61
 template <int Shift>
@@ -140,6 +140,38 @@ template <int Shift = 41>
     // the nearest step to a rate in the range is in the range.
     int64_t const half = ppb < 0 ? -BILLION / 2 : BILLION / 2;
     return ScaledRate<Shift>::from_scaled(static_cast<int32_t>(((ppb * (int64_t{1} << Shift)) + half) / BILLION));
+}
+
+namespace detail {
+
+/// @p x rounded to the nearest whole number, a tie away from zero, for
+/// |x| below 2^62: std::llround, usable in a constant expression.
+[[nodiscard]] constexpr auto round_half_away(double const x) noexcept -> int64_t
+{
+    auto const whole = static_cast<int64_t>(x);  // toward zero
+    double const rest = x - static_cast<double>(whole);
+    return whole + static_cast<int64_t>(rest >= 0.5) - static_cast<int64_t>(rest <= -0.5);
+}
+
+}  // namespace detail
+
+/// @p ratio as a ScaledRate, rounded to the nearest step (a tie away from
+/// one), or nothing when that step is outside the form's range or @p ratio
+/// is not a finite number. For a fit or a filter that keeps its rate in
+/// floating point and publishes it as a ScaledRate.
+/// @tparam Shift The form wanted: 41 unless said
+/// @param ratio The rate as a ratio; above one runs fast
+template <int Shift = 41>
+[[nodiscard]] constexpr auto rate_from_ratio(double const ratio) noexcept -> std::optional<ScaledRate<Shift>>
+{
+    // For every ratio a form holds (0.5 to 2) the difference from one is
+    // exact, and so is scaling it by a power of two: only the rounding
+    // rounds. A NaN fails both comparisons.
+    double const steps = (ratio - 1.0) * static_cast<double>(int64_t{1} << Shift);
+    if (!((steps > (ScaledRate<Shift>::MIN_SCALED - 0.5)) && (steps < (ScaledRate<Shift>::MAX_SCALED + 0.5)))) {
+        return std::nullopt;
+    }
+    return ScaledRate<Shift>::from_scaled(static_cast<int32_t>(detail::round_half_away(steps)));
 }
 
 /// A delta that fits 32 bits (+-2.1 s): the usual case, since a line's

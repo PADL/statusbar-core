@@ -113,6 +113,24 @@ template <int Shift>
     return (miss < 0ns ? -miss : miss) <= inverse_error(there, back_rate);
 }
 
+/// `1 + steps x 2^-Shift`: exact in a double for a scaled value of up to
+/// 2^31 with a fraction of 2^-11 or coarser, at a shift of 41 or less.
+template <int Shift>
+[[nodiscard]] constexpr auto ratio_of(double const steps) noexcept -> double
+{
+    return 1.0 + (steps / static_cast<double>(int64_t{1} << Shift));
+}
+
+/// A drawn rate and a drawn fraction of a step short of half, either way:
+/// whether rate_from_ratio() gives back the rate.
+template <int Shift>
+[[nodiscard]] auto rounds_to_its_step(SeededRandom& rng) noexcept -> bool
+{
+    ScaledRate<Shift> const r = drawn_rate<Shift>(rng);
+    double const fraction = (static_cast<double>(rng.below(1'023)) - 511.0) / 1'024.0;  // -511/1024 .. 511/1024
+    return rate_from_ratio<Shift>(ratio_of<Shift>(r.scaled() + fraction)) == r;
+}
+
 }  // namespace
 
 TEST(scaled_rate, a_form_is_one_int32_whatever_its_range)
@@ -161,6 +179,58 @@ TEST(scaled_rate, a_rate_outside_the_range_has_no_value)
     static_assert(!rate_ppb(std::numeric_limits<int64_t>::max()) && !rate_ppb(std::numeric_limits<int64_t>::min()));
     // A rate that would have no inverse cannot be made at all: 976 ppm slow is one.
     static_assert(rate_ppb(976'000).has_value() && !rate_ppb(-976'000));
+}
+
+TEST(scaled_rate, a_ratio_is_rounded_to_the_nearest_step)
+{
+    static_assert(rate_from_ratio(1.0)->scaled() == 0);
+    static_assert(rate_from_ratio(1.000'002) == FAST);  // as rate_ppb() makes 2 ppm
+    static_assert(rate_from_ratio(ratio_of<41>(1'000.25))->scaled() == 1'000);
+    static_assert(rate_from_ratio(ratio_of<41>(1'000.75))->scaled() == 1'001);
+    static_assert(rate_from_ratio(ratio_of<41>(-1'000.25))->scaled() == -1'000);
+    static_assert(rate_from_ratio(ratio_of<41>(-1'000.75))->scaled() == -1'001);
+    // A tie goes away from one, either way.
+    static_assert(rate_from_ratio(ratio_of<41>(1'000.5))->scaled() == 1'001);
+    static_assert(rate_from_ratio(ratio_of<41>(-1'000.5))->scaled() == -1'001);
+    static_assert(rate_from_ratio<34>(1.001)->scaled() == 17'179'869);  // 0.001 x 2^34 = 17179869.18
+}
+
+TEST(scaled_rate, a_ratio_rounded_to_a_step_outside_the_range_has_no_value)
+{
+    // 1000 ppm is no 802.1AS rate, and says so; the wide form holds it.
+    static_assert(!rate_from_ratio(1.001) && rate_from_ratio<34>(1.001).has_value());
+    constexpr double MAX41 = RateOffset::MAX_SCALED;
+    constexpr double MIN41 = RateOffset::MIN_SCALED;
+    static_assert(rate_from_ratio(ratio_of<41>(MAX41 + 0.25))->scaled() == RateOffset::MAX_SCALED);
+    static_assert(!rate_from_ratio(ratio_of<41>(MAX41 + 0.5)));
+    static_assert(rate_from_ratio(ratio_of<41>(MIN41 - 0.25))->scaled() == RateOffset::MIN_SCALED);
+    static_assert(!rate_from_ratio(ratio_of<41>(MIN41 - 0.5)));
+    constexpr double MAX34 = WideRateOffset::MAX_SCALED;
+    constexpr double MIN34 = WideRateOffset::MIN_SCALED;
+    static_assert(rate_from_ratio<34>(ratio_of<34>(MAX34 + 0.25))->scaled() == WideRateOffset::MAX_SCALED);
+    static_assert(!rate_from_ratio<34>(ratio_of<34>(MAX34 + 0.5)));
+    static_assert(rate_from_ratio<34>(ratio_of<34>(MIN34 - 0.25))->scaled() == WideRateOffset::MIN_SCALED);
+    static_assert(!rate_from_ratio<34>(ratio_of<34>(MIN34 - 0.5)));
+    static_assert(!rate_from_ratio(0.0) && !rate_from_ratio(-1.0) && !rate_from_ratio(3.0));
+}
+
+TEST(scaled_rate, a_ratio_that_is_not_a_finite_number_has_no_value)
+{
+    EXPECT_FALSE(rate_from_ratio(std::numeric_limits<double>::quiet_NaN()).has_value());
+    EXPECT_FALSE(rate_from_ratio(std::numeric_limits<double>::infinity()).has_value());
+    EXPECT_FALSE(rate_from_ratio(-std::numeric_limits<double>::infinity()).has_value());
+    EXPECT_FALSE(rate_from_ratio<34>(std::numeric_limits<double>::quiet_NaN()).has_value());
+}
+
+TEST(scaled_rate, any_rate_a_form_holds_comes_back_from_its_ratio_less_than_half_a_step_off)
+{
+    SeededRandom rng{test::seed()};
+    int wrong = 0;
+    for (int i = 0; i < DRAWS; ++i) {
+        wrong += static_cast<int>(!rounds_to_its_step<41>(rng)) + static_cast<int>(!rounds_to_its_step<34>(rng));
+        wrong += static_cast<int>(!rounds_to_its_step<31>(rng));
+    }
+    EXPECT_EQ(wrong, 0);
 }
 
 TEST(scaled_rate, a_scaled_value_from_a_wire_format_is_refused_below_the_range)

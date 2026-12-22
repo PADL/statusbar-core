@@ -369,9 +369,10 @@ side: at `MIN_SCALED`, the last rate whose inverse still fits. A value
 outside the range cannot be made, so `inverse()` always answers and
 every line has a way back.
 
-`rate_ppb()` makes a rate from parts per billion and `from_scaled()`
-from a scaled value off the wire. Each returns no value for a rate
-outside the range; neither truncates. `scale(delta, rate)` is
+`rate_ppb()` makes a rate from parts per billion, `rate_from_ratio()`
+from a ratio a filter keeps in floating point, to the nearest step, and
+`from_scaled()` from a scaled value off the wire. Each returns no value
+for a rate outside the range; none truncates. `scale(delta, rate)` is
 the delta times the ratio, rounded down, for a delta of up to 2^61 ns
 (73 years) either way, and no value past that. A line built on
 `UnitRate` stores no rate and multiplies nothing; what the unmeasured
@@ -783,8 +784,8 @@ with each other on that, which is what the line between them needs.
 - `realtime_bounded_delta.hpp`: `BoundedDeltaTime`, the difference and
   the sum of bounded times, `Order` and `order()`.
 - `realtime_scaled_rate.hpp`: `ScaledRate`, `RateOffset`,
-  `WideRateOffset`, `UnitRate`, `rate_ppb()`, `from_scaled()`, `scale()`, `inverse()`,
-  `inverse_error()`.
+  `WideRateOffset`, `UnitRate`, `rate_ppb()`, `rate_from_ratio()`,
+  `from_scaled()`, `scale()`, `inverse()`, `inverse_error()`.
 - `realtime_clock_line.hpp`: `RawClockToClock`, `ClockToRawClock`,
   `inverse()` of a line, `PublishedLine`, `LineClock` and the
   `LineClockType` concept.
