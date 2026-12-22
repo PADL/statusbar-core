@@ -12,6 +12,7 @@ statusbar_add_module(
   realtime_base.cpp
   realtime_base_impl.cpp
   ${realtime_clock_source}
+  realtime_monotonic_line.cpp
   realtime_monotonic_raw_line.cpp
   realtime_rate_reference.cpp
   realtime_timer_base.cpp
@@ -25,6 +26,7 @@ statusbar_add_module(
   statusbar-itc
   statusbar-logging
   statusbar-safe_arith
+  statusbar-status
   TESTS
   realtime_accuracy_limit_test.cpp
   realtime_base_test.cpp
@@ -32,6 +34,7 @@ statusbar_add_module(
   realtime_clock_line_test.cpp
   realtime_clock_sample_test.cpp
   realtime_clock_test.cpp
+  realtime_monotonic_line_test.cpp
   realtime_monotonic_raw_line_test.cpp
   realtime_rate_reference_test.cpp
   realtime_retiring_forms_test.cpp

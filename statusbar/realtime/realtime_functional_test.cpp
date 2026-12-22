@@ -87,6 +87,15 @@ TEST(realtime_timer_base_wait, a_real_wait_never_ends_before_its_deadline)
     // The thread kept a line for the sleep, and the line says how good it is.
     EXPECT_NE(base.raw_line().consume().offset_ns, int64_t{0});
     EXPECT_TRUE(base.raw_line().quality().is_bounded());
+
+    // The line the sleep went by was fitted from the same readings: at the
+    // deadline the two forms agree to within the old one's rate step and
+    // the rounding of each.
+    MonotonicLine const line = base.monotonic_line().load();
+    EXPECT_TRUE(line.quality.is_bounded());
+    int64_t const apart =
+        base.raw_line().to_monotonic_ns(MonotonicRawClock::to_ns(deadline)) - MonotonicClock::to_ns(line.to_other(deadline).time);
+    EXPECT_TRUE((apart >= -4) && (apart <= 4));
 }
 
 TEST(realtime_timer_base_wait, a_slice_of_a_long_wait_returns_with_the_deadline_still_ahead)

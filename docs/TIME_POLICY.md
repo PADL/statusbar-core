@@ -37,7 +37,7 @@ How statusbar code reads, carries and compares time, in every repository
 | Role | Type | Use |
 |---|---|---|
 | Raw monotonic | `realtime::MonotonicRawClock` | The timing reference: every stamp, deadline, interval and measurement. |
-| Monotonic | `realtime::MonotonicClock` | Sleeping only. A sleep to a raw deadline goes through `realtime::MonotonicRawLine` (`monotonic = rate * raw + offset`). Never time anything with it. |
+| Monotonic | `realtime::MonotonicClock` | Sleeping only. A sleep to a raw deadline goes through `realtime::MonotonicLine`, the line from raw to monotonic. Never time anything with it. |
 | Control plane | `sm::Clock` / `sm::TimePoint` (`std::chrono::steady_clock`) | ADP, ACMP, AECP, MRP, gPTP port state and the `net::MessageReactor` that drives them. Leave it as it is; do not switch it to raw. |
 | gPTP / PHC | `realtime::GptpClock<N>`, PHC nanoseconds | The network's shared reference that media clocks are described against: AVTP presentation times, CRF timestamps and launch times are gPTP instants. gPTP is not itself a media clock. Reached through a bridge (`gptp::GptpTimeBridge`, `ptpclient::PtpTimeBridge`). |
 | UTC, TAI | `realtime::UtcClock`, `realtime::TaiClock` | The system clock's timescale and TAI, 37 s apart (`realtime::to_tai()`). Wall-clock output, and media clocks tied to a timescale instead of gPTP, such as two sites joined over a WAN, each disciplined by local GPS. How well it is known is a `realtime::ClockQuality`, whatever disciplines it (local GPS, distant NTP). |
@@ -128,7 +128,7 @@ What a told function looks like:
   `rx_clock_now()` once per pass and tells it to every `rx_start(now)`.
 - **Deadlines are raw, sleeps are monotonic.** `realtime::Timer` and
   `PtpTimeBridge::sleep_until_ptp` plan a raw deadline, sleep to an early
-  monotonic target through the `MonotonicRawLine`, then spin on raw.
+  monotonic target through the line from raw to monotonic, then spin on raw.
 - **The gPTP bridge is told its anchor.**
   `GptpTimeBridge::update_from_anchor(sync_rx_raw, tx_master)` takes the
   Sync's arrival as a raw instant (read once on receive and carried to its
@@ -155,7 +155,7 @@ What a told function looks like:
 3. Does it fire callbacks from a state machine? Pass them the told time.
 4. Is there a clock read in a bounded path? It must be the tick owner's one
    read, or the documented asking twin of a told form.
-5. Does a sleep aim at a raw deadline? Go through the `MonotonicRawLine`,
+5. Does a sleep aim at a raw deadline? Go through the `MonotonicLine`,
    wake early, spin on raw.
 6. Test it by telling it a time. A test that has to mock a clock is testing
    a function that asks.

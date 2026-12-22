@@ -23,11 +23,37 @@
 
 namespace statusbar::realtime {
 
+namespace {
+
+/// One reading of each clock, and how long the pair took to read.
+struct BracketedPair
+{
+    MonotonicLineSample sample;
+    Nanoseconds bracket;
+};
+
+/// RAW, MONOTONIC, RAW: the MONOTONIC reading paired with the RAW midpoint
+/// of the bracket around it.
+[[nodiscard]] auto read_bracketed_pair() noexcept -> BracketedPair
+{
+    auto const raw_before = read_monotonic_raw();
+    auto const mono = read_monotonic();
+    Nanoseconds const bracket = read_monotonic_raw() - raw_before;
+    return {.sample = {.raw = raw_before + (bracket / 2), .mono = mono}, .bracket = bracket};
+}
+
+}  // namespace
+
 TimerBase::TimerBase(TimerConfig config) noexcept
     : config_{config}
     , stats_{config_.error_histogram, config_.duration_histogram}
     , raw_line_{MonotonicRawLine::Config{
           .drift_bound_ppb = config_.raw_line_drift_bound_ppb, .sleep_rate_margin_ppb = config_.raw_line_sleep_rate_margin_ppb}}
+    , monotonic_tracker_{
+          monotonic_line_,
+          MonotonicLineConfig{
+              .drift_bound_ppb = config_.raw_line_drift_bound_ppb, .sleep_rate_margin_ppb = config_.raw_line_sleep_rate_margin_ppb},
+          MonotonicLineTracker::DEFAULT_WINDOW}
 {}
 
 TimerBase::~TimerBase() noexcept
@@ -214,9 +240,9 @@ auto TimerBase::prime_raw_line() noexcept -> void
     // the slew margin in early_wake covers; one sample alone would
     // leave the first sleep trusting rate 1.0 against a clock phc2sys may be
     // railing at 10%.
-    (void)raw_tracker_.sample();
+    sample_lines();
     (void)wait_until_absolute(read_monotonic() + Nanoseconds{1'000'000});
-    (void)raw_tracker_.sample();
+    sample_lines();
     raw_line_sampled_ = read_monotonic_raw();
 }
 
@@ -230,20 +256,37 @@ auto TimerBase::track_raw_line(MonotonicRawClock::time_point const raw_now) noex
     if (interval <= Nanoseconds::zero() || raw_now - *raw_line_sampled_ < interval) {
         return;
     }
-    (void)raw_tracker_.sample();
+    sample_lines();
     raw_line_sampled_ = raw_now;
+}
+
+auto TimerBase::sample_lines() noexcept -> void
+{
+    BracketedPair const pair = read_bracketed_pair();
+    tell_lines(pair.sample, pair.bracket);
+}
+
+auto TimerBase::tell_lines(MonotonicLineSample const sample, Nanoseconds const bracket) noexcept -> void
+{
+    // A fit refused for its rate leaves either line as it stood; the next
+    // sample tries again.
+    (void)monotonic_tracker_.push(sample, bracket);
+    (void)raw_tracker_.push(sample.raw, sample.mono, bracket);
 }
 
 auto TimerBase::early_wake(MonotonicRawClock::time_point const target_raw, MonotonicRawClock::time_point const raw_now)
     const noexcept -> std::optional<MonotonicClock::time_point>
 {
-    Nanoseconds const remaining = target_raw - raw_now;
-    Nanoseconds const guard = Nanoseconds{config_.busy_wait ? config_.busy_wait_threshold_ns : config_.raw_spin_guard_ns} +
-        raw_line_.sleep_margin(target_raw, raw_now);
-    if (remaining <= guard) {
+    MonotonicLine const line = monotonic_line_.load();
+    // The sum saturates: a margin too long to count is a wait spun through.
+    Nanoseconds const guard = detail::add_accuracy(
+        Nanoseconds{std::max<int64_t>(config_.busy_wait ? config_.busy_wait_threshold_ns : config_.raw_spin_guard_ns, 0)},
+        sleep_margin(line, target_raw, raw_now, config_.raw_line_sleep_rate_margin_ppb));
+    std::optional<Nanoseconds> const target_mono = line.other_ns(target_raw);
+    if (!target_mono || ((target_raw - raw_now) <= guard)) {
         return std::nullopt;
     }
-    return raw_line_.to_monotonic(target_raw) - guard;
+    return MonotonicClock::time_point{*target_mono} - guard;
 }
 
 auto TimerBase::spin_until_raw(MonotonicRawClock::time_point const target_raw) noexcept -> MonotonicRawClock::time_point

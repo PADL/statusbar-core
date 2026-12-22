@@ -232,4 +232,16 @@ TEST(retiring_monotonic_raw_line, a_tracker_told_paired_readings_publishes_a_lin
     EXPECT_EQ(tracker.size(), size_t{0});
 }
 
+TEST(retiring_monotonic_raw_line, a_timer_keeps_one_for_its_readers)
+{
+    // Built and never started: the identity, on the figures the config gave.
+    TimerConfig config{.period_ns = 2'000'000, .cpu = -1, .stack_prefault_bytes = 0};
+    config.raw_line_drift_bound_ppb = 50'000;
+    Timer<> const timer(config, [](TimerEvent<MonotonicRawClock> const&, AtomicWakeStats::Snapshot const&) {});
+    MonotonicRawLine const& line = timer.raw_line();
+    EXPECT_EQ(line.config().drift_bound_ppb, uint32_t{50'000});
+    EXPECT_EQ(line.to_monotonic_ns(5'000), int64_t{5'000});
+    EXPECT_FALSE(line.quality().is_bounded());
+}
+
 TEST_MAIN(statusbar_realtime, realtime_retiring_forms_test)

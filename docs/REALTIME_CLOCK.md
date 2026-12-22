@@ -57,7 +57,7 @@ flowchart LR
     GPTP["GptpClock&lt;N&gt;"]
     UTC["UtcClock"]
     TAI["TaiClock"]
-    RAW <-- "MonotonicRawLine<br/>(sampled line)" --> MONO
+    RAW <-- "MonotonicLine<br/>(sampled line)" --> MONO
     RAW <-- "ClockAdapter on a bridge<br/>(a ClockSource)" --> GPTP
     RAW <-- "paired read +<br/>UtcClockQualityTracker" --> UTC
     UTC <-- "to_tai / to_utc<br/>(constant 37 s)" --> TAI
@@ -535,28 +535,39 @@ at the latest.
 
 Linux sleeps to a `CLOCK_MONOTONIC` instant and cannot sleep to a RAW
 one, so a RAW deadline is reached in two steps: a sleep to just before it, then a spin on RAW.
-`MonotonicRawLine` is the published line between the two clocks
-(`monotonic = rate × raw + offset`). One writer samples both clocks
-through a `MonotonicRawTracker` and publishes; any thread reads without
-a lock.
+`MonotonicLine` is the line between the two clocks, a
+`RawClockToClock<MonotonicClock, WideRateOffset>`: wide, because
+phc2sys may rail `CLOCK_MONOTONIC` 10 % away from RAW. One writer tells
+a `MonotonicLineTracker` paired readings of both clocks, and it
+publishes the line whole with its quality; any thread loads a copy
+without a lock.
 
 ```cpp
-MonotonicRawLine line;
-MonotonicRawTracker tracker{line};
-(void)tracker.sample();                      // the owner samples now and then
+PublishedLine<MonotonicLine> published{MonotonicLine{}};
+MonotonicLineTracker tracker{published, MonotonicLineConfig{}, MonotonicLineTracker::DEFAULT_WINDOW};
+(void)tracker.push(pair, bracket);           // a refused fit leaves the line as it stood
 
+MonotonicLine const line = published.load();
 MonotonicRawClock::time_point const raw_now = read_monotonic_raw();
-Nanoseconds const early = line.sleep_margin(deadline, raw_now) + Nanoseconds{50'000};
-(void)sleep_until_monotonic(line.to_monotonic(deadline) - early);
+Nanoseconds const early =
+    sleep_margin(line, deadline, raw_now, MonotonicLineConfig{}.sleep_rate_margin_ppb) + Nanoseconds{50'000};
+(void)sleep_until_monotonic(line.to_other(deadline).time - early);
 while (read_monotonic_raw() < deadline) {
 }                                            // the last stretch, on the reference
 ```
 
 The line only has to be good enough that "early" really is early; the
 spin does the rest. `sleep_margin()` is how much earlier to aim so that
-it is: the line's misfit when last sampled plus the slew it could have
+it is: the line's misfit when it was fitted plus the slew it could have
 accrued since. A line that goes unsampled asks for a longer and longer
 spin, so sample it (the timer does, every 100 ms by default).
+
+`MonotonicRawLine` and `MonotonicRawTracker` are the retiring form of
+the same line, with the rate as parts per billion and the quality kept
+apart. Both trackers fit through the same code and agree to within a
+step of the rate. A timer feeds both from each reading and sleeps by
+the new one: `monotonic_line()` is the line it sleeps by, `raw_line()`
+the old form, kept until 5.0.0.
 
 You rarely write this yourself. `Timer` does it for every wake.
 
@@ -657,7 +668,7 @@ are cautious and claim nothing about the hardware.
 | Bound at each sync | Measured on the running machine | Not set: the fit's worst miss plus half the bracket of the paired read, with the fixed error added | |
 | The limit | Each user of the time | `AccuracyLimit` | |
 | Wake margins | The machine's scheduling latency | `TimerConfig::raw_spin_guard_ns`, `busy_wait_threshold_ns`, `raw_line_sample_interval_ns` | 50 µs, 200 µs, 100 ms |
-| How the system treats its clocks | The operating system | `MonotonicRawLineConfig` (`drift_bound_ppb`, `sleep_rate_margin_ppb`, `max_rate_ppm`), reached through `TimerConfig::raw_line_drift_bound_ppb` and `raw_line_sleep_rate_margin_ppb`; `ClockQualityTracker::Config` (`growth_per_second`, `step_rate_ppb`, `step_margin`), with `ClockReporting<UtcClock>` for the system clock | Linux's |
+| How the system treats its clocks | The operating system | `MonotonicLineConfig` (`drift_bound_ppb`, `sleep_rate_margin_ppb`, `max_rate_ppb`), reached through `TimerConfig::raw_line_drift_bound_ppb` and `raw_line_sleep_rate_margin_ppb`; `ClockQualityTracker::Config` (`growth_per_second`, `step_rate_ppb`, `step_margin`), with `ClockReporting<UtcClock>` for the system clock | Linux's |
 | TAI − UTC | Nobody's | A constant, 37 s | |
 
 The fixed error deserves a word. A bound built from measurements
@@ -674,7 +685,7 @@ UtcClockQualityTracker utc_quality{UtcClockQualityTracker::Config{
     .fixed_error = Nanoseconds{250}}};     // the receiver's pulse offset and its cable
 
 // On an operating system that corrects its clock by no more than 100 ppm:
-MonotonicRawLine line{MonotonicRawLine::Config{.drift_bound_ppb = 100'000}};
+MonotonicLineTracker tracker{published, MonotonicLineConfig{.drift_bound_ppb = 100'000}, MonotonicLineTracker::DEFAULT_WINDOW};
 ```
 
 The tools in statusbar-avb expose the hardware figures as options
@@ -727,8 +738,10 @@ EXPECT_TRUE(q.within(Nanoseconds{100'000}, MonotonicRawClock::from_ns(2'000'000'
 EXPECT_FALSE(q.within(Nanoseconds{100'000}, MonotonicRawClock::from_ns(11'000'000'000)));
 ```
 
-Each tracker has a told form beside its asking one
-(`MonotonicRawTracker::push()` beside `sample()`,
+Each tracker has a told form (`MonotonicLineTracker::push()` has no
+other), and the asking one beside it where it reads the clocks itself
+(`TimerBase::tell_lines()` beside the timer's own sampling,
+`MonotonicRawTracker::push()` beside `sample()`,
 `ClockQualityTracker::observe()` beside `sample()`,
 `raw_sample_between()` and `take_raw_sample()` beside
 `read_raw_sample()`, `clock_sample_between()` and `take_clock_sample()`
@@ -777,8 +790,11 @@ with each other on that, which is what the line between them needs.
   `LineClockType` concept.
 - `realtime_clock.cpp`, `realtime_clock_zephyr.cpp`: the
   platform's clock code, one file per platform.
+- `realtime_monotonic_line.hpp`: `MonotonicLine`,
+  `MonotonicLineTracker`, `MonotonicLineConfig`, `sleep_margin()`.
 - `realtime_monotonic_raw_line.hpp`: `MonotonicRawLine` and
-  `MonotonicRawTracker`.
+  `MonotonicRawTracker`, the retiring form.
+- `realtime_monotonic_fit.hpp`: the fit both trackers use.
 - `realtime_clock_sample.hpp`: `raw_between()`, `RawSample`,
   `raw_sample_between()`, `better_sample()`, `take_raw_sample()`,
   `read_raw_sample()`, `ClockSample`, `clock_sample_of()`,

@@ -3,6 +3,8 @@
 
 #include "statusbar/realtime/realtime_monotonic_raw_line.hpp"
 
+#include "statusbar/realtime/realtime_monotonic_fit.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -24,66 +26,21 @@ using Fit = MonotonicRawLine::RateOffset;
 using Sample = MonotonicRawTracker::Sample;
 using Window = TimingSampleWindow<Sample>;
 
-/// The line through one sample at rate 1.
-[[nodiscard]] auto offset_only(Sample const& sample) noexcept -> Fit
-{
-    // An offset between two clocks belongs to neither: a bare count.
-    return Fit{.rate = 1.0, .offset_ns = MonotonicClock::to_ns(sample.mono) - MonotonicRawClock::to_ns(sample.raw)};
-}
-
-/// Least-squares sums over the window, centred on its first sample so the
-/// arithmetic stays on small exact deltas.
-struct Sums
-{
-    double n{0.0};
-    double sx{0.0};
-    double sy{0.0};
-    double sxx{0.0};
-    double sxy{0.0};
-};
-
-[[nodiscard]] auto accumulate(Window const& window, Sample const& first) noexcept -> Sums
-{
-    Sums sums{.n = static_cast<double>(window.size())};
-    for (size_t i = 0; i < window.size(); ++i) {
-        auto const dx = static_cast<double>((window[i].raw - first.raw).count());
-        auto const dy = static_cast<double>((window[i].mono - first.mono).count());
-        sums.sx += dx;
-        sums.sy += dy;
-        sums.sxx += dx * dx;
-        sums.sxy += dx * dy;
-    }
-    return sums;
-}
-
-/// Solve the centred fit and put the intercept back on the absolute clocks
-/// in integers: `mono = rate*raw + offset` passes through the first sample
-/// plus the fitted delta. nullopt when the samples do not span any time.
-[[nodiscard]] auto solve(Sums const& s, Sample const& first) noexcept -> std::optional<Fit>
-{
-    double const denominator = (s.n * s.sxx) - (s.sx * s.sx);
-    if (denominator <= 0.0) {
-        return std::nullopt;
-    }
-    double const rate = ((s.n * s.sxy) - (s.sx * s.sy)) / denominator;
-    double const intercept_delta = (s.sy - (rate * s.sx)) / s.n;
-    int64_t const offset = MonotonicClock::to_ns(first.mono) + std::llround(intercept_delta) -
-        scale(MonotonicRawClock::to_ns(first.raw), MonotonicRawLine::slope_numerator(rate), MonotonicRawLine::SLOPE_DENOMINATOR);
-    return Fit{.rate = rate, .offset_ns = offset};
-}
-
-/// Empty = nothing; one sample, or samples that span no time = offset only.
+/// The shared fit (realtime_monotonic_fit.hpp), put back on the absolute
+/// clocks in integers: `mono = rate*raw + offset` passes through the first
+/// sample plus the fitted delta. Empty = nothing; one sample, or samples
+/// that span no time, = the offset at rate 1.
 [[nodiscard]] auto fit_window(Window const& window) noexcept -> std::optional<Fit>
 {
-    if (window.size() == 0) {
+    auto const fit = detail::fit_monotonic_line(window);
+    if (!fit) {
         return std::nullopt;
     }
-    Sample const& first = window[0];
-    if (window.size() == 1) {
-        return offset_only(first);
-    }
-    auto const solved = solve(accumulate(window, first), first);
-    return solved ? *solved : offset_only(first);
+    int64_t const offset = MonotonicClock::to_ns(fit->first.mono) + std::llround(fit->intercept) -
+        scale(MonotonicRawClock::to_ns(fit->first.raw),
+              MonotonicRawLine::slope_numerator(fit->rate),
+              MonotonicRawLine::SLOPE_DENOMINATOR);
+    return Fit{.rate = fit->rate, .offset_ns = offset};
 }
 
 [[nodiscard]] auto rate_in_range(double rate, double max_rate_ppm) noexcept -> bool
@@ -101,24 +58,6 @@ struct Sums
         worst = std::max(worst, miss < 0 ? -miss : miss);
     }
     return Nanoseconds{worst};
-}
-
-/// The spread of the slope over the window's two halves, in parts per
-/// billion: how far the rate the line now holds may be from the rate it
-/// would be given next. Zero until both halves span some time.
-[[nodiscard]] auto rate_spread_ppb(Window const& window) noexcept -> uint32_t
-{
-    size_t const half = window.size() / 2;
-    if (half < 2) {
-        return 0;
-    }
-    auto const slope_ppb = [&window](size_t const from, size_t const to) -> double {
-        auto const dx = static_cast<double>((window[to].raw - window[from].raw).count());
-        auto const dy = static_cast<double>((window[to].mono - window[from].mono).count());
-        return dx > 0.0 ? (dy / dx) * 1e9 : 1e9;
-    };
-    double const spread = std::fabs(slope_ppb(0, half - 1) - slope_ppb(half, window.size() - 1));
-    return spread >= 4e9 ? UINT32_MAX : static_cast<uint32_t>(std::ceil(spread));
 }
 
 /// A sum of rates in parts per billion as a drift bound: saturates.
@@ -182,7 +121,8 @@ auto MonotonicRawTracker::push(
          .bound_at_sync = worst_residual(window_, *line_) +
              (bracket > Nanoseconds::zero() ? (bracket + Nanoseconds{1}) / 2 : Nanoseconds::zero()),
          .epoch = 0,
-         .drift_bound_ppb = drift_bound_ppb(line_->config().drift_bound_ppb, rate_spread_ppb(window_), line_->rate_deviation_ppb()),
+         .drift_bound_ppb = drift_bound_ppb(
+             line_->config().drift_bound_ppb, detail::monotonic_rate_spread_ppb(window_), line_->rate_deviation_ppb()),
          .time_source = TimeSource::internal_oscillator});
     return true;
 }

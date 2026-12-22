@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "statusbar/itc/itc_stop_token.hpp"
+#include "statusbar/realtime/realtime_monotonic_line.hpp"
 #include "statusbar/realtime/realtime_monotonic_raw_line.hpp"
 #include "statusbar/realtime/realtime_timer_config.hpp"
 #include "statusbar/realtime/realtime_timer_schedule.hpp"
@@ -52,9 +53,17 @@ class TimerBase
     [[nodiscard]] auto cpu() const noexcept -> int { return config_.cpu; }
     [[nodiscard]] auto is_busy_wait() const noexcept -> bool { return config_.busy_wait; }
 
-    /// The RAW->MONOTONIC line this timer's thread keeps for its own sleeps
-    /// (see wait_until_raw_deadline). Identity until the thread primes it at the top of its loop.
+    /// The RAW->MONOTONIC line this timer's thread keeps, in its retiring
+    /// form: fitted from the same readings as monotonic_line(), which is the
+    /// one the sleeps go by. Identity until the thread primes it at the top
+    /// of its loop.
     [[nodiscard]] auto raw_line() const noexcept -> MonotonicRawLine const& { return raw_line_; }
+
+    /// The RAW->MONOTONIC line this timer's thread keeps for its own sleeps
+    /// (see wait_until_raw_deadline), published whole with its quality.
+    /// Identity, claiming no bound, until the thread primes it at the top
+    /// of its loop.
+    [[nodiscard]] auto monotonic_line() const noexcept -> PublishedLine<MonotonicLine> const& { return monotonic_line_; }
 
   protected:
     /// Derived class supplies the timing loop body.
@@ -116,8 +125,9 @@ class TimerBase
     /// Where on CLOCK_MONOTONIC the coarse sleep toward @p target_raw should
     /// end, told that RAW now reads @p raw_now: the target through the
     /// timer's line, less the spin guard and what the line says its own
-    /// conversion could be late by (MonotonicRawLine::sleep_margin). Empty
-    /// when that is already here and the whole wait is a spin.
+    /// conversion could be late by (sleep_margin()). Empty when that is
+    /// already here, or the line cannot convert the target, and the whole
+    /// wait is a spin.
     [[nodiscard]] auto early_wake(MonotonicRawClock::time_point target_raw, MonotonicRawClock::time_point raw_now) const noexcept
         -> std::optional<MonotonicClock::time_point>;
 
@@ -152,6 +162,14 @@ class TimerBase
     [[nodiscard]] auto wait_slice(MonotonicRawClock::time_point raw_deadline, Nanoseconds slice = WAIT_SLICE) noexcept
         -> std::optional<WaitResult>;
 
+    /// Tell the timer's lines one paired reading of the two clocks, read in
+    /// @p bracket: what the thread does at each sample of them, for a test
+    /// or a caller that owns its readings. Both lines are fitted from it; a
+    /// fit one of them refuses for its rate leaves that line as it stood.
+    /// @param sample The two readings of one instant
+    /// @param bracket How long the paired read took
+    auto tell_lines(MonotonicLineSample sample, Nanoseconds bracket) noexcept -> void;
+
     /// Give the line a rate before the schedule is seeded: two samples a
     /// millisecond apart. A run loop calls this first, so the millisecond
     /// is spent before the first deadline exists rather than inside the
@@ -169,6 +187,9 @@ class TimerBase
     /// raw_line_sample_interval_ns has passed.
     auto track_raw_line(MonotonicRawClock::time_point raw_now) noexcept -> void;
 
+    /// Read the two clocks as one bracketed pair and tell both lines.
+    auto sample_lines() noexcept -> void;
+
     /// The coarse part of a RAW wait, for at most @p slice.
     /// @return true when it ended at the early wake (or there was none to
     ///         sleep to), false when the slice ran out first.
@@ -180,6 +201,8 @@ class TimerBase
     std::atomic<bool> running_{false};
     MonotonicRawLine raw_line_;
     MonotonicRawTracker raw_tracker_{raw_line_};
+    PublishedLine<MonotonicLine> monotonic_line_{MonotonicLine{}};
+    MonotonicLineTracker monotonic_tracker_;
     /// When the line was last sampled; empty until it has been primed.
     std::optional<MonotonicRawClock::time_point> raw_line_sampled_{};
 };

@@ -513,6 +513,7 @@ class TestTimerBase : public TimerBase
     using TimerBase::is_running_atomic;
     using TimerBase::set_running;
     using TimerBase::should_run;
+    using TimerBase::tell_lines;
     using TimerBase::try_start;
     using TimerBase::try_stop;
     using TimerBase::wait_outcome;
@@ -792,6 +793,41 @@ TEST(realtime_timer_base_wait, a_busy_wait_timer_spins_the_whole_of_a_short_wait
     EXPECT_EQ(
         MonotonicClock::to_ns(wake.value_or(MonotonicClock::time_point{})),
         int64_t{50'000'000'000 + 50'000'000 - 10'000'000 - 5'000});
+}
+
+TEST(realtime_timer_base_wait, the_configured_rate_margin_sizes_the_guard_of_the_line_the_sleep_goes_by)
+{
+    // 20 ppm allowed for the line's own rate error: 100 ns of 5 ms, on top
+    // of the spin guard.
+    TimerConfig config{.period_ns = 1'000'000'000, .cpu = -1, .raw_spin_guard_ns = 50'000};
+    config.raw_line_sleep_rate_margin_ppb = 20'000;
+    TestTimerBase const base{config};
+    auto const now = MonotonicRawClock::from_ns(50'000'000'000);
+    auto const wake = base.early_wake(now + Nanoseconds{5'000'000}, now);
+    EXPECT_EQ(
+        MonotonicClock::to_ns(wake.value_or(MonotonicClock::time_point{})), int64_t{50'000'000'000 + 5'000'000 - 50'000 - 100});
+    // That line is the identity and claims nothing until the thread fits it.
+    EXPECT_TRUE(base.monotonic_line().load() == MonotonicLine{});
+}
+
+TEST(realtime_timer_base_wait, the_sleep_goes_by_the_line_the_timer_publishes_whole)
+{
+    // Readings of a CLOCK_MONOTONIC 15 % fast: further than the line the
+    // sleep goes by takes (11 %), not as far as the retiring one (20 %).
+    // Only the retiring line follows them.
+    TestTimerBase base{TimerConfig{.period_ns = 1'000'000'000, .cpu = -1, .raw_spin_guard_ns = 50'000}};
+    base.tell_lines(
+        {.raw = MonotonicRawClock::from_ns(50'000'000'000), .mono = MonotonicClock::from_ns(60'000'000'000)}, Nanoseconds{0});
+    base.tell_lines(
+        {.raw = MonotonicRawClock::from_ns(50'100'000'000), .mono = MonotonicClock::from_ns(60'115'000'000)}, Nanoseconds{0});
+    EXPECT_EQ(base.raw_line().consume_fixed().slope_numerator, int64_t{1'150'000'000});
+
+    // The line that stood runs at rate one through the first reading, known
+    // exactly there. 5 ms past the second reading it reads 60.105 s; the
+    // guard is the spin guard and 100 ppm of the 105 ms since the fit.
+    auto const now = MonotonicRawClock::from_ns(50'100'000'000);
+    auto const wake = base.early_wake(now + Nanoseconds{5'000'000}, now);
+    EXPECT_EQ(MonotonicClock::to_ns(wake.value_or(MonotonicClock::time_point{})), int64_t{60'105'000'000 - 50'000 - 10'500});
 }
 
 //
