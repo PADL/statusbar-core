@@ -464,6 +464,10 @@ struct LaunchWindow
     /// past now, so the NIC never fetches it behind its time (igc holds such a
     /// frame, and its queue, to the next cycle); 0, the default: at now.
     std::uint64_t untimed_lead_ns{0};
+    /// A frame with no clock reading is never timed (untimed with send_untimed,
+    /// else refused), the first of a run restarting the order and kick check.
+    /// Off, the default: a timed frame is held at the last time handed out.
+    bool restart_unclocked{false};
 
     auto operator==(LaunchWindow const&) const noexcept -> bool = default;
 };
@@ -473,7 +477,7 @@ struct LaunchStamp
 {
     std::uint64_t time_ns{0};  ///< 0: untimed
     bool ordered{false};       ///< in the order: withdraw() it if not committed
-    bool outside{false};       ///< past the horizon: counted, not ordered
+    bool outside{false};       ///< refused by the window: past the horizon, or unclocked (restart_unclocked); not ordered
 };
 
 /// What a TX kick did with the frames committed before it
@@ -526,9 +530,13 @@ class LaunchStamper
     /// reading at once; else such a frame with a reading wanted at the
     /// window's untimed lead past it; past the horizon withdrawn, counted and
     /// untimed (outside); late at the commit with send_untimed, ordered but
-    /// untimed.
+    /// untimed; with no reading under restart_unclocked, unclocked().
     [[nodiscard]] auto stamp(std::uint64_t const wanted_ns, std::uint64_t const now_ns) noexcept -> LaunchStamp
     {
+        if (now_ns == 0 && window_.restart_unclocked) {
+            return unclocked();
+        }
+        unclocked_run_ = false;
         if (window_.send_untimed && (wanted_ns == 0 || now_ns == 0)) {
             withdrawable_ = false;
             return {};
@@ -577,6 +585,18 @@ class LaunchStamper
     [[nodiscard]] auto kick_check() const noexcept -> LaunchKickCheck const& { return kick_check_; }
     /// Frames whose time lay past the window's horizon.
     [[nodiscard]] auto out_of_window() const noexcept -> std::uint64_t { return out_of_window_.load(std::memory_order_relaxed); }
+    /// Frames refused for want of a clock reading (restart_unclocked without send_untimed).
+    [[nodiscard]] auto refused_unclocked() const noexcept -> std::uint64_t
+    {
+        return refused_unclocked_.load(std::memory_order_relaxed);
+    }
+    /// Frames sent untimed for want of a clock reading (restart_unclocked with send_untimed).
+    [[nodiscard]] auto untimed_unclocked() const noexcept -> std::uint64_t
+    {
+        return untimed_unclocked_.load(std::memory_order_relaxed);
+    }
+    /// Runs of frames with no clock reading (restart_unclocked): each restarted the order and the kick check once.
+    [[nodiscard]] auto unclocked_runs() const noexcept -> std::uint64_t { return unclocked_runs_.load(std::memory_order_relaxed); }
 
     /// Zero every counter, keeping the ordering and the frames held. Any
     /// thread.
@@ -585,9 +605,33 @@ class LaunchStamper
         order_.reset();
         kick_check_.reset();
         out_of_window_.store(0, std::memory_order_relaxed);
+        refused_unclocked_.store(0, std::memory_order_relaxed);
+        untimed_unclocked_.store(0, std::memory_order_relaxed);
+        unclocked_runs_.store(0, std::memory_order_relaxed);
     }
 
   private:
+    /// A frame with no reading under restart_unclocked: the ordering and the kick check started again at the first of a
+    /// run, the frame untimed with send_untimed, else refused (outside), and counted.
+    [[nodiscard]] auto unclocked() noexcept -> LaunchStamp
+    {
+        if (!std::exchange(unclocked_run_, true)) {
+            restart_run();
+        }
+        withdrawable_ = false;
+        bool const untimed = window_.send_untimed;
+        (untimed ? untimed_unclocked_ : refused_unclocked_).fetch_add(1, std::memory_order_relaxed);
+        return {.outside = !untimed};
+    }
+
+    /// A run of frames with no reading begun: no time handed out or held for the kick before it counts after it.
+    auto restart_run() noexcept -> void
+    {
+        order_.restart();
+        kick_check_.forget();
+        unclocked_runs_.fetch_add(1, std::memory_order_relaxed);
+    }
+
     /// @p wanted_ns, or for a frame with none and a reading the window's untimed lead past @p now_ns.
     [[nodiscard]] auto wanted_in_window(std::uint64_t const wanted_ns, std::uint64_t const now_ns) const noexcept -> std::uint64_t
     {
@@ -611,8 +655,12 @@ class LaunchStamper
     LaunchKickCheck kick_check_;
     LaunchWindow window_{};
     bool late_at_kick_{false};
-    bool withdrawable_{false};  ///< the last stamp is in the order: withdraw() removes it
+    bool withdrawable_{false};   ///< the last stamp is in the order: withdraw() removes it
+    bool unclocked_run_{false};  ///< the last stamp had no reading (restart_unclocked): its run restarted the order
     std::atomic<std::uint64_t> out_of_window_{0};
+    std::atomic<std::uint64_t> refused_unclocked_{0};
+    std::atomic<std::uint64_t> untimed_unclocked_{0};
+    std::atomic<std::uint64_t> unclocked_runs_{0};
 };
 
 }  // namespace statusbar::net
