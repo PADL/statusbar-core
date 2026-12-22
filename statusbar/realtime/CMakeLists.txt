@@ -34,6 +34,7 @@ statusbar_add_module(
   realtime_clock_test.cpp
   realtime_monotonic_raw_line_test.cpp
   realtime_rate_reference_test.cpp
+  realtime_retiring_forms_test.cpp
   realtime_scaled_rate_test.cpp
   realtime_stats_test.cpp
   realtime_timer_test.cpp
