@@ -597,6 +597,8 @@ class LaunchStamper
     }
     /// Runs of frames with no clock reading (restart_unclocked): each restarted the order and the kick check once.
     [[nodiscard]] auto unclocked_runs() const noexcept -> std::uint64_t { return unclocked_runs_.load(std::memory_order_relaxed); }
+    /// How many times reset() ran, never zeroed: a reader of the counters tells a reset from a count that moved.
+    [[nodiscard]] auto resets() const noexcept -> std::uint64_t { return resets_.load(std::memory_order_relaxed); }
 
     /// Zero every counter, keeping the ordering and the frames held. Any
     /// thread.
@@ -605,12 +607,19 @@ class LaunchStamper
         order_.reset();
         kick_check_.reset();
         out_of_window_.store(0, std::memory_order_relaxed);
+        reset_unclocked();
+        resets_.fetch_add(1, std::memory_order_relaxed);
+    }
+
+  private:
+    /// The counts of frames with no clock reading, and of their runs, zeroed.
+    auto reset_unclocked() noexcept -> void
+    {
         refused_unclocked_.store(0, std::memory_order_relaxed);
         untimed_unclocked_.store(0, std::memory_order_relaxed);
         unclocked_runs_.store(0, std::memory_order_relaxed);
     }
 
-  private:
     /// A frame with no reading under restart_unclocked: the ordering and the kick check started again at the first of a
     /// run, the frame untimed with send_untimed, else refused (outside), and counted.
     [[nodiscard]] auto unclocked() noexcept -> LaunchStamp
@@ -661,6 +670,7 @@ class LaunchStamper
     std::atomic<std::uint64_t> refused_unclocked_{0};
     std::atomic<std::uint64_t> untimed_unclocked_{0};
     std::atomic<std::uint64_t> unclocked_runs_{0};
+    std::atomic<std::uint64_t> resets_{0};
 };
 
 }  // namespace statusbar::net
