@@ -11,6 +11,7 @@
 #include "statusbar/net/net_ring_queue_base.hpp"
 #include "statusbar/test/test.hpp"
 
+#include <fcntl.h>
 #include <poll.h>
 #include <unistd.h>
 
@@ -608,6 +609,20 @@ TEST(net_notify, create_valid)
     EXPECT_TRUE(pipe.valid());
     EXPECT_TRUE(pipe.read_fd() >= 0);
     EXPECT_TRUE(pipe.write_fd() >= 0);
+}
+
+// Asked of the kernel: an end a started program inherits stays open after this process closes it, and a blocking
+// one would stop the thread that notifies or drains.
+TEST(net_notify, both_ends_are_close_on_exec_and_nonblocking)
+{
+    auto pipe = NotificationPipe::create();
+    EXPECT_TRUE(pipe.valid());
+    for (int const fd : {pipe.read_fd(), pipe.write_fd()}) {
+        int const descriptor_flags = ::fcntl(fd, F_GETFD);
+        EXPECT_TRUE((descriptor_flags >= 0) && ((descriptor_flags & FD_CLOEXEC) != 0));
+        int const status_flags = ::fcntl(fd, F_GETFL);
+        EXPECT_TRUE((status_flags >= 0) && ((status_flags & O_NONBLOCK) != 0));
+    }
 }
 
 TEST(net_notify, send_and_receive)

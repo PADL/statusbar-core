@@ -12,7 +12,6 @@
 
 #include <unistd.h>
 
-#include <array>
 #include <cstdint>
 
 namespace statusbar::net {
@@ -26,26 +25,11 @@ class NotificationPipe
     /// Use create() to get a valid pipe
     NotificationPipe() noexcept = default;
 
-    /// Factory method to create a valid notification pipe
+    /// Factory method to create a valid notification pipe. Both ends are non-blocking and close-on-exec, so
+    /// a program the process starts inherits neither. Where the platform has pipe2() they are so from birth;
+    /// elsewhere a fork and exec in another thread can come between the pipe and its flags.
     /// @return A valid NotificationPipe, or an invalid one if creation failed
-    [[nodiscard]] static auto create() noexcept -> NotificationPipe
-    {
-        NotificationPipe pipe;
-        std::array<int, 2> fds{-1, -1};
-        if (::pipe(fds.data()) == 0) {
-            pipe.read_fd_ = std::get<0>(fds);
-            pipe.write_fd_ = std::get<1>(fds);
-
-            // Set both ends to non-blocking
-            if (set_nonblocking(pipe.read_fd_) && set_nonblocking(pipe.write_fd_)) {
-                // Success
-            } else {
-                // Failed to set non-blocking, close both
-                pipe.close();
-            }
-        }
-        return pipe;
-    }
+    [[nodiscard]] static auto create() noexcept -> NotificationPipe;
 
     ~NotificationPipe() noexcept { close(); }
 

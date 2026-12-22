@@ -9,6 +9,24 @@ statusbar_choice_source(net_ethernet_backends_source net_ethernet_backends
 statusbar_choice_source(net_interface_address_source net_interface_address
                         STATUSBAR_INTERFACE_ADDRESS)
 
+# How a NotificationPipe is made close-on-exec and non-blocking: pipe2 sets both
+# as the pipe is made (net_notify_pipe2.cpp), so a program another thread starts
+# cannot inherit it; fcntl sets them just after (net_notify.cpp). A build takes
+# pipe2 where the C library has it, unless it is told otherwise.
+if(NOT DEFINED STATUSBAR_NOTIFICATION_PIPE)
+  include(CheckCXXSymbolExists)
+  check_cxx_symbol_exists(pipe2 unistd.h HAVE_PIPE2)
+  if(HAVE_PIPE2)
+    set(STATUSBAR_NOTIFICATION_PIPE
+        pipe2
+        CACHE STRING "How a NotificationPipe gets its flags (fcntl;pipe2)")
+  endif()
+endif()
+statusbar_platform_choice(STATUSBAR_NOTIFICATION_PIPE fcntl "fcntl;pipe2"
+                          "How a NotificationPipe gets its flags")
+statusbar_choice_source(net_notify_source net_notify
+                        STATUSBAR_NOTIFICATION_PIPE)
+
 statusbar_add_module(
   NAME
   net
@@ -27,6 +45,7 @@ statusbar_add_module(
   net_message_reactor.cpp
   net_netdev_features.cpp
   net_netlink.cpp
+  ${net_notify_source}
   net_owned_interface.cpp
   net_phc.cpp
   ${net_rawnet_source}
