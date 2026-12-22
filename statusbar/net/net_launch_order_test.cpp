@@ -840,4 +840,18 @@ TEST(launch_stamper, reset_clears_every_counter)
     EXPECT_EQ(stamper.kick_check().kicked_late(), std::uint64_t{0});
 }
 
+// Each reset() is counted, and resets() is never zeroed: a reader that saw 7 refused, then 9, knows whether a reset came
+// between (9 since it) or not (2 more).
+TEST(launch_stamper, each_reset_is_counted)
+{
+    LaunchStamper stamper;
+    stamper.set_window({.horizon_ns = 1'000'000, .restart_unclocked = true});
+    EXPECT_EQ(stamper.resets(), std::uint64_t{0});
+    (void)stamper.stamp(T, 0);
+    stamper.reset();
+    stamper.reset();
+    EXPECT_EQ(stamper.resets(), std::uint64_t{2});
+    EXPECT_EQ(stamper.refused_unclocked(), std::uint64_t{0});
+}
+
 TEST_MAIN(statusbar_net, net_launch_order_test)
