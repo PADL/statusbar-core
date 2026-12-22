@@ -767,18 +767,75 @@ TEST(launch_stamper, by_default_or_with_send_untimed_the_untimed_lead_changes_no
     EXPECT_FALSE(stamp.ordered);
 }
 
+// By default a timed frame with no reading is held at the last time handed out: after the clock stepped back 200 ms,
+// the time from before the step would hold the next frame 200 ms late. With restart_unclocked the frame with no reading
+// is refused (untimed with send_untimed) and the ordering starts again, once for the run, so the next frame goes at its
+// own time; the run is counted, not as a step.
+TEST(launch_stamper, with_restart_unclocked_a_frame_with_no_reading_is_never_timed_and_restarts_the_order)
+{
+    constexpr std::uint64_t BACK = 200'000'000;
+    LaunchStamper held;
+    EXPECT_EQ(held.stamp(T + 125'000, T).time_ns, T + 125'000);
+    EXPECT_EQ(held.stamp(T - BACK + 250'000, 0).time_ns, T + 125'000);         // no reading: held at the last time
+    EXPECT_EQ(held.stamp(T - BACK + 375'000, T - BACK).time_ns, T + 125'000);  // stepped back under a second: still held
+
+    LaunchStamper refused;
+    refused.set_window({.restart_unclocked = true});
+    EXPECT_EQ(refused.stamp(T + 125'000, T).time_ns, T + 125'000);
+    auto const unclocked = refused.stamp(T - BACK + 250'000, 0);
+    EXPECT_TRUE(unclocked.outside);
+    EXPECT_FALSE(unclocked.ordered);
+    EXPECT_TRUE(refused.stamp(0, 0).outside);  // a frame with no wanted time too: the NIC needs every frame timed
+    EXPECT_EQ(refused.refused_unclocked(), std::uint64_t{2});
+    EXPECT_EQ(refused.unclocked_runs(), std::uint64_t{1});  // one run, one restart
+    EXPECT_EQ(refused.order().steps(), std::uint64_t{0});   // no reading showed a step
+    EXPECT_EQ(refused.stamp(T - BACK + 375'000, T - BACK).time_ns, T - BACK + 375'000);
+    EXPECT_EQ(refused.order().clamped(), std::uint64_t{0});
+
+    LaunchStamper untimed;
+    untimed.set_window({.send_untimed = true, .restart_unclocked = true});
+    EXPECT_EQ(untimed.stamp(T + 125'000, T).time_ns, T + 125'000);
+    auto const sent = untimed.stamp(T - BACK + 250'000, 0);
+    EXPECT_EQ(sent.time_ns, std::uint64_t{0});
+    EXPECT_FALSE(sent.outside || sent.ordered);
+    EXPECT_EQ(untimed.stamp(T - BACK + 375'000, T - BACK).time_ns, T - BACK + 375'000);
+    EXPECT_EQ(untimed.refused_unclocked(), std::uint64_t{0});
+    EXPECT_EQ(untimed.untimed_unclocked(), std::uint64_t{1});
+}
+
+// A run with no reading forgets the frames held for the kick with the order: one timed from before the step is not
+// counted late by a reading on the stepped timescale after the run
+TEST(launch_stamper, a_run_with_no_reading_forgets_the_frames_held_for_the_kick)
+{
+    LaunchStamper stamper;
+    stamper.set_late_at_kick(true);
+    stamper.set_window({.send_untimed = true, .restart_unclocked = true});
+    EXPECT_EQ(stamper.stamp(T + 125'000, T).time_ns, T + 125'000);  // held for the kick
+    EXPECT_EQ(stamper.stamp(T + 250'000, 0).time_ns, std::uint64_t{0});
+    stamper.kicked(LaunchKick::accepted, [] { return static_cast<std::int64_t>(T + 2'000'000); });
+    EXPECT_EQ(stamper.kick_check().kicked_late(), std::uint64_t{0});
+    EXPECT_EQ(stamper.unclocked_runs(), std::uint64_t{1});
+}
+
 // reset() zeroes the window's count with the order's and the kick check's.
 TEST(launch_stamper, reset_clears_every_counter)
 {
     LaunchStamper stamper;
     stamper.set_late_at_kick(true);
-    stamper.set_window({.horizon_ns = 1'000'000});
+    stamper.set_window({.horizon_ns = 1'000'000, .restart_unclocked = true});
     (void)stamper.stamp(T + 2'000'000, T);
     (void)stamper.stamp(T - 10'000, T);
     (void)stamper.stamp(T + 200'000, T);
     stamper.kicked(LaunchKick::accepted, [] { return static_cast<std::int64_t>(T + 300'000); });
+    (void)stamper.stamp(T + 325'000, 0);  // a run with no reading, refused
+    stamper.set_window({.send_untimed = true, .restart_unclocked = true});
+    (void)stamper.stamp(T + 450'000, 0);  // and one sent untimed
+    EXPECT_EQ(stamper.unclocked_runs(), std::uint64_t{1});
     stamper.reset();
     EXPECT_EQ(stamper.out_of_window(), std::uint64_t{0});
+    EXPECT_EQ(stamper.refused_unclocked(), std::uint64_t{0});
+    EXPECT_EQ(stamper.untimed_unclocked(), std::uint64_t{0});
+    EXPECT_EQ(stamper.unclocked_runs(), std::uint64_t{0});
     EXPECT_EQ(stamper.order().launched_late(), std::uint64_t{0});
     EXPECT_EQ(stamper.kick_check().kicked_late(), std::uint64_t{0});
 }
