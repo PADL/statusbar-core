@@ -539,6 +539,22 @@ TEST(launch_kick_check, forgotten_frames_are_not_counted_late)
     EXPECT_EQ(check.kicked_late(), std::uint64_t{0});
 }
 
+// restart() forgets the times handed out and keeps the counters: after a 200 ms step back with no reading to tell, the
+// next frame goes at its own time rather than held at the last one, and no step is counted (no reading showed one)
+TEST(launch_order, a_restart_forgets_the_order_and_keeps_the_counters)
+{
+    constexpr std::uint64_t BACK = 200'000'000;
+    LaunchOrder order;
+    EXPECT_EQ(order.next(T + 125'000, T), T + 125'000);
+    EXPECT_EQ(order.next(T - 10'000, T), T + 125'000);  // late, and held
+    order.restart();
+    order.restart();
+    EXPECT_EQ(order.next(T - BACK + 125'000, T - BACK), T - BACK + 125'000);
+    EXPECT_EQ(order.launched_late(), std::uint64_t{1});
+    EXPECT_EQ(order.clamped(), std::uint64_t{1});
+    EXPECT_EQ(order.steps(), std::uint64_t{0});
+}
+
 // A stamper with no window and no kick check gives the times a bare order does, frame for frame: equal times, a
 // short and a long hold, an untimed frame, an unclocked timed and untimed frame, a backward clock step and a late
 // frame after it, with the same counters.
