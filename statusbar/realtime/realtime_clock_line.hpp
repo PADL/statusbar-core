@@ -22,6 +22,10 @@
 /// The way back is a second line, ClockToRawClock, made from the first by
 /// inverse(): the same anchors, the inverse rate, the same quality.
 ///
+/// A reader that converts both ways holds a LineClock: it points at the
+/// PublishedLine, loads the whole line for each answer, and has no now().
+/// A Timer can be laid on one (realtime_timer_schedule.hpp).
+///
 /// A conversion returns a BoundedTime: the time, the worst case it may be
 /// out by at that instant, and the timeline it is on. A conversion whose
 /// arithmetic would not fit claims no accuracy; it never returns a wrapped
@@ -36,6 +40,7 @@
 #include "statusbar/realtime/realtime_clock.hpp"
 #include "statusbar/realtime/realtime_scaled_rate.hpp"
 
+#include <concepts>
 #include <optional>
 
 namespace statusbar::realtime {
@@ -170,5 +175,71 @@ template <ClockType OtherClockT, typename RateT>
 /// @tparam LineT A RawClockToClock or a ClockToRawClock
 template <typename LineT>
 using PublishedLine = itc::SeqlockValue<LineT>;
+
+/// A clock known by a published line: what converts between the clock and
+/// CLOCK_MONOTONIC_RAW for whoever holds it, a Timer among them. It has no
+/// now(): the holder reads CLOCK_MONOTONIC_RAW, or is told it, and converts.
+///
+/// Each answer loads the whole line once, so a time, its accuracy and its
+/// timeline always come from the one line. It points at the line, which
+/// must outlive it and every copy of it.
+///
+/// @tparam OtherClockT The clock the line leads to
+/// @tparam RateT The form the line's rate is held in
+template <ClockType OtherClockT, typename RateT = RateOffset>
+class LineClock
+{
+  public:
+    using clock_type = OtherClockT;
+    using time_point = typename OtherClockT::time_point;
+    using duration = typename OtherClockT::duration;
+    using line_type = RawClockToClock<OtherClockT, RateT>;
+
+    /// @param published The line this clock reads
+    explicit LineClock(PublishedLine<line_type> const& published) noexcept
+        : published_{&published}
+    {}
+
+    /// A temporary line would be gone before the clock is used.
+    explicit LineClock(PublishedLine<line_type> const&&) = delete;
+
+    /// The line as it stands: one load.
+    [[nodiscard]] auto line() const noexcept -> line_type { return published_->load(); }
+
+    /// How well the clock is known through the line, and the timeline it
+    /// is on. A line nobody has published yet claims nothing.
+    [[nodiscard]] auto quality() const noexcept -> ClockQuality { return line().quality; }
+
+    /// The time on this clock at @p raw, with its worst-case error there
+    /// and its timeline (RawClockToClock::to_other).
+    /// @param raw The CLOCK_MONOTONIC_RAW instant to convert
+    [[nodiscard]] auto from_raw(MonotonicRawClock::time_point const raw) const noexcept -> BoundedTime<OtherClockT>
+    {
+        return line().to_other(raw);
+    }
+
+    /// The CLOCK_MONOTONIC_RAW instant of @p time, with its worst-case
+    /// error (ClockToRawClock::to_raw). The way back is made from the line
+    /// at each call: one division.
+    /// @param time The time on this clock to convert
+    [[nodiscard]] auto to_raw(time_point const time) const noexcept -> BoundedTime<MonotonicRawClock>
+    {
+        return inverse(line()).to_raw(time);
+    }
+
+  private:
+    PublishedLine<line_type> const* published_;
+};
+
+/// What converts between its clock and CLOCK_MONOTONIC_RAW with the bound
+/// of every answer, and reads no clock: a LineClock, or anything that
+/// answers as one does.
+template <typename T>
+concept LineClockType = ClockType<typename T::clock_type> &&
+    requires(T const& t, typename T::clock_type::time_point tp, MonotonicRawClock::time_point raw) {
+        { t.to_raw(tp) } -> std::same_as<BoundedTime<MonotonicRawClock>>;
+        { t.from_raw(raw) } -> std::same_as<BoundedTime<typename T::clock_type>>;
+        { t.quality() } -> std::convertible_to<ClockQuality>;
+    };
 
 }  // namespace statusbar::realtime

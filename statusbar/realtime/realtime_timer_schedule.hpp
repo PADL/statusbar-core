@@ -12,8 +12,12 @@
 /// accuracy told with each wake, what happens when the clock moves to
 /// another timeline), so all of it can be run on made-up time.
 /// Timer is this schedule plus a thread that waits for its deadlines.
+///
+/// The clock a schedule is laid on is a clock adapter (ClockAdapterType),
+/// or a clock known by a published line (LineClockType, LineClock).
 
 #include "statusbar/realtime/realtime_clock.hpp"
+#include "statusbar/realtime/realtime_clock_line.hpp"
 #include "statusbar/realtime/realtime_timer_event.hpp"
 #include "statusbar/status/statusbar_deprecated.hpp"
 
@@ -77,9 +81,24 @@ struct WaitResult
     return {.error = error, .skipped_counts = skipped_counts};
 }
 
+/// What a Timer can be laid on: a clock adapter, or a clock known by a
+/// published line. No type is both: an adapter's to_raw() gives a bare
+/// instant, a line clock's gives the instant with its bound.
+template <typename T>
+concept TimerClockType = ClockAdapterType<T> || LineClockType<T>;
+
+namespace detail {
+
+/// A timer clock that reports how well it is known: a line clock always
+/// does, an adapter when its source does.
+template <typename T>
+concept TimerClockWithQuality = QualifiedClockAdapter<T> || LineClockType<T>;
+
+}  // namespace detail
+
 /// A timer's schedule on its adapter's clock, told the time.
-/// @tparam ClockAdapterT The clock adapter the schedule is laid on
-template <ClockAdapterType ClockAdapterT>
+/// @tparam ClockAdapterT The clock the schedule is laid on (TimerClockType)
+template <TimerClockType ClockAdapterT>
 class TimerSchedule
 {
   public:
@@ -115,12 +134,12 @@ class TimerSchedule
     [[nodiscard]] auto adapter() const noexcept -> ClockAdapterT const& { return adapter_; }
 
     /// Whether the adapter's clock has synchronized, so that a schedule can
-    /// be laid on it. An adapter that reports quality is ready once it
-    /// claims a bound, and stays ready while it coasts; any other adapter
-    /// is ready while it says it is healthy.
+    /// be laid on it. An adapter that reports quality, and every line clock,
+    /// is ready once it claims a bound, and stays ready while it coasts;
+    /// any other adapter is ready while it says it is healthy.
     [[nodiscard]] auto is_ready() const -> bool
     {
-        if constexpr (QualifiedClockAdapter<ClockAdapterT>) {
+        if constexpr (detail::TimerClockWithQuality<ClockAdapterT>) {
             return adapter_.quality().is_bounded();
         } else {
             return adapter_.is_healthy();
@@ -160,7 +179,7 @@ class TimerSchedule
         // The timeline is noted before the instant is converted on it: had
         // it changed again in between, the next look finds that out.
         uint64_t const timeline = adapter_timeline();
-        lay(timeline, adapter_.from_raw(raw_now));
+        lay(timeline, time_at(raw_now));
         return true;
     }
 
@@ -176,7 +195,7 @@ class TimerSchedule
     /// grid's says nothing about the grid: UNBOUNDED_ACCURACY.
     [[nodiscard]] auto accuracy() const -> Nanoseconds
     {
-        if constexpr (QualifiedClockAdapter<ClockAdapterT>) {
+        if constexpr (detail::TimerClockWithQuality<ClockAdapterT>) {
             ClockQuality const quality = adapter_.quality();
             return quality.epoch == timeline_ ? quality.uncertainty(deadline_.raw_deadline) : UNBOUNDED_ACCURACY;
         } else {
@@ -248,7 +267,7 @@ class TimerSchedule
     /// The timeline the adapter's clock is on now.
     [[nodiscard]] auto adapter_timeline() const -> uint64_t
     {
-        if constexpr (QualifiedClockAdapter<ClockAdapterT>) {
+        if constexpr (detail::TimerClockWithQuality<ClockAdapterT>) {
             return adapter_.quality().epoch;
         } else {
             return 0;
@@ -259,7 +278,29 @@ class TimerSchedule
     [[nodiscard]] auto fresh_deadline() const -> Deadline
     {
         time_point const scheduled = cycle_start<clock_type>(wake_count_, config_.period);
-        return {.scheduled = scheduled, .raw_deadline = adapter_.to_raw(scheduled)};
+        return {.scheduled = scheduled, .raw_deadline = raw_instant_of(scheduled)};
+    }
+
+    /// The CLOCK_MONOTONIC_RAW instant of @p time on the adapter's clock.
+    /// A line clock's bound is not kept here: accuracy() works the bound
+    /// out at the deadline from the clock's quality, as for an adapter.
+    [[nodiscard]] auto raw_instant_of(time_point const time) const -> MonotonicRawClock::time_point
+    {
+        if constexpr (LineClockType<ClockAdapterT>) {
+            return adapter_.to_raw(time).time;
+        } else {
+            return adapter_.to_raw(time);
+        }
+    }
+
+    /// The time on the adapter's clock at the CLOCK_MONOTONIC_RAW instant @p raw.
+    [[nodiscard]] auto time_at(MonotonicRawClock::time_point const raw) const -> time_point
+    {
+        if constexpr (LineClockType<ClockAdapterT>) {
+            return adapter_.from_raw(raw).time;
+        } else {
+            return adapter_.from_raw(raw);
+        }
     }
 
     ClockAdapterT adapter_;

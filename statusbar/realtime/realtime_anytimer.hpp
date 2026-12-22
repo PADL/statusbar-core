@@ -29,9 +29,9 @@ class AnyTimer
   public:
     AnyTimer() = default;
 
-    /// Construct from a Timer with any clock adapter type
+    /// Construct from a Timer on any clock a Timer can be laid on
     /// @param timer Pointer to a heap-allocated Timer; AnyTimer takes ownership
-    template <ClockAdapterType ClockAdapterT>
+    template <TimerClockType ClockAdapterT>
     explicit AnyTimer(Timer<ClockAdapterT>* timer)
         : impl_{std::unique_ptr<TimerBase>(timer)}
     {}
@@ -49,11 +49,11 @@ class AnyTimer
         return AnyTimer{std::make_unique<Timer<>>(config, std::move(callback))};
     }
 
-    /// Create an AnyTimer with a custom clock adapter
+    /// Create an AnyTimer on a clock adapter, or on a clock known by a published line
     /// @param config Timer configuration
-    /// @param adapter Clock adapter (moved into timer)
+    /// @param adapter The timer's clock (moved into timer)
     /// @param callback Callback function
-    template <ClockAdapterType ClockAdapterT>
+    template <TimerClockType ClockAdapterT>
     static auto create(TimerConfig const& config, ClockAdapterT adapter, TimerCallback<typename ClockAdapterT::clock_type> callback)
         -> AnyTimer
     {

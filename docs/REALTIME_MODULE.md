@@ -59,7 +59,8 @@ error reporting stays allocation-free (raw `errno` + static
 - `ClockSource` — concept for a domain mapped onto `CLOCK_MONOTONIC_RAW` in bare nanoseconds: `now_ns()`, `to_raw_ns()`, `from_raw_ns()`, `is_healthy()`.
 - `ClockAdapter<ClockT, Source>` — gives a `ClockSource` its clock type: `now()`, `to_raw()`, `from_raw()` take and return typed `time_point`s. A copyable pointer to the source.
 - `MonotonicRawClockAdapter` — reads `CLOCK_MONOTONIC_RAW` directly; the adapter a `Timer` uses unless it is given another.
-- `ClockAdapterType` — concept for what a `Timer` needs of its clock: `clock_type`, `now()`, `to_raw()`, `is_healthy()`.
+- `ClockAdapterType` — concept for an adapter a `Timer` can be laid on: `clock_type`, `now()`, `to_raw()`, `is_healthy()`.
+- `LineClock<ClockT, RateT>` / `LineClockType` — a clock known by a published `RawClockToClock`: `from_raw()` and `to_raw()` return `BoundedTime`s, `quality()` and `line()` load the line, and there is no `now()`. `TimerClockType` is an adapter or a line clock: what `Timer`, `TimerSchedule` and `AnyTimer` take.
 - `ClockQuality` — how well a domain is known: `synced_at`, `bound_at_sync`, `drift_bound_ppb`, `epoch`, `time_source`. `uncertainty(now)` is the worst-case error at a told instant, in integers only. A default one has never synchronized and bounds nothing.
 - `BoundedTime<ClockT>` — a `time` with its worst-case `accuracy` and the `epoch` (timeline) of its clock it is on. `adapter.now_bounded()` returns one; `adapter.to_raw()` and `from_raw()` take one and return one with the mapping's own accuracy added.
 - `checked_add()` / `checked_subtract()` — a sum or a difference of two `Nanoseconds`, or no value when it would not fit. Signed overflow is undefined behaviour, so it is asked about first.
@@ -124,13 +125,13 @@ int main()
 - `realtime_clock.hpp` — `Clock<Tag>`, concrete clock aliases, `Nanoseconds`, `checked_add()` / `checked_subtract()`, the `ClockType` concept, the declarations of the clock reads and the sleep, `ClockQuality`, `BoundedTime`, `ClockSource`, `ClockAdapter`, `MonotonicRawClockAdapter`, `ClockAdapterType`. No operating-system includes.
 - `realtime_bounded_delta.hpp` — `BoundedDeltaTime`, `BoundedTime - BoundedTime`, `BoundedTime + BoundedDeltaTime`, `Order`, `order()`.
 - `realtime_scaled_rate.hpp` — `ScaledRate<Shift>`, `RateOffset`, `WideRateOffset`, `UnitRate`, `rate_ppb()`, `from_scaled()`, `scale()`, `inverse()`, `inverse_error()`.
-- `realtime_clock_line.hpp` — `RawClockToClock`, `ClockToRawClock`, `inverse()` of a line, `PublishedLine`.
+- `realtime_clock_line.hpp` — `RawClockToClock`, `ClockToRawClock`, `inverse()` of a line, `PublishedLine`, `LineClock`, `LineClockType`.
 - `realtime_clock.cpp`, `realtime_clock_zephyr.cpp` — the platform's clock reads and sleep, one file per platform; the build picks one (`STATUSBAR_REALTIME_CLOCK`).
 - `realtime_clock_sample.hpp` — `raw_between()`, `RawSample`, `raw_sample_between()`, `better_sample()`, `take_raw_sample()`, `read_raw_sample()`, `ClockSample`, `clock_sample_of()`, `clock_sample_between()`, `take_clock_sample()`, `read_clock_sample()`.
 - `realtime_clock_quality_tracker.hpp` — `ClockQualityTracker`, `ClockReporting`, `PlatformReportedClock`, `UtcClockQualityTracker`.
 - `realtime_accuracy_limit.hpp` — `AccuracyLimit`, `AccuracyVerdict`, `AccuracyRecord`.
 - `realtime_monotonic_raw_line.hpp` — `MonotonicRawLine`, `MonotonicRawRateOffset`, `MonotonicRawTracker` (told one typed reading of each clock per sample). The line's `quality()` grows at the sum of three rates: its configured drift bound (500 ppm by default, the range of the Linux kernel's frequency correction), the line's own distance from rate one, and the rate spread seen in the fit window.
-- `realtime_timer_schedule.hpp` — `TimerSchedule<ClockAdapterT>`, `WaitResult`, `wait_result()`, the cycle-number helpers.
+- `realtime_timer_schedule.hpp` — `TimerSchedule<ClockAdapterT>`, `TimerClockType`, `WaitResult`, `wait_result()`, the cycle-number helpers.
 - `realtime_timer.hpp` (+ `_base.hpp` / `_config.hpp` / `_event.hpp`) — `Timer<ClockAdapterT>`, `TimerBase`, `TimerConfig`, `TimerEvent<ClockT>`, `TimerCallback<ClockT>`.
 - `realtime_anytimer.hpp` — `AnyTimer`, `AnyTimerStart`, `start_timers()`.
 - `realtime_tripwire.hpp` — `Tripwire`, `TripwireMonitor`, `TripwireEvent`, `TraceConfig`, `TraceController`.
@@ -156,7 +157,7 @@ int main()
 - **Tripwire ordering.** `trigger()` / `observe()` run on the RT thread; the monitor reads coherent snapshots via `consume_event()`. First-wins latch — do not poll `has_fired()` from the monitor.
 - **ftrace.** `TraceController` touches `/sys/kernel/tracing` and needs root; with `TraceConfig::enable_tracing = false` the tripwire still fires but no kernel trace is captured.
 - **Shutdown wiring.** `realtime::shutdown_token()` returns the same `itc::StopToken&` as `itc::install_stop_signal()`. `setup_shutdown_signal_handlers()` wires `SIGINT`/`SIGTERM`/`SIGPIPE` into it; `handle_shutdown_signal()` is signal-safe.
-- **Clock domains do not implicitly convert.** Conversion needs a `ClockAdapter` and a runtime time-bridge, a `RawClockToClock` line, or the `MonotonicRawLine` between the two local clocks. `MonotonicRawClock` and `MonotonicClock` are the clocks readable without a bridge, and only the former is for timing.
+- **Clock domains do not implicitly convert.** Conversion needs a `RawClockToClock` line (read through a `LineClock` by a timer), a `ClockAdapter` and a runtime time-bridge, or the line between the two local clocks. `MonotonicRawClock` and `MonotonicClock` are the clocks readable without a bridge, and only the former is for timing.
 - **Every timer waits on RAW.** There is no `CLOCK_MONOTONIC`-scheduled timer: `CLOCK_MONOTONIC` appears only inside the wait, as the clock the coarse sleep is made on.
 - **Coasting, not a health flag.** A source that has lost its master keeps its rate and offset, and its `ClockQuality` grows from the last sync at its drift bound. A timer waits for the first sync only; after that it keeps its schedule and tells each wake the accuracy. The user of the time compares the accuracy with its own limit. Two things stay hard events: a source that never synchronized is unbounded, and a new timeline changes the `epoch`.
 - **A new timeline under a running timer.** When the adapter's `epoch` changes, the grid the timer holds is made of times of a clock that no longer exists. The wakes go on at the old pace and tell `UNBOUNDED_ACCURACY`; nothing is converted through the new mapping, so a timeline that stepped back cannot push the next wake hours away. Once the new timeline claims a bound the grid is laid again on it, two cycles ahead of the wake that found it, and the event's `scheduled.epoch` changes. `wake_count` is the new timeline's cycle number and can jump either way.

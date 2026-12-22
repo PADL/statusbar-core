@@ -320,4 +320,81 @@ TEST(published_line, a_reader_loads_the_whole_line_the_writer_stored)
     EXPECT_EQ(copy.to_other(RawTime{6s}).accuracy.count(), int64_t{800});
 }
 
+//
+// Read through a LineClock
+//
+
+namespace {
+
+/// Whether a type offers now(): an adapter does, a line clock does not.
+template <typename T>
+concept AsksTheTime = requires(T const& t) { t.now(); };
+
+}  // namespace
+
+TEST(line_clock, converts_both_ways_as_the_line_it_reads)
+{
+    PublishedLine<RawClockToClock<GptpClock0>> const published{LINE};
+    LineClock<GptpClock0> const clock{published};
+
+    EXPECT_TRUE(clock.line() == LINE);
+    EXPECT_TRUE(clock.quality() == SYNCED);
+    EXPECT_TRUE(clock.from_raw(RawTime{6s}) == LINE.to_other(RawTime{6s}));
+    EXPECT_TRUE(clock.to_raw(GptpTime{1'001s}) == BACK.to_raw(GptpTime{1'001s}));
+    // The bound comes with each answer: 800 ns at RAW 6 s, and the way
+    // back adds what its rounding may cost.
+    EXPECT_EQ(clock.from_raw(RawTime{6s}).accuracy.count(), int64_t{800});
+    EXPECT_EQ(clock.to_raw(LINE.to_other(RawTime{6s}).time).accuracy.count(), int64_t{802});
+}
+
+TEST(line_clock, follows_each_line_the_writer_publishes)
+{
+    PublishedLine<RawClockToClock<GptpClock0>> published{RawClockToClock<GptpClock0>{}};
+    LineClock<GptpClock0> const clock{published};
+    LineClock<GptpClock0> const copy = clock;
+
+    // Nothing published yet: the identity, claiming nothing.
+    EXPECT_FALSE(clock.quality().is_bounded());
+    EXPECT_TRUE(clock.from_raw(RawTime{6s}).time == GptpTime{6s});
+    EXPECT_FALSE(clock.from_raw(RawTime{6s}).is_bounded());
+    EXPECT_FALSE(clock.to_raw(GptpTime{6s}).is_bounded());
+
+    published.store(LINE);
+    EXPECT_TRUE(clock.from_raw(RawTime{6s}).time == GptpTime{1'001s + 2us});
+    EXPECT_EQ(clock.from_raw(RawTime{6s}).epoch, uint64_t{7});
+    // A copy points at the same line, so it follows it too.
+    EXPECT_TRUE(copy.line() == LINE);
+}
+
+TEST(line_clock, the_wide_rate_and_the_unit_rate_are_read_the_same_way)
+{
+    PublishedLine<RawClockToClock<UtcClock, WideRateOffset>> const railed{RAILED_LINE};
+    LineClock<UtcClock, WideRateOffset> const utc{railed};
+    EXPECT_TRUE(utc.from_raw(RawTime{6s}) == RAILED_LINE.to_other(RawTime{6s}));
+    EXPECT_TRUE(utc.to_raw(UtcClock::from_ns(UTC_NS)) == inverse(RAILED_LINE).to_raw(UtcClock::from_ns(UTC_NS)));
+
+    PublishedLine<RawClockToClock<GptpClock0, UnitRate>> const same{SAME_RATE};
+    LineClock<GptpClock0, UnitRate> const gptp{same};
+    EXPECT_TRUE(gptp.from_raw(RawTime{5s + 1ms}) == SAME_RATE.to_other(RawTime{5s + 1ms}));
+    EXPECT_TRUE(gptp.to_raw(GptpTime{1'000s + 1ms}).time == RawTime{5s + 1ms});
+}
+
+TEST(line_clock, holds_no_temporary_line_and_has_no_now)
+{
+    using GptpLineClock = LineClock<GptpClock0>;
+    using Published = PublishedLine<RawClockToClock<GptpClock0>>;
+    static_assert(std::is_constructible_v<GptpLineClock, Published const&>);
+    static_assert(!std::is_constructible_v<GptpLineClock, Published&&>);
+    static_assert(!std::is_convertible_v<Published const&, GptpLineClock>);
+    static_assert(std::is_trivially_copyable_v<GptpLineClock>);
+
+    static_assert(LineClockType<GptpLineClock>);
+    static_assert(LineClockType<LineClock<MonotonicClock, WideRateOffset>>);
+    static_assert(LineClockType<LineClock<GptpClock0, UnitRate>>);
+    static_assert(!AsksTheTime<GptpLineClock>);
+    // The adapter of the old form is no line clock: its answers carry no bound.
+    static_assert(!LineClockType<MonotonicRawClockAdapter>);
+    static_assert(AsksTheTime<MonotonicRawClockAdapter>);
+}
+
 TEST_MAIN(statusbar_realtime, realtime_clock_line_test)

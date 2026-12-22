@@ -45,6 +45,16 @@ class PlainTimer : public Timer<>
     auto prepare_thread() -> bool override { return true; }
 };
 
+/// The same on a clock known by a published line.
+class PlainLineTimer : public Timer<LineClock<GptpClock0>>
+{
+  public:
+    using Timer<LineClock<GptpClock0>>::Timer;
+
+  protected:
+    auto prepare_thread() -> bool override { return true; }
+};
+
 }  // namespace
 
 TEST(clock_reads, sleeping_to_a_monotonic_deadline_reaches_it)
@@ -238,6 +248,49 @@ TEST(realtime_timer_event, a_running_timer_tells_the_raw_instant_it_entered_the_
     // callback's own read. Nothing here says how far apart those were.
     EXPECT_TRUE(told_raw.load() >= raw_before_start);
     EXPECT_TRUE(read_raw.load() >= told_raw.load());
+}
+
+TEST(realtime_timer_line_clock, a_timer_on_a_line_clock_reads_raw_to_start_and_wakes_on_the_line)
+{
+    TimerConfig config;
+    config.period_ns = 1'000'000;  // 1 ms
+    config.cpu = -1;
+
+    // A gPTP clock that is RAW itself, known exactly from now on.
+    int64_t const raw_before_start = read_monotonic_raw_ns();
+    PublishedLine<RawClockToClock<GptpClock0>> const published{RawClockToClock<GptpClock0>{
+        .raw_anchor = MonotonicRawClock::from_ns(raw_before_start),
+        .other_anchor = GptpClock0::from_ns(raw_before_start),
+        .quality = ClockQuality::exact()}};
+
+    std::atomic<int64_t> scheduled_ns{0};
+    std::atomic<int64_t> read_raw{0};
+    std::atomic<bool> bounded{false};
+    std::atomic<bool> told{false};
+    PlainLineTimer timer(
+        config,
+        [&](TimerEvent<GptpClock0> const& event, AtomicWakeStats::Snapshot const&) {
+            if (!told.load()) {
+                scheduled_ns.store(GptpClock0::to_ns(event.scheduled.time));
+                bounded.store(event.scheduled.is_bounded());
+                read_raw.store(read_monotonic_raw_ns());
+                told.store(true);
+                told.notify_all();
+            }
+        },
+        LineClock<GptpClock0>{published});
+    timer.start();
+    // Block until the first wake has been told, however long that takes.
+    told.wait(false);
+    timer.stop();
+
+    // The grid was laid from the RAW instant the loop started at, through
+    // the line: the first wake is a period boundary after it, and the
+    // callback ran no earlier than that boundary.
+    EXPECT_TRUE(bounded.load());
+    EXPECT_EQ(scheduled_ns.load() % config.period_ns, int64_t{0});
+    EXPECT_TRUE(scheduled_ns.load() > raw_before_start);
+    EXPECT_TRUE(read_raw.load() >= scheduled_ns.load());
 }
 
 TEST(realtime_timer_stop, a_timer_an_hour_from_its_first_wake_stops)

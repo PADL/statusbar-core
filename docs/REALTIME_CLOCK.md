@@ -394,8 +394,9 @@ carries its quality in the same value, so a reader cannot pair one
 line with another line's quality.
 
 These types stand beside `ClockSource`, `ClockAdapter` and
-`MonotonicRawLine`, which the timers still use. New code that needs a
-conversion takes a line.
+`MonotonicRawLine`, which stay through 4.x and go in 5.0.0. New code
+that needs a conversion takes a line, and a timer can be laid on one
+(see "On a line" below).
 
 ### Judging a clock
 
@@ -599,6 +600,38 @@ accuracy. When `scheduled.epoch` differs from the wake before, the clock
 moved to another timeline and the grid was laid again: `scheduled.time`
 and `wake_count` are not comparable with the earlier ones.
 
+### On a line
+
+`LineClock<Clock, Rate>` points at a `PublishedLine` of a
+`RawClockToClock` and converts both ways with the bound of each
+answer: `from_raw(raw)` is the line's `to_other(raw)`, and
+`to_raw(time)` goes back through the inverse made from the line. Each
+answer loads the whole line once, so a time, its accuracy and its
+timeline come from one line. It has no `now()`: whoever holds it reads
+RAW, or is told it, and converts. It refuses a temporary line.
+
+```cpp
+PublishedLine<RawClockToClock<GptpClock0>> published{RawClockToClock<GptpClock0>{}};
+// the writer stores a new line at each synchronization
+
+LineClock<GptpClock0> const gptp{published};
+BoundedTime<GptpClock0> const now = gptp.from_raw(raw_now);
+
+Timer<LineClock<GptpClock0>> timer{config, on_wake, gptp};
+```
+
+`Timer`, `TimerSchedule` and `AnyTimer` take a `TimerClockType`: an
+adapter, or a line clock. On a line clock the schedule goes by the
+line's quality as it does on a qualified adapter: it waits for the
+first bound, tells each wake its accuracy, and lays the grid again
+when the line moves to another timeline. The timer reads RAW at the
+start of its loop and converts it, where it asks an adapter for
+`now()`.
+
+`realtime_retiring_forms_test.cpp` uses the old forms the way code
+outside these repositories does. Nothing in it changes before 5.0.0,
+so a failure there is a client of the old forms broken.
+
 `scheduled_time`, `accuracy`, `timeline` and `scheduled_time_ns()` are
 the old forms of `scheduled.time`, `scheduled.accuracy`,
 `scheduled.epoch` and `ClockT::to_ns(scheduled.time)`. A timer fills
@@ -740,7 +773,8 @@ with each other on that, which is what the line between them needs.
   `WideRateOffset`, `UnitRate`, `rate_ppb()`, `from_scaled()`, `scale()`, `inverse()`,
   `inverse_error()`.
 - `realtime_clock_line.hpp`: `RawClockToClock`, `ClockToRawClock`,
-  `inverse()` of a line, `PublishedLine`.
+  `inverse()` of a line, `PublishedLine`, `LineClock` and the
+  `LineClockType` concept.
 - `realtime_clock.cpp`, `realtime_clock_zephyr.cpp`: the
   platform's clock code, one file per platform.
 - `realtime_monotonic_raw_line.hpp`: `MonotonicRawLine` and

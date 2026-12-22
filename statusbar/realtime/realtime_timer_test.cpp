@@ -1482,6 +1482,206 @@ TEST(realtime_timer_accuracy, a_timer_is_ready_when_its_schedule_is)
 }
 
 //
+// A schedule on a clock known by a published line (LineClock)
+//
+
+namespace {
+
+using GptpLine = RawClockToClock<GptpClock0>;
+using GptpLineClock = LineClock<GptpClock0>;
+
+/// The told domain as a line: ToldSource::OFFSET_NS + @p raw_anchor_ns at
+/// RAW @p raw_anchor_ns, at @p rate, known as @p quality says.
+constexpr auto told_line(ClockQuality const& quality, int64_t raw_anchor_ns = 0, RateOffset rate = {}) -> GptpLine
+{
+    return {
+        .raw_anchor = MonotonicRawClock::from_ns(raw_anchor_ns),
+        .other_anchor = GptpClock0::from_ns(ToldSource::OFFSET_NS + raw_anchor_ns),
+        .rate = rate,
+        .quality = quality};
+}
+
+/// A source of the old form that answers in bare nanoseconds through a
+/// published line: a ClockAdapter on it and a LineClock on the same line
+/// are the old and the new form of one clock.
+struct LineSource
+{
+    PublishedLine<GptpLine> const* published{nullptr};
+
+    [[nodiscard]] auto now_ns() const noexcept -> int64_t { return ToldSource::OFFSET_NS; }  // a schedule is told, it does not ask
+    [[nodiscard]] auto to_raw_ns(int64_t domain_ns) const noexcept -> int64_t
+    {
+        return MonotonicRawClock::to_ns(inverse(published->load()).to_raw(GptpClock0::from_ns(domain_ns)).time);
+    }
+    [[nodiscard]] auto from_raw_ns(int64_t raw_ns) const noexcept -> int64_t
+    {
+        return GptpClock0::to_ns(published->load().to_other(MonotonicRawClock::from_ns(raw_ns)).time);
+    }
+    [[nodiscard]] auto is_healthy() const noexcept -> bool { return true; }
+    [[nodiscard]] auto quality() const noexcept -> ClockQuality { return published->load().quality; }
+};
+
+using LineSourceAdapter = ClockAdapter<GptpClock0, LineSource>;
+
+/// Whether two schedules stand at the same wake and would tell the same event.
+template <typename A, typename B>
+[[nodiscard]] auto same_wake(TimerSchedule<A> const& a, TimerSchedule<B> const& b) -> bool
+{
+    auto const told_a = a.event(waited());
+    auto const told_b = b.event(waited());
+    return (a.deadline().scheduled == b.deadline().scheduled) && (a.deadline().raw_deadline == b.deadline().raw_deadline) &&
+        (told_a.scheduled == told_b.scheduled) && (told_a.wake_count == told_b.wake_count) && (a.timeline() == b.timeline());
+}
+
+}  // namespace
+
+TEST(realtime_timer_line_clock, a_timer_is_laid_on_an_adapter_or_a_line_clock_and_nothing_is_both)
+{
+    static_assert(TimerClockType<GptpLineClock>);
+    static_assert(TimerClockType<MonotonicRawClockAdapter>);
+    static_assert(TimerClockType<GptpAdapter>);
+    static_assert(TimerClockType<LineSourceAdapter>);
+    static_assert(!ClockAdapterType<GptpLineClock>);
+    static_assert(!LineClockType<GptpAdapter>);
+    static_assert(!LineClockType<LineSourceAdapter>);
+    static_assert(!TimerClockType<int>);
+
+    static_assert(std::is_same_v<Timer<GptpLineClock>::event_type, TimerEvent<GptpClock0>>);
+    static_assert(std::is_same_v<TimerSchedule<GptpLineClock>::time_point, GptpClock0::time_point>);
+}
+
+TEST(realtime_timer_line_clock, a_schedule_waits_for_the_lines_first_bound_then_tells_its_growing_accuracy)
+{
+    PublishedLine<GptpLine> published{GptpLine{}};
+    TimerSchedule<GptpLineClock> schedule{GptpLineClock{published}, {.period = SCHEDULE_PERIOD}};
+    // Nothing published: no bound, so no grid.
+    EXPECT_FALSE(schedule.is_ready());
+
+    // One sync at RAW 1 s, good to 500 ns, drifting no faster than 20 ppm.
+    published.store(told_line(timeline_quality(1, 1'000'000'000, 500)));
+    EXPECT_TRUE(schedule.is_ready());
+
+    // Started 300 us after the sync: the first wake is 4 ms after it.
+    schedule.begin(GptpClock0::from_ns(ToldSource::OFFSET_NS + 1'000'300'000));
+    EXPECT_EQ(schedule.timeline(), uint64_t{1});
+    EXPECT_EQ(MonotonicRawClock::to_ns(schedule.deadline().raw_deadline), int64_t{1'004'000'000});
+    EXPECT_EQ(GptpClock0::to_ns(schedule.deadline().scheduled), ToldSource::OFFSET_NS + 1'004'000'000);
+    EXPECT_EQ(schedule.event(waited()).scheduled.accuracy.count(), int64_t{500 + 80});  // 4 ms at 20 ppm
+    schedule.advance(waited());
+    EXPECT_EQ(schedule.event(waited()).scheduled.accuracy.count(), int64_t{500 + 120});  // 6 ms
+    EXPECT_EQ(schedule.event(waited()).scheduled.epoch, uint64_t{1});
+}
+
+TEST(realtime_timer_line_clock, follows_a_new_line_to_its_new_timeline_once_that_claims_a_bound)
+{
+    PublishedLine<GptpLine> published{told_line(timeline_quality(1, 1'000'000'000, 500))};
+    TimerSchedule<GptpLineClock> schedule{GptpLineClock{published}, {.period = SCHEDULE_PERIOD}};
+    schedule.begin(GptpClock0::from_ns(ToldSource::OFFSET_NS + 1'000'300'000));
+
+    // A new grandmaster an hour behind, nothing known of it yet: the grid
+    // coasts and claims nothing.
+    constexpr int64_t HOUR_NS = 3'600'000'000'000;
+    GptpLine behind = told_line(ClockQuality{.epoch = 2}, 1'005'000'000);
+    behind.other_anchor -= Nanoseconds{HOUR_NS};
+    published.store(behind);
+    EXPECT_TRUE(schedule.timeline_changed());
+    EXPECT_FALSE(schedule.follow_timeline(MonotonicRawClock::from_ns(1'005'000'000)));
+    EXPECT_TRUE(schedule.event(waited()).scheduled.accuracy == UNBOUNDED_ACCURACY);
+
+    // It synchronizes: the grid is laid again from RAW 1.0063 s, two cycles on.
+    behind.quality = timeline_quality(2, 1'006'000'000, 800);
+    published.store(behind);
+    EXPECT_TRUE(schedule.follow_timeline(MonotonicRawClock::from_ns(1'006'300'000)));
+    EXPECT_EQ(schedule.timeline(), uint64_t{2});
+    EXPECT_EQ(MonotonicRawClock::to_ns(schedule.deadline().raw_deadline), int64_t{1'010'000'000});
+    EXPECT_EQ(GptpClock0::to_ns(schedule.deadline().scheduled), ToldSource::OFFSET_NS - HOUR_NS + 1'010'000'000);
+    EXPECT_EQ(schedule.event(waited()).scheduled.accuracy.count(), int64_t{800 + 80});  // 4 ms past the sync at 20 ppm
+}
+
+TEST(realtime_timer_line_clock, a_new_grid_starts_from_the_cycle_its_instant_is_in_to_the_nanosecond)
+{
+    PublishedLine<GptpLine> published{told_line(timeline_quality(1, 1'000'000'000, 500))};
+    TimerSchedule<GptpLineClock> schedule{GptpLineClock{published}, {.period = SCHEDULE_PERIOD}};
+    schedule.begin(GptpClock0::from_ns(ToldSource::OFFSET_NS + 1'000'300'000));
+
+    // A new timeline, followed at the last nanosecond of the cycle that
+    // ends at 1.012 s: the grid starts two cycles past that one.
+    published.store(told_line(timeline_quality(2, 1'010'000'000, 500)));
+    EXPECT_TRUE(schedule.follow_timeline(MonotonicRawClock::from_ns(1'011'999'999)));
+    EXPECT_EQ(MonotonicRawClock::to_ns(schedule.deadline().raw_deadline), int64_t{1'014'000'000});
+
+    // And at the first nanosecond of the next cycle: two past that one.
+    published.store(told_line(timeline_quality(3, 1'012'000'000, 500)));
+    EXPECT_TRUE(schedule.follow_timeline(MonotonicRawClock::from_ns(1'012'000'000)));
+    EXPECT_EQ(MonotonicRawClock::to_ns(schedule.deadline().raw_deadline), int64_t{1'016'000'000});
+}
+
+TEST(realtime_timer_line_clock, a_line_clock_and_an_adapter_on_the_same_line_keep_the_same_schedule)
+{
+    // A domain 100 ppm fast of RAW, so that every conversion rounds, and a
+    // resync every four wakes.
+    PublishedLine<GptpLine> published{told_line(timeline_quality(1, 1'000'000'000, 500), 1'000'000'000, *rate_ppb(100'000))};
+    TimerSchedule<GptpLineClock> on_line{
+        GptpLineClock{published}, {.period = SCHEDULE_PERIOD, .start_offset_cycles = 2, .resync_interval_cycles = 4}};
+    LineSource const source{.published = &published};
+    TimerSchedule<LineSourceAdapter> on_adapter{
+        LineSourceAdapter{source}, {.period = SCHEDULE_PERIOD, .start_offset_cycles = 2, .resync_interval_cycles = 4}};
+
+    GptpClock0::time_point const start = published.load().to_other(MonotonicRawClock::from_ns(1'000'300'000)).time;
+    on_line.begin(start);
+    on_adapter.begin(start);
+    EXPECT_TRUE(same_wake(on_line, on_adapter));
+
+    // Wakes on time, late, and late enough to skip, through three resyncs.
+    WaitResult const waits[] = {waited(), waited(300), waited(5'000'000, 2), waited(), waited(100), waited(), waited(), waited(70)};
+    int differ = 0;
+    for (WaitResult const& wait : waits) {
+        on_line.advance(wait);
+        on_adapter.advance(wait);
+        differ += static_cast<int>(!same_wake(on_line, on_adapter));
+    }
+    EXPECT_EQ(differ, 0);
+
+    // A new timeline an hour behind, then its first bound: both lay the grid
+    // again at the same wake, and the same way.
+    GptpLine behind = told_line(ClockQuality{.epoch = 2}, 1'030'000'000, *rate_ppb(-40'000));
+    behind.other_anchor -= Nanoseconds{3'600'000'000'000};
+    published.store(behind);
+    on_line.advance(waited());
+    on_adapter.advance(waited());
+    differ += static_cast<int>(!same_wake(on_line, on_adapter));
+    behind.quality = timeline_quality(2, 1'030'000'000, 900);
+    published.store(behind);
+    for (WaitResult const& wait : waits) {
+        on_line.advance(wait);
+        on_adapter.advance(wait);
+        differ += static_cast<int>(!same_wake(on_line, on_adapter));
+    }
+    EXPECT_EQ(differ, 0);
+    EXPECT_EQ(on_line.timeline(), uint64_t{2});
+    EXPECT_TRUE(on_line.event(waited()).scheduled.is_bounded());
+}
+
+TEST(realtime_timer_line_clock, a_timer_on_a_line_clock_is_ready_when_the_line_claims_a_bound)
+{
+    // A timer that is built and never started: no thread, no clock.
+    PublishedLine<GptpLine> published{GptpLine{}};
+    TimerConfig const config{.period_ns = SCHEDULE_PERIOD.count(), .cpu = -1, .stack_prefault_bytes = 0};
+    Timer<GptpLineClock> const timer(
+        config, [](TimerEvent<GptpClock0> const&, AtomicWakeStats::Snapshot const&) {}, GptpLineClock{published});
+    EXPECT_FALSE(timer.schedule().is_ready());
+
+    published.store(told_line(timeline_quality(1, 1'000'000'000, 500)));
+    EXPECT_TRUE(timer.schedule().is_ready());
+
+    // AnyTimer holds one as it holds a timer on an adapter.
+    AnyTimer const any =
+        AnyTimer::create(config, GptpLineClock{published}, [](TimerEvent<GptpClock0> const&, AtomicWakeStats::Snapshot const&) {});
+    EXPECT_TRUE(static_cast<bool>(any));
+    EXPECT_FALSE(any.is_running());
+}
+
+//
 // Tests: stop() joins a thread that left on its own
 //
 

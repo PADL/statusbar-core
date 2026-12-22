@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "statusbar/realtime/realtime_clock.hpp"
+#include "statusbar/realtime/realtime_clock_line.hpp"
 #include "statusbar/realtime/realtime_timer_base.hpp"
 #include "statusbar/realtime/realtime_timer_config.hpp"
 #include "statusbar/realtime/realtime_timer_event.hpp"
@@ -44,8 +45,10 @@ namespace statusbar::realtime {
 /// scheduled.epoch changes. stop() returns within WAIT_SLICE of being called whatever the period; a stop
 /// asked for more than a slice before a wake leaves without that wake's callback.
 ///
-/// @tparam ClockAdapterT The clock adapter type (e.g., MonotonicRawClockAdapter, ClockAdapter<GptpClock<0>, PtpTimeBridge>)
-template <ClockAdapterType ClockAdapterT = MonotonicRawClockAdapter>
+/// @tparam ClockAdapterT The clock the timer is laid on (TimerClockType): a clock adapter
+///         (e.g., MonotonicRawClockAdapter, ClockAdapter<GptpClock<0>, PtpTimeBridge>), or a
+///         clock known by a published line (e.g., LineClock<GptpClock0>)
+template <TimerClockType ClockAdapterT = MonotonicRawClockAdapter>
 class Timer : public TimerBase
 {
   public:
@@ -127,7 +130,7 @@ class Timer : public TimerBase
     auto run_loop() -> void override
     {
         prime_raw_line();
-        schedule_.begin(schedule_.adapter().now());
+        schedule_.begin(start_time());
         while (should_run()) {
             if (auto const wait = wait_slice(schedule_.deadline().raw_deadline)) {
                 invoke_callback(*wait);
@@ -139,6 +142,18 @@ class Timer : public TimerBase
     }
 
   private:
+    /// The time on the timer's clock as its loop starts. An adapter is
+    /// asked for it; a line clock has no now(), so the RAW clock is read
+    /// here, in the timer's own loop, and converted.
+    [[nodiscard]] auto start_time() const -> time_point
+    {
+        if constexpr (LineClockType<ClockAdapterT>) {
+            return schedule_.adapter().from_raw(read_monotonic_raw()).time;
+        } else {
+            return schedule_.adapter().now();
+        }
+    }
+
     TimerSchedule<ClockAdapterT> schedule_;
     callback_type callback_;
 };
