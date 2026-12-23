@@ -464,10 +464,18 @@ struct LaunchWindow
     /// past now, so the NIC never fetches it behind its time (igc holds such a
     /// frame, and its queue, to the next cycle); 0, the default: at now.
     std::uint64_t untimed_lead_ns{0};
-    /// A frame with no clock reading is never timed (untimed with send_untimed,
-    /// else refused), the first of a run restarting the order and kick check.
-    /// Off, the default: a timed frame is held at the last time handed out.
+    /// A frame with no clock reading is never timed by its wanted time: untimed
+    /// with send_untimed, else stamped untimed_lead_ns (not 0) past the PHC
+    /// reading given to stamp(), else refused; the first of a run restarts the order
+    /// and kick check. Off, the default: a timed frame is held at the last time.
     bool restart_unclocked{false};
+
+    /// Whether a frame with no reading is stamped past a PHC reading given to
+    /// LaunchStamper::stamp(): restart_unclocked, no send_untimed, a lead.
+    [[nodiscard]] constexpr auto stamps_past_phc() const noexcept -> bool
+    {
+        return restart_unclocked && !send_untimed && untimed_lead_ns != 0;
+    }
 
     auto operator==(LaunchWindow const&) const noexcept -> bool = default;
 };
@@ -477,7 +485,7 @@ struct LaunchStamp
 {
     std::uint64_t time_ns{0};  ///< 0: untimed
     bool ordered{false};       ///< in the order: withdraw() it if not committed
-    bool outside{false};       ///< refused by the window: past the horizon, or unclocked (restart_unclocked); not ordered
+    bool outside{false};       ///< refused by the window: past the horizon, or unclocked with no PHC given; not ordered
 };
 
 /// What a TX kick did with the frames committed before it
@@ -530,11 +538,13 @@ class LaunchStamper
     /// reading at once; else such a frame with a reading wanted at the
     /// window's untimed lead past it; past the horizon withdrawn, counted and
     /// untimed (outside); late at the commit with send_untimed, ordered but
-    /// untimed; with no reading under restart_unclocked, unclocked().
-    [[nodiscard]] auto stamp(std::uint64_t const wanted_ns, std::uint64_t const now_ns) noexcept -> LaunchStamp
+    /// untimed; with no reading under restart_unclocked, unclocked() over
+    /// @p phc_ns, the NIC's PHC where the launch clock maps it (0: none).
+    [[nodiscard]] auto stamp(std::uint64_t const wanted_ns, std::uint64_t const now_ns, std::uint64_t const phc_ns = 0) noexcept
+        -> LaunchStamp
     {
         if (now_ns == 0 && window_.restart_unclocked) {
-            return unclocked();
+            return unclocked(phc_ns);
         }
         unclocked_run_ = false;
         if (window_.send_untimed && (wanted_ns == 0 || now_ns == 0)) {
@@ -590,7 +600,8 @@ class LaunchStamper
     {
         return refused_unclocked_.load(std::memory_order_relaxed);
     }
-    /// Frames sent untimed for want of a clock reading (restart_unclocked with send_untimed).
+    /// Frames sent untimed for want of a clock reading (restart_unclocked with send_untimed, or stamped the untimed
+    /// lead past the PHC reading stamp() was given).
     [[nodiscard]] auto untimed_unclocked() const noexcept -> std::uint64_t
     {
         return untimed_unclocked_.load(std::memory_order_relaxed);
@@ -621,11 +632,17 @@ class LaunchStamper
     }
 
     /// A frame with no reading under restart_unclocked: the ordering and the kick check started again at the first of a
-    /// run, the frame untimed with send_untimed, else refused (outside), and counted.
-    [[nodiscard]] auto unclocked() noexcept -> LaunchStamp
+    /// run, the frame untimed with send_untimed, else with an untimed lead stamped it past @p phc_ns (the NIC's PHC,
+    /// ordered, inside the horizon), else refused (outside), and counted.
+    [[nodiscard]] auto unclocked(std::uint64_t const phc_ns) noexcept -> LaunchStamp
     {
         if (!std::exchange(unclocked_run_, true)) {
             restart_run();
+        }
+        if (phc_ns != 0 && window_.stamps_past_phc()) {
+            auto const stamp = windowed(next(phc_ns + window_.untimed_lead_ns, phc_ns), phc_ns);
+            (stamp.outside ? refused_unclocked_ : untimed_unclocked_).fetch_add(1, std::memory_order_relaxed);
+            return stamp;
         }
         withdrawable_ = false;
         bool const untimed = window_.send_untimed;
