@@ -29,6 +29,9 @@ How statusbar code reads, carries and compares time, in every repository
   are known. A bare wall-clock count is never compared with another clock.
 - **A function with a latency budget is told the time by its caller.** Only
   the owner of a tick reads a clock, once per tick.
+- **A measurement can be wildly wrong, not only inaccurate.** Whatever
+  takes one checks that it is plausible. One that is not is treated as if
+  it had never come; only a run of them changes any state.
 - **Tests tell functions the time.** A unit test never sleeps and never
   checks how long something took.
 
@@ -119,6 +122,97 @@ What a told function looks like:
   reactor's clock; the handler wraps it once into `sm::TimePoint` and tells
   it down.
 
+## Measurements that cannot be right
+
+**Check that a measurement is plausible before using it. One that is not is
+treated as if it had never come.**
+
+Every time measurement has two kinds of error:
+
+- **Inaccuracy** is expected, and it has a size: a clock's resolution, the
+  time a read took, jitter on the wire. A bound (`Accuracy`,
+  `ClockQuality`) carries it, and filters average it down.
+- **A wrong value** has no size. It can be off by a millisecond, an hour or
+  a year. A bound does not cover it, and one of them can ruin an average.
+
+Wrong values come from places we do not control: a timestamp unit that
+returns the stamp of another frame, a driver that reads the two halves of a
+counter around a carry, a race between an interrupt and a register read, a
+thread stopped between two reads that belong together, a peer that sets its
+clock or has a bug of its own. They are rare, they pass every test on the
+bench, and they do arrive in a system that runs for months. We cannot fix
+most of the causes, so the code that takes a measurement has to survive
+them.
+
+### The rules
+
+1. **Say what is plausible, and where the limit comes from.** Good sources
+   are a standard's limit, physics (an oscillator is off by parts per
+   million, not percent; a cable has a longest length), or what the last
+   good values predict. Leave room for inaccuracy: a measured delay a little
+   below zero is an ordinary error on a short cable, not a wrong value. And
+   leave room for silence: after an hour with no measurement, a timestamp an
+   hour on is right. Compare the change with the time that went by on our
+   own clock.
+2. **Ignore all of an implausible measurement.** It is not used, not
+   published, not averaged in, and above all **not kept as the last
+   value**. A wrong value kept as the reference makes every good one after
+   it look wrong.
+3. **One changes no state.** A lock, a "capable" flag or a chosen source
+   stays as it was after a single bad measurement.
+4. **A run is information.** Several in a row that agree with each other
+   mean the world has changed: the clock was set, the peer was replaced.
+   Several that agree with nothing mean the source has failed. The length of
+   the run is a named figure (three is common), or the one the standard
+   gives.
+5. **There is always a way back.** A monitor compares with its own last good
+   state, and that state can be the part that is wrong. After the run it
+   starts again from the new values. A monitor that can refuse good
+   measurements for ever is worse than none.
+6. **Coast while in doubt.** Keep the last good rate and offset, and let the
+   bound grow (`ClockQuality` does this). The user of the time compares the
+   bound with what it needs and decides when it is no longer good enough. In
+   a deployed system that is often much later, and safer, than a fixed
+   timeout.
+7. **Leave a trace.** Count what was refused, where a person can read it.
+   Ignored measurements that nobody can see hide failing hardware.
+8. **Guard the arithmetic first.** A value from the network or a device can
+   be anything its bits can hold. Check its range, or use the checked
+   operations (`checked_subtract()`), before taking a difference, so that
+   the plausibility check itself cannot overflow.
+
+### Ways to do it
+
+Use the simplest one that fits. They combine well.
+
+| Mechanism | Good for | Used in |
+|---|---|---|
+| Fixed limits | A quantity with a known range: a link delay, a rate in parts per million | `MonotonicLine`: a fit whose rate is out of range is refused and the line stays |
+| Limit on the change from the last good value | A timeline that moves on steadily | `ClockQualityTracker`: tells a step of the clock from a slew |
+| Several tries, keep the best | A read that can be interrupted | `read_clock_sample()`: keeps the try with the narrowest bracket |
+| Median of a few | Lone spikes, when no model is at hand and a little delay does no harm | |
+| Kalman filter with a gate on the innovation | A clock's phase and rate, where the filter knows how far off a measurement may be | avb's `KalmanRatioTracker` |
+| A second source | Values that look plausible and are still wrong | |
+
+The innovation is the difference between what a Kalman filter predicted and
+what was measured. The filter also knows how large that difference should
+be, so the gate narrows as the clock becomes better known. **The filter does
+not refuse anything without the gate:** a plain Kalman update takes a wild
+value in with the same weight as a good one. The gate needs rule 5 as well.
+A filter that has become too sure of itself refuses good values, so
+`KalmanRatioTracker` widens its uncertainty after a run of refusals and
+follows the clock again.
+
+### Testing it
+
+Tell the code good measurements with a wrong one among them, and check that:
+
+- one wrong value, high and low, near the limit and at the extremes of its
+  type, leaves the result as if it had not been there;
+- wrong values with good ones between them never add up to a run;
+- a run does change the state, at the count it should and not before;
+- a real change is followed, and good values are taken again after it.
+
 ## Contracts worth knowing by name
 
 - **RX timestamps** (`net_ethernet_port.hpp`): `RxClock` is the raw clock
@@ -157,9 +251,11 @@ What a told function looks like:
    read, or the documented asking twin of a told form.
 5. Does a sleep aim at a raw deadline? Go through the `MonotonicLine`,
    wake early, spin on raw.
-6. Test it by telling it a time. A test that has to mock a clock is testing
+6. Is it a measurement? Say what is plausible, ignore what is not, and make
+   sure that good values are always taken again in the end.
+7. Test it by telling it a time. A test that has to mock a clock is testing
    a function that asks.
-7. A unit test never sleeps and never asserts how long something took. If
+8. A unit test never sleeps and never asserts how long something took. If
    it seems to need a thread running for a while, split the arithmetic from
    the thread (as `TimerSchedule` is split from `Timer`) and tell the
    arithmetic its instants.

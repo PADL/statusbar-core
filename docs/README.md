@@ -46,7 +46,7 @@ In-depth references that go beyond the per-module overviews:
 - [DESERIALIZER_GUIDE.md](DESERIALIZER_GUIDE.md) — comprehensive guide to the buffer module's compiled-deserializer API.
 - [ERROR_HANDLING_EXAMPLES.md](ERROR_HANDLING_EXAMPLES.md) — patterns for using `Status` and `std::expected` across the codebase.
 - [REALTIME_CLOCK.md](REALTIME_CLOCK.md) — the realtime clock API in long form: the theory of operation (one reference clock, every other clock a mapping against it, each mapping known to within a bound that grows while it coasts) and how to use the typed clocks, sources and adapters, bounded times, the accuracy limit and the system clock, with examples.
-- [TIME_POLICY.md](TIME_POLICY.md) — how statusbar code reads, carries and compares time: the clock domains (`CLOCK_MONOTONIC_RAW` as the timing reference, `CLOCK_MONOTONIC` for sleeping, `steady_clock` for the control plane), the "told the time" rule for bounded functions, and the RX-stamp, wake and bridge contracts.
+- [TIME_POLICY.md](TIME_POLICY.md) — how statusbar code reads, carries and compares time: the clock domains (`CLOCK_MONOTONIC_RAW` as the timing reference, `CLOCK_MONOTONIC` for sleeping, `steady_clock` for the control plane), the "told the time" rule for bounded functions, how to treat a measurement that cannot be right, and the RX-stamp, wake and bridge contracts.
 
 ## Build system
 
