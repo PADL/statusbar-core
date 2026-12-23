@@ -62,6 +62,9 @@ that reads the clocks; the header is the same for both.
 | UTC | `CLOCK_REALTIME` | `CLOCK_REALTIME` | the kernel's realtime clock, which counts from boot until something sets it |
 | Through a system sleep | raw and monotonic both stop (`CLOCK_BOOTTIME` does not) | raw and monotonic both keep counting | our boards do not sleep |
 
+The sleep row is what each system's `clock_gettime` manual page says; we
+have not measured it on every OS version.
+
 Two rules follow from the table:
 
 - A "monotonic" instant for a sleep or a line comes from
@@ -110,13 +113,18 @@ What a told function looks like:
   `on_connect(idx, stream, mac, now)`, `on_talker_listener(id, ready, now)`,
   `AemCommandResult::at`.
 - **A wake is told on every clock its consumer needs.** Core's timer reports
-  each wake as a `realtime::TimerEvent<ClockT>`: `scheduled` (the scheduled
-  instant with its accuracy and its timeline, one `BoundedTime`), `error`,
-  `wake_count`, `skipped_counts` and `wake_raw` (the raw instant the
-  callback was entered). avb's media tick builds
-  `TimerWakeInfo{actual_time, actual_raw}` from it, tells gPTP time to the
-  talkers and raw time to the transmit gate and the RX drain, and nothing
-  under it reads a clock.
+  each wake as a `realtime::TimerEvent<ClockT>`: `scheduled` (one
+  `BoundedTime`: the scheduled instant `time`, its `accuracy`, and `epoch`,
+  the timeline the schedule is laid on), `error`, `wake_count` (the cycle
+  number, which is the adapter's time over the period and not a count
+  from 1), `skipped_counts` and `wake_raw` (the raw instant the callback
+  was entered). avb's media tick runs on a timer of its own,
+  `ptpclient::PtpTimer`, whose schedule is on the PHC's clock. It tells
+  each wake as a `TimerWakeInfo`: `scheduled_time` and `actual_time` (gPTP
+  instants), `error`, `wake_count` (there a count of wakes), `actual_raw`
+  (the raw reading `actual_time` was converted from) and `spin_headroom`.
+  The tick tells `actual_time` to the talkers and `actual_raw` to the
+  transmit gate and the RX drain, and nothing under it reads a clock.
 - **Control-plane adapters take the reactor's count.** `net::Pollable`
   gets `on_ready(int64_t now_ns)` / `tick(int64_t now_ns)` on the
   reactor's clock; the handler wraps it once into `sm::TimePoint` and tells
@@ -227,18 +235,24 @@ Tell the code good measurements with a wrong one among them, and check that:
   `GptpTimeBridge::update_from_anchor(sync_rx_raw, tx_master)` takes the
   Sync's arrival as a raw instant (read once on receive and carried to its
   FollowUp) and the FollowUp's master time. Reading raw at the call would
-  pair the master time with the FollowUp's processing time. The conversions
+  pair the master time with the FollowUp's processing time. The typed form
+  is the API; `anchor_at()` beside it takes the same pair as bare
+  nanosecond counts. The conversions
   (`to_gptp`, `from_gptp_rated`) are told an instant and read nothing.
 - **The gPTP slave's bridge clock is raw**, with no option to choose
   another (`statusbar-gptp-slave --no-bridge` turns the bridge off).
 
 ## Known outlier
 
-- `bpf::BpfDevice` on Linux stamps each `recv()` with one user-space
-  `CLOCK_MONOTONIC` reading (Darwin pairs the kernel's `bh_tstamp` with the
-  raw clock). The capture tools that use it compare its stamps only with
-  each other. It predates this policy and is the one raw exception left in
-  core.
+- `bpf::BpfDevice` on Linux (`BpfDeviceLinux::receive_pdus()` in
+  `bpf_device_linux.cpp`) stamps each frame it reads with one user-space
+  `CLOCK_MONOTONIC` reading. On macOS, `BpfDeviceDarwin` reads the raw
+  clock once for each batch and hands it on beside each frame's kernel
+  `bh_tstamp`. The capture tools that use it compare its stamps only with
+  each other. It predates this policy. It is the only call of
+  `clock_gettime(CLOCK_MONOTONIC)` in core outside the `realtime` module:
+  `git grep -n 'CLOCK_MONOTONIC[,)]' -- statusbar` lists that line and
+  files of `realtime`, and nothing else.
 
 ## Checklist for new code
 
