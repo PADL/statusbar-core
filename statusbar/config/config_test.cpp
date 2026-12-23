@@ -933,7 +933,8 @@ TEST(config_fileio, write_and_load_file)
     cfg.set("server.port", int64_t{8080});
     cfg.set("debug", true);
 
-    std::string const path = "/tmp/statusbar_config_test_config.toml";
+    statusbar::test::TempDir const scratch{"config-test"};
+    std::string const path = (scratch.path() / "statusbar_config_test_config.toml").string();
     auto write_status = cfg.write_file(path);
     EXPECT_TRUE(write_status.has_value());
 
@@ -957,7 +958,8 @@ TEST(config_fileio, load_file_if_exists_missing)
 TEST(config_fileio, load_file_if_exists_present)
 {
     // Write a file first
-    std::string const path = "/tmp/statusbar_config_test_exists.toml";
+    statusbar::test::TempDir const scratch{"config-test"};
+    std::string const path = (scratch.path() / "statusbar_config_test_exists.toml").string();
     Config cfg1;
     cfg1.set("value", int64_t{123});
     auto ws = cfg1.write_file(path);

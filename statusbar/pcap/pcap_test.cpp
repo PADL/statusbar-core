@@ -8,6 +8,7 @@
 
 #include "statusbar/ieee/ieee.hpp"
 #include "statusbar/test/test.hpp"
+#include "statusbar/test/test_temp_dir.hpp"
 
 #include <unistd.h>
 
@@ -372,7 +373,8 @@ TEST(pcap_packet, resize)
 TEST(pcap_file_rw, write_and_read_basic)
 {
     // Create a temporary file path
-    std::string const filename = "/tmp/statusbar_pcap_test_basic.pcap";
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const filename = (scratch.path() / "statusbar_pcap_test_basic.pcap").string();
 
     // Remove any existing file
     std::remove(filename.c_str());
@@ -439,7 +441,8 @@ TEST(pcap_file_rw, write_and_read_basic)
 
 TEST(pcap_file_rw, write_and_read_multiple)
 {
-    std::string const filename = "/tmp/statusbar_pcap_test_multi.pcap";
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const filename = (scratch.path() / "statusbar_pcap_test_multi.pcap").string();
     std::remove(filename.c_str());
 
     // Create test frames
@@ -495,7 +498,8 @@ TEST(pcap_file_rw, write_and_read_multiple)
 
 TEST(pcap_file_rw, write_and_read_with_ethernet_components)
 {
-    std::string const filename = "/tmp/statusbar_pcap_test_eth.pcap";
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const filename = (scratch.path() / "statusbar_pcap_test_eth.pcap").string();
     std::remove(filename.c_str());
 
     statusbar::ieee::Eui48 da{0x01, 0x02, 0x03, 0x04, 0x05, 0x06};
@@ -558,7 +562,8 @@ TEST(pcap_file_rw, open_nonexistent_throws)
 
 TEST(pcap_file_rw, timestamp_relative_to_first)
 {
-    std::string const filename = "/tmp/statusbar_pcap_test_ts.pcap";
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const filename = (scratch.path() / "statusbar_pcap_test_ts.pcap").string();
     std::remove(filename.c_str());
 
     // Write packets with absolute timestamps
@@ -605,7 +610,8 @@ TEST(pcap_file_rw, timestamp_relative_to_first)
 
 TEST(pcap_file_rw, append_to_existing)
 {
-    std::string const filename = "/tmp/statusbar_pcap_test_append.pcap";
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const filename = (scratch.path() / "statusbar_pcap_test_append.pcap").string();
     std::remove(filename.c_str());
 
     Packet frame1, frame2;
@@ -656,7 +662,8 @@ TEST(pcap_file_rw, append_to_existing)
 
 TEST(pcap_file_rw, read_short_frame_handled)
 {
-    std::string const filename = "/tmp/statusbar_pcap_test_short.pcap";
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const filename = (scratch.path() / "statusbar_pcap_test_short.pcap").string();
     std::remove(filename.c_str());
 
     // 15 bytes: an Ethernet header plus a single payload byte, which is
@@ -830,7 +837,8 @@ TEST(pcap_nanosecond, a_file_of_another_magic_is_still_refused)
 
 TEST(pcap_span_api, write_with_array)
 {
-    std::string const filename = "/tmp/statusbar_pcap_test_span_array.pcap";
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const filename = (scratch.path() / "statusbar_pcap_test_span_array.pcap").string();
     std::remove(filename.c_str());
 
     // Use std::array instead of vector - zero runtime allocation
@@ -888,7 +896,8 @@ TEST(pcap_span_api, write_with_array)
 
 TEST(pcap_span_api, write_components_with_array_payload)
 {
-    std::string const filename = "/tmp/statusbar_pcap_test_span_payload.pcap";
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const filename = (scratch.path() / "statusbar_pcap_test_span_payload.pcap").string();
     std::remove(filename.c_str());
 
     statusbar::ieee::Eui48 da{0x01, 0x02, 0x03, 0x04, 0x05, 0x06};
@@ -931,7 +940,8 @@ TEST(pcap_span_api, write_components_with_array_payload)
 
 TEST(pcap_span_api, reuse_buffer_no_allocation)
 {
-    std::string const filename = "/tmp/statusbar_pcap_test_span_reuse.pcap";
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const filename = (scratch.path() / "statusbar_pcap_test_span_reuse.pcap").string();
     std::remove(filename.c_str());
 
     // Pre-allocate buffer once at init time
@@ -1208,7 +1218,8 @@ TEST(pcap_io_edge, directory_as_file)
 
 TEST(pcap_payload_edge, zero_payload_components)
 {
-    std::string const filename = "/tmp/statusbar_pcap_test_empty_payload.pcap";
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const filename = (scratch.path() / "statusbar_pcap_test_empty_payload.pcap").string();
     std::remove(filename.c_str());
 
     statusbar::ieee::Eui48 da{0x01, 0x02, 0x03, 0x04, 0x05, 0x06};
@@ -1249,7 +1260,8 @@ TEST(pcap_payload_edge, zero_payload_components)
 
 TEST(pcap_timestamp_edge, zero_timestamp)
 {
-    std::string const filename = "/tmp/statusbar_pcap_test_zero_ts.pcap";
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const filename = (scratch.path() / "statusbar_pcap_test_zero_ts.pcap").string();
     std::remove(filename.c_str());
 
     Packet frame;
@@ -1282,7 +1294,8 @@ TEST(pcap_timestamp_edge, zero_timestamp)
 
 TEST(pcap_timestamp_edge, large_timestamp_delta)
 {
-    std::string const filename = "/tmp/statusbar_pcap_test_large_ts.pcap";
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const filename = (scratch.path() / "statusbar_pcap_test_large_ts.pcap").string();
     std::remove(filename.c_str());
 
     Packet frame;
@@ -1335,7 +1348,8 @@ TEST(pcapng_roundtrip, write_pcap_read_pcapng)
     // Instead, we test by writing a pcapng file manually.
 
     // For testing PcapngReader, we need a pcapng file. Create one by writing raw bytes.
-    std::string const filename = "/tmp/statusbar_pcapng_test_roundtrip.pcapng";
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const filename = (scratch.path() / "statusbar_pcapng_test_roundtrip.pcapng").string();
     std::remove(filename.c_str());
 
     // Build a minimal valid PcapNG file in memory:
@@ -1465,7 +1479,8 @@ TEST(pcapng_roundtrip, write_pcap_read_pcapng)
 
 TEST(pcapng_roundtrip, read_with_ethernet_components)
 {
-    std::string const filename = "/tmp/statusbar_pcapng_test_eth.pcapng";
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const filename = (scratch.path() / "statusbar_pcapng_test_eth.pcapng").string();
     std::remove(filename.c_str());
 
     std::vector<uint8_t> data;
@@ -1577,7 +1592,8 @@ TEST(pcapng_roundtrip, open_nonexistent_throws)
 
 TEST(pcapng_roundtrip, invalid_magic_throws)
 {
-    std::string const filename = "/tmp/statusbar_pcapng_test_invalid.pcapng";
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const filename = (scratch.path() / "statusbar_pcapng_test_invalid.pcapng").string();
     std::remove(filename.c_str());
 
     // Write a file with valid SHB block type but invalid byte order magic
@@ -1624,7 +1640,8 @@ TEST(pcapng_align_rt, runtime_coverage)
 
 TEST(pcap_writer_notimestamp, write_packet_span_no_ts)
 {
-    std::string const path = "/tmp/statusbar_pcap_notimestamp_span.pcap";
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const path = (scratch.path() / "statusbar_pcap_notimestamp_span.pcap").string();
     std::remove(path.c_str());
 
     // Build a minimal Ethernet frame (14-byte header + 4 bytes payload = 18 bytes)
@@ -1678,7 +1695,8 @@ TEST(pcap_writer_notimestamp, write_packet_span_no_ts)
 
 TEST(pcap_writer_notimestamp, write_packet_components_no_ts)
 {
-    std::string const path = "/tmp/statusbar_pcap_notimestamp_comp.pcap";
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const path = (scratch.path() / "statusbar_pcap_notimestamp_comp.pcap").string();
     std::remove(path.c_str());
 
     statusbar::ieee::Eui48 da{};
@@ -1717,7 +1735,8 @@ TEST(pcap_writer_notimestamp, write_packet_components_no_ts)
 
 TEST(pcap_writer_vector, write_packet_vector_no_ts)
 {
-    std::string const path = "/tmp/statusbar_pcap_vector_nots.pcap";
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const path = (scratch.path() / "statusbar_pcap_vector_nots.pcap").string();
     std::remove(path.c_str());
 
     Packet frame(18, 0);
@@ -1749,7 +1768,8 @@ TEST(pcap_writer_vector, write_packet_vector_no_ts)
 
 TEST(pcap_writer_vector, write_packet_vector_with_ts)
 {
-    std::string const path = "/tmp/statusbar_pcap_vector_ts.pcap";
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const path = (scratch.path() / "statusbar_pcap_vector_ts.pcap").string();
     std::remove(path.c_str());
 
     Packet frame(18, 0);
@@ -1780,7 +1800,8 @@ TEST(pcap_writer_vector, write_packet_vector_with_ts)
 
 TEST(pcap_writer_vector, write_packet_components_vector_no_ts)
 {
-    std::string const path = "/tmp/statusbar_pcap_comp_vector_nots.pcap";
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const path = (scratch.path() / "statusbar_pcap_comp_vector_nots.pcap").string();
     std::remove(path.c_str());
 
     statusbar::ieee::Eui48 da{};
@@ -1813,7 +1834,8 @@ TEST(pcap_writer_vector, write_packet_components_vector_no_ts)
 
 TEST(pcap_writer_vector, write_packet_components_vector_with_ts)
 {
-    std::string const path = "/tmp/statusbar_pcap_comp_vector_ts.pcap";
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const path = (scratch.path() / "statusbar_pcap_comp_vector_ts.pcap").string();
     std::remove(path.c_str());
 
     statusbar::ieee::Eui48 da{};
@@ -1889,7 +1911,8 @@ auto slurp(std::string const& path) -> std::vector<uint8_t>
 
 TEST(pcap_original_length, a_snapped_record_reports_the_wire_length)
 {
-    std::string const filename = "/tmp/statusbar_pcap_test_snapped.pcap";
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const filename = (scratch.path() / "statusbar_pcap_test_snapped.pcap").string();
     std::remove(filename.c_str());
     Packet const kept = ramp_frame(16);
 
@@ -1921,7 +1944,8 @@ TEST(pcap_original_length, a_snapped_record_reports_the_wire_length)
 
 TEST(pcap_original_length, a_complete_frame_reports_its_own_length)
 {
-    std::string const filename = "/tmp/statusbar_pcap_test_complete.pcap";
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const filename = (scratch.path() / "statusbar_pcap_test_complete.pcap").string();
     std::remove(filename.c_str());
     Packet const frame = ramp_frame(20);
 
@@ -1953,8 +1977,9 @@ TEST(pcap_original_length, matching_lengths_write_exactly_what_the_plain_overloa
 {
     // The plain overload routes through this one, so this asserts the
     // routing rather than hoping the two stay in step.
-    std::string const plain_path = "/tmp/statusbar_pcap_test_eq_plain.pcap";
-    std::string const explicit_path = "/tmp/statusbar_pcap_test_eq_explicit.pcap";
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const plain_path = (scratch.path() / "statusbar_pcap_test_eq_plain.pcap").string();
+    std::string const explicit_path = (scratch.path() / "statusbar_pcap_test_eq_explicit.pcap").string();
     std::remove(plain_path.c_str());
     std::remove(explicit_path.c_str());
     Packet const frame = ramp_frame(20);
@@ -1982,7 +2007,8 @@ TEST(pcap_original_length, matching_lengths_write_exactly_what_the_plain_overloa
 
 TEST(pcap_original_length, a_wire_length_below_the_capture_is_refused)
 {
-    std::string const filename = "/tmp/statusbar_pcap_test_bad_origlen.pcap";
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const filename = (scratch.path() / "statusbar_pcap_test_bad_origlen.pcap").string();
     std::remove(filename.c_str());
     Packet const kept = ramp_frame(16);
 
@@ -2018,7 +2044,8 @@ TEST(pcap_original_length, a_negative_wire_length_in_a_file_is_refused)
     // orig_len is a signed 32-bit field in the record header. We never write
     // a negative one; a file from elsewhere can carry one, and it must not
     // reach a caller as a four-billion-byte frame.
-    std::string const filename = "/tmp/statusbar_pcap_test_neg_origlen.pcap";
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const filename = (scratch.path() / "statusbar_pcap_test_neg_origlen.pcap").string();
     std::remove(filename.c_str());
 
     {
@@ -2060,7 +2087,8 @@ TEST(pcap_original_length, a_negative_wire_length_in_a_file_is_refused)
 
 TEST(pcapng_original_length, a_snapped_block_reports_the_wire_length)
 {
-    std::string const path = "/tmp/statusbar_pcapng_test_snapped.pcapng";
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const path = (scratch.path() / "statusbar_pcapng_test_snapped.pcapng").string();
     std::remove(path.c_str());
     Packet const kept = ramp_frame(16);
 
@@ -2091,8 +2119,9 @@ TEST(pcapng_original_length, a_snapped_block_reports_the_wire_length)
 
 TEST(pcapng_original_length, matching_lengths_write_exactly_what_the_plain_overload_writes)
 {
-    std::string const plain_path = "/tmp/statusbar_pcapng_test_eq_plain.pcapng";
-    std::string const explicit_path = "/tmp/statusbar_pcapng_test_eq_explicit.pcapng";
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const plain_path = (scratch.path() / "statusbar_pcapng_test_eq_plain.pcapng").string();
+    std::string const explicit_path = (scratch.path() / "statusbar_pcapng_test_eq_explicit.pcapng").string();
     std::remove(plain_path.c_str());
     std::remove(explicit_path.c_str());
     Packet const frame = ramp_frame(20);
@@ -2120,7 +2149,8 @@ TEST(pcapng_original_length, matching_lengths_write_exactly_what_the_plain_overl
 
 TEST(pcapng_original_length, a_wire_length_below_the_capture_is_refused)
 {
-    std::string const path = "/tmp/statusbar_pcapng_test_bad_origlen.pcapng";
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const path = (scratch.path() / "statusbar_pcapng_test_bad_origlen.pcapng").string();
     std::remove(path.c_str());
 
     auto wtr = PcapngFileWriter::open(path);
@@ -2139,7 +2169,8 @@ TEST(pcapng_original_length, a_simple_packet_block_reports_its_wire_length)
     // An SPB carries only the wire length -- the captured length is whatever
     // the block has room for. The reader already computed this number and
     // threw it away.
-    std::string const path = "/tmp/statusbar_pcapng_test_spb_origlen.pcapng";
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const path = (scratch.path() / "statusbar_pcapng_test_spb_origlen.pcapng").string();
     std::remove(path.c_str());
 
     std::vector<uint8_t> data;
@@ -2212,7 +2243,8 @@ TEST(pcapng_original_length, a_simple_packet_block_reports_its_wire_length)
 TEST(pcapng_original_length, the_two_argument_read_still_works_on_a_snapped_block)
 {
     // The nullptr path: a caller that does not care must not have to care.
-    std::string const path = "/tmp/statusbar_pcapng_test_snapped_nullptr.pcapng";
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const path = (scratch.path() / "statusbar_pcapng_test_snapped_nullptr.pcapng").string();
     std::remove(path.c_str());
 
     {
@@ -2254,7 +2286,8 @@ TEST(pcap_short_frame, a_fourteen_byte_frame_round_trips)
     // Exactly 14 bytes is a complete Ethernet header with an empty payload:
     // a frame, not a runt. The old `<= 14` guard destroyed it, and no test
     // covered the boundary.
-    std::string const filename = "/tmp/statusbar_pcap_test_exactly_14.pcap";
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const filename = (scratch.path() / "statusbar_pcap_test_exactly_14.pcap").string();
     std::remove(filename.c_str());
     Packet const frame = ramp_frame(14);
 
@@ -2285,7 +2318,8 @@ TEST(pcap_short_frame, a_fourteen_byte_frame_round_trips)
 
 TEST(pcap_short_frame, a_runt_frame_round_trips)
 {
-    std::string const filename = "/tmp/statusbar_pcap_test_runt.pcap";
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const filename = (scratch.path() / "statusbar_pcap_test_runt.pcap").string();
     std::remove(filename.c_str());
     Packet const runt = ramp_frame(10);
 
@@ -2318,7 +2352,8 @@ TEST(pcap_short_frame, a_runt_between_two_frames_displaces_neither)
     // The failure this replaces: the capture came back with two frames and
     // read as complete, so nothing said the middle one had been dropped.
     // This is what `write_too_small_ignored` used to assert as correct.
-    std::string const filename = "/tmp/statusbar_pcap_test_runt_middle.pcap";
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const filename = (scratch.path() / "statusbar_pcap_test_runt_middle.pcap").string();
     std::remove(filename.c_str());
     Packet const first = ramp_frame(15);
     Packet const runt = ramp_frame(10);
@@ -2363,7 +2398,8 @@ TEST(pcap_short_frame, a_runt_read_through_the_ethernet_overload_reports_no_addr
     // The reader answers with zeroed addresses and an empty payload rather
     // than refusing the record, so iteration continues; a caller that needs
     // to tell this apart from a frame of zeroes must use the raw overload.
-    std::string const filename = "/tmp/statusbar_pcap_test_runt_eth.pcap";
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const filename = (scratch.path() / "statusbar_pcap_test_runt_eth.pcap").string();
     std::remove(filename.c_str());
     Packet const runt = ramp_frame(10);
 
@@ -2405,7 +2441,8 @@ TEST(pcap_short_frame, an_empty_record_round_trips)
     // refuses, so an empty span has to go somewhere defined. It writes a
     // zero-length record, and the reader reads one back instead of
     // reporting file_read_failed on a zero-byte fread.
-    std::string const filename = "/tmp/statusbar_pcap_test_empty_record.pcap";
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const filename = (scratch.path() / "statusbar_pcap_test_empty_record.pcap").string();
     std::remove(filename.c_str());
 
     {
@@ -2440,7 +2477,8 @@ TEST(pcap_short_frame, an_empty_record_round_trips)
 
 TEST(pcapng_short_frame, a_fourteen_byte_frame_round_trips)
 {
-    std::string const path = "/tmp/statusbar_pcapng_test_exactly_14.pcapng";
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const path = (scratch.path() / "statusbar_pcapng_test_exactly_14.pcapng").string();
     std::remove(path.c_str());
     Packet const frame = ramp_frame(14);
 
@@ -2473,7 +2511,8 @@ TEST(pcapng_short_frame, a_runt_frame_round_trips_and_keeps_the_block_aligned)
     // 10 bytes pads to 12 in the block body. Getting that wrong does not
     // corrupt the runt itself -- it desynchronises everything after it, so
     // the frame that follows is the real assertion.
-    std::string const path = "/tmp/statusbar_pcapng_test_runt.pcapng";
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const path = (scratch.path() / "statusbar_pcapng_test_runt.pcapng").string();
     std::remove(path.c_str());
     Packet const runt = ramp_frame(10);
     Packet const after = ramp_frame(21);
@@ -2515,7 +2554,8 @@ TEST(pcapng_short_frame, a_runt_frame_round_trips_and_keeps_the_block_aligned)
 
 TEST(pcapng_writer, roundtrip_span)
 {
-    std::string const path = "/tmp/statusbar_pcapng_writer_span.pcapng";
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const path = (scratch.path() / "statusbar_pcapng_writer_span.pcapng").string();
     std::remove(path.c_str());
 
     std::array<uint8_t, 18> frame{
@@ -2567,7 +2607,8 @@ TEST(pcapng_writer, roundtrip_span)
 
 TEST(pcapng_writer, roundtrip_components)
 {
-    std::string const path = "/tmp/statusbar_pcapng_writer_comp.pcapng";
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const path = (scratch.path() / "statusbar_pcapng_writer_comp.pcapng").string();
     std::remove(path.c_str());
 
     statusbar::ieee::Eui48 da{};
@@ -2615,7 +2656,8 @@ TEST(pcapng_writer, roundtrip_components)
 
 TEST(pcapng_writer, padding_for_non_aligned_frame)
 {
-    std::string const path = "/tmp/statusbar_pcapng_writer_pad.pcapng";
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const path = (scratch.path() / "statusbar_pcapng_writer_pad.pcapng").string();
     std::remove(path.c_str());
 
     // 15-byte frame: captured_length not 4-aligned, must be padded
@@ -2661,7 +2703,8 @@ TEST(pcapng_writer, create_fails_for_unwritable_path)
 
 TEST(pcap_replay, yields_packets_with_synthetic_time)
 {
-    std::string const path = "/tmp/statusbar_pcap_replay_input.pcapng";
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const path = (scratch.path() / "statusbar_pcap_replay_input.pcapng").string();
     std::remove(path.c_str());
 
     // Build two frames 2.5 seconds apart in absolute time; the replay driver
@@ -2724,7 +2767,8 @@ TEST(pcap_replay, yields_packets_with_synthetic_time)
 
 TEST(pcap_replay, empty_capture_returns_false)
 {
-    std::string const path = "/tmp/statusbar_pcap_replay_empty.pcapng";
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const path = (scratch.path() / "statusbar_pcap_replay_empty.pcapng").string();
     std::remove(path.c_str());
     {
         auto wtr = PcapngFileWriter::open(path);
@@ -2752,7 +2796,8 @@ TEST(pcap_replay, missing_file_throws)
 
 TEST(pcap_replay, vlan_tagged_frames_expose_inner_ethertype_and_tag)
 {
-    std::string const path = "/tmp/statusbar_pcap_replay_vlan.pcapng";
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const path = (scratch.path() / "statusbar_pcap_replay_vlan.pcapng").string();
     std::remove(path.c_str());
 
     statusbar::ieee::Eui48 da{};
@@ -2805,7 +2850,8 @@ TEST(pcap_replay, vlan_tagged_frames_expose_inner_ethertype_and_tag)
 
 TEST(pcap_replay, for_each_stops_when_callback_returns_false)
 {
-    std::string const path = "/tmp/statusbar_pcap_replay_stop.pcapng";
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const path = (scratch.path() / "statusbar_pcap_replay_stop.pcapng").string();
     std::remove(path.c_str());
 
     statusbar::ieee::Eui48 da{};
@@ -2970,21 +3016,24 @@ TEST(pcapng_tsresol, a_nanosecond_count_since_the_epoch_converts_without_overflo
 TEST(pcapng_tsresol, a_nanosecond_capture_reads_as_microseconds)
 {
     uint64_t const t1 = 1'780'000'000'000'000'000ULL;  // ns, 2026-ish
+    statusbar::test::TempDir const scratch{"pcap-test"};
     uint64_t const offset =
-        second_packet_offset_us("/tmp/statusbar_pcapng_test_tsresol_ns.pcapng", uint8_t{9}, t1, t1 + 1'500'000'000ULL);
+        second_packet_offset_us((scratch.path() / "tsresol_ns.pcapng").string(), uint8_t{9}, t1, t1 + 1'500'000'000ULL);
     EXPECT_EQ(offset, 1'500'000U);  // 1.5 s, not 1500 s
 }
 
 TEST(pcapng_tsresol, a_power_of_two_resolution_is_honoured)
 {
+    statusbar::test::TempDir const scratch{"pcap-test"};
     uint64_t const offset =
-        second_packet_offset_us("/tmp/statusbar_pcapng_test_tsresol_pow2.pcapng", uint8_t{0x80U | 10U}, 0, 2048);
+        second_packet_offset_us((scratch.path() / "tsresol_pow2.pcapng").string(), uint8_t{0x80U | 10U}, 0, 2048);
     EXPECT_EQ(offset, 2'000'000U);
 }
 
 TEST(pcapng_tsresol, no_option_means_microseconds)
 {
-    uint64_t const offset = second_packet_offset_us("/tmp/statusbar_pcapng_test_tsresol_none.pcapng", std::nullopt, 0, 1500);
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    uint64_t const offset = second_packet_offset_us((scratch.path() / "tsresol_none.pcapng").string(), std::nullopt, 0, 1500);
     EXPECT_EQ(offset, 1500U);
 }
 

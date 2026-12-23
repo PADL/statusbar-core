@@ -5,6 +5,7 @@
 /// Config and args tests live in config_test.cpp and args_test.cpp
 
 #include "statusbar/test/test.hpp"
+#include "statusbar/test/test_temp_dir.hpp"
 #include "statusbar/toml/toml_error.hpp"
 #include "statusbar/toml/toml_parser.hpp"
 #include "statusbar/toml/toml_value.hpp"
@@ -1612,7 +1613,8 @@ TEST(toml_copy_assign, table_copy_assignment)
 TEST(toml_parser_file, parse_file_success)
 {
     // Write a valid TOML file
-    std::string const path = "/tmp/statusbar_toml_parse_test.toml";
+    statusbar::test::TempDir const scratch{"toml-test"};
+    std::string const path = (scratch.path() / "statusbar_toml_parse_test.toml").string();
     {
         std::ofstream out{path};
         out << "key = \"value\"\nnum = 42\n";
