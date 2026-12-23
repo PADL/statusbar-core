@@ -803,6 +803,49 @@ TEST(launch_stamper, with_restart_unclocked_a_frame_with_no_reading_is_never_tim
     EXPECT_EQ(untimed.untimed_unclocked(), std::uint64_t{1});
 }
 
+// Given the NIC's PHC, a frame with no reading on a NIC without send_untimed is stamped the untimed lead past it rather
+// than refused: counted untimed, ordered within the run, the order restarted once, and timed by the reading again after
+TEST(launch_stamper, with_the_phc_given_a_frame_with_no_reading_is_stamped_the_untimed_lead_past_it)
+{
+    constexpr std::uint64_t BACK = 200'000'000;
+    constexpr std::uint64_t LEAD = 125'000;
+    constexpr std::uint64_t PHC = T - BACK;
+    LaunchStamper stamper;
+    stamper.set_window({.untimed_lead_ns = LEAD, .restart_unclocked = true});
+    EXPECT_EQ(stamper.stamp(T + LEAD, T).time_ns, T + LEAD);
+    auto const first = stamper.stamp(T + (2 * LEAD), 0, PHC);
+    EXPECT_EQ(first.time_ns, PHC + LEAD);  // the PHC's time, not the order's: the run restarted it
+    EXPECT_TRUE(first.ordered);
+    EXPECT_FALSE(first.outside);
+    EXPECT_EQ(stamper.stamp(0, 0, PHC - 1'000).time_ns, PHC + LEAD);  // never before the last time in the run
+    EXPECT_EQ(stamper.untimed_unclocked(), std::uint64_t{2});
+    EXPECT_EQ(stamper.refused_unclocked(), std::uint64_t{0});
+    EXPECT_EQ(stamper.unclocked_runs(), std::uint64_t{1});
+    EXPECT_EQ(stamper.order().steps(), std::uint64_t{0});
+    EXPECT_EQ(stamper.stamp(PHC + (3 * LEAD), PHC + LEAD).time_ns, PHC + (3 * LEAD));  // a reading again: timed
+    EXPECT_EQ(stamper.order().launched_late(), std::uint64_t{0});
+}
+
+// The PHC changes nothing where it is not read: with send_untimed the frame still goes untimed, without
+// restart_unclocked (or with a reading) the order stamps as before, and without an untimed lead it is refused
+TEST(launch_stamper, the_phc_is_read_only_for_a_frame_with_no_reading_and_no_send_untimed)
+{
+    constexpr std::uint64_t PHC = T - 1'000'000;
+    LaunchStamper untimed;
+    untimed.set_window({.send_untimed = true, .untimed_lead_ns = 125'000, .restart_unclocked = true});
+    auto const sent = untimed.stamp(T, 0, PHC);
+    EXPECT_EQ(sent.time_ns, std::uint64_t{0});
+    EXPECT_FALSE(sent.ordered);
+    LaunchStamper held;
+    EXPECT_EQ(held.stamp(T + 125'000, T, PHC).time_ns, T + 125'000);
+    EXPECT_EQ(held.stamp(T + 250'000, 0, PHC).time_ns, T + 250'000);  // no restart_unclocked: as the order holds it
+    LaunchStamper refused;
+    refused.set_window({.restart_unclocked = true});
+    EXPECT_TRUE(refused.stamp(T, 0).outside);       // no PHC given: refused as before
+    EXPECT_TRUE(refused.stamp(T, 0, PHC).outside);  // no untimed lead: a time at the PHC is past at the fetch
+    EXPECT_EQ(refused.refused_unclocked(), std::uint64_t{2});
+}
+
 // A run with no reading forgets the frames held for the kick with the order: one timed from before the step is not
 // counted late by a reading on the stepped timescale after the run
 TEST(launch_stamper, a_run_with_no_reading_forgets_the_frames_held_for_the_kick)
