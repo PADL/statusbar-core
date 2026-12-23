@@ -116,6 +116,11 @@ assertion to pass.
 - `statusbar/test/test_seed.hpp` — `test::seed()`: the seed a test gives
   to code that draws random values, fixed unless `STATUSBAR_TEST_SEED`
   names another. See [SEEDED_RANDOM_MODULE.md](SEEDED_RANDOM_MODULE.md).
+- `statusbar/test/test_temp_dir.hpp` — `test::TempDir`: a directory of
+  the test's own, made by `mkdtemp()` and removed with its contents when
+  the object goes. A test that writes files keeps them in one, and never
+  under a fixed name in the temporary directory: ctest runs each test
+  twice at once, in its own binary and in the one that holds them all.
 
 ## Dependencies
 

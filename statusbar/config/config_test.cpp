@@ -7,6 +7,7 @@
 
 #include "statusbar/ieee/ieee.hpp"
 #include "statusbar/test/test.hpp"
+#include "statusbar/test/test_temp_dir.hpp"
 #include "statusbar/tsn/tsn.hpp"
 
 #include <array>
@@ -1522,8 +1523,8 @@ TEST(config_cli_default, loads_default_config_file)
     namespace fs = std::filesystem;
 
     // Set XDG_CONFIG_HOME to a temp dir and write a config file
-    auto tmp_dir = fs::temp_directory_path() / "statusbar_default_config_test";
-    fs::remove_all(tmp_dir);
+    statusbar::test::TempDir const scratch{"statusbar-default-config-test"};
+    auto const& tmp_dir = scratch.path();
     fs::create_directories(tmp_dir / "test-app");
 
     auto cfg_path = tmp_dir / "test-app" / "config.toml";
@@ -1547,16 +1548,13 @@ TEST(config_cli_default, loads_default_config_file)
 
     EXPECT_TRUE(status.has_value());
     EXPECT_EQ(port_val, 1234);
-
-    fs::remove_all(tmp_dir);
 }
 
 TEST(config_cli_default, missing_default_is_silent)
 {
     namespace fs = std::filesystem;
-    auto tmp_dir = fs::temp_directory_path() / "statusbar_default_missing_test";
-    fs::remove_all(tmp_dir);
-    fs::create_directories(tmp_dir);
+    statusbar::test::TempDir const scratch{"statusbar-default-missing-test"};
+    auto const& tmp_dir = scratch.path();
 
     EnvGuard const xdg{"XDG_CONFIG_HOME", tmp_dir.c_str()};
 
@@ -1571,15 +1569,13 @@ TEST(config_cli_default, missing_default_is_silent)
 
     EXPECT_TRUE(status.has_value());
     EXPECT_EQ(port_val, 8080);
-
-    fs::remove_all(tmp_dir);
 }
 
 TEST(config_cli_default, cli_overrides_default)
 {
     namespace fs = std::filesystem;
-    auto tmp_dir = fs::temp_directory_path() / "statusbar_default_override_test";
-    fs::remove_all(tmp_dir);
+    statusbar::test::TempDir const scratch{"statusbar-default-override-test"};
+    auto const& tmp_dir = scratch.path();
     fs::create_directories(tmp_dir / "test-app2");
 
     auto cfg_path = tmp_dir / "test-app2" / "config.toml";
@@ -1603,15 +1599,13 @@ TEST(config_cli_default, cli_overrides_default)
 
     EXPECT_TRUE(status.has_value());
     EXPECT_EQ(port_val, 5555);
-
-    fs::remove_all(tmp_dir);
 }
 
 TEST(config_cli_default, no_default_config_flag_skips_load)
 {
     namespace fs = std::filesystem;
-    auto tmp_dir = fs::temp_directory_path() / "statusbar_default_skip_test";
-    fs::remove_all(tmp_dir);
+    statusbar::test::TempDir const scratch{"statusbar-default-skip-test"};
+    auto const& tmp_dir = scratch.path();
     fs::create_directories(tmp_dir / "test-app3");
 
     auto cfg_path = tmp_dir / "test-app3" / "config.toml";
@@ -1635,8 +1629,6 @@ TEST(config_cli_default, no_default_config_flag_skips_load)
 
     EXPECT_TRUE(status.has_value());
     EXPECT_EQ(port_val, 8080);
-
-    fs::remove_all(tmp_dir);
 }
 
 TEST(config_cli_default, empty_program_name_skips_default)
