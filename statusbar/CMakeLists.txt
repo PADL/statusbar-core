@@ -57,6 +57,7 @@ endfunction()
 # Module subdirectories — dependency order.
 add_subdirectory(status)
 add_subdirectory(safe_arith)
+add_subdirectory(params)
 add_subdirectory(checksum)
 add_subdirectory(secure_random)
 add_subdirectory(seeded_random)
@@ -95,6 +96,7 @@ if(NOT STATUSBAR_AGGREGATE_BUILD)
     statusbar
     INTERFACE statusbar-status
               statusbar-safe_arith
+              statusbar-params
               statusbar-secure_random
               statusbar-seeded_random
               statusbar-fmt

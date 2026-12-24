@@ -78,6 +78,7 @@ STATUSBAR_SKIP_FUNCTIONAL_TESTS=1 ./local-build.sh
 | `logging` | Wait-free logging with formatting on another thread | [LOGGING_MODULE.md](docs/LOGGING_MODULE.md) |
 | `mem` | Allocator-aware `make_unique` and mapped files | [MEM_MODULE.md](docs/MEM_MODULE.md) |
 | `net` | Sockets, raw Ethernet, the reactor, launch time, netlink clients | [NET_MODULE.md](docs/NET_MODULE.md) |
+| `params` | `Required<T>`: a parameter struct member that has to be given | [PARAMS_MODULE.md](docs/PARAMS_MODULE.md) |
 | `pcap` | pcap and pcapng files, and replay | [PCAP_MODULE.md](docs/PCAP_MODULE.md) |
 | `realtime` | Typed clocks, realtime timers, memory locking | [REALTIME_MODULE.md](docs/REALTIME_MODULE.md) |
 | `safe_arith` | Overflow-checked integer arithmetic | [SAFE_ARITH_MODULE.md](docs/SAFE_ARITH_MODULE.md) |
