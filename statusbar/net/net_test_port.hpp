@@ -118,9 +118,14 @@ class TestPortContext
     /// The launch time of frame @p handle, started and not yet committed, as XdpContext's.
     [[nodiscard]] auto tx_set_launch_time(uint64_t handle, int64_t launch_time_ns) -> Status;
 
-    /// No-op flush (all TX is synchronous in TestPortContext).
+    /// No-op flush (all TX is synchronous in TestPortContext); refused as refuse_flushes_with_errno() says.
     [[nodiscard]] auto tx_flush() -> Status
     {
+        if (flush_refusal_ != 0) {
+            ++tx_flush_refusals_;
+            tx_flush_errno_ = flush_refusal_;
+            return success();  // as XdpContext answers a transient refusal
+        }
         ++tx_flushes_;
         return success();
     }
@@ -187,8 +192,15 @@ class TestPortContext
     /// there was not staged through a buffer of its own.
     [[nodiscard]] auto holds(std::span<uint8_t const> bytes) const noexcept -> bool;
 
-    /// tx_flush() calls since open().
+    /// tx_flush() calls since open() that handed the frames over (a refused one did not).
     [[nodiscard]] auto tx_flushes() const noexcept -> size_t { return tx_flushes_; }
+    /// tx_flush() calls since open() refused (refuse_flushes_with_errno()).
+    [[nodiscard]] auto tx_flush_refusals() const noexcept -> size_t { return tx_flush_refusals_; }
+    /// The last refused tx_flush()'s errno; 0 before any.
+    [[nodiscard]] auto tx_flush_errno() const noexcept -> int { return tx_flush_errno_; }
+    /// Refuse every later tx_flush() as the kernel refuses an AF_XDP kick with errno @p err, until called
+    /// with 0: it still succeeds and hands nothing over, as XdpContext::tx_flush() answers a transient refusal.
+    void refuse_flushes_with_errno(int const err) noexcept { flush_refusal_ = err; }
     /// begin_cycle() calls since open().
     [[nodiscard]] auto cycles_begun() const noexcept -> size_t { return cycles_begun_; }
     /// end_cycle() calls since open().
@@ -239,6 +251,9 @@ class TestPortContext
     bool refuse_commits_{false};
     NetError commit_refusal_{NetError::send_failed};
     size_t tx_flushes_{0};
+    size_t tx_flush_refusals_{0};
+    int tx_flush_errno_{0};
+    int flush_refusal_{0};  ///< refuse_flushes_with_errno()'s
     size_t cycles_begun_{0};
     size_t cycles_ended_{0};
     ieee::Eui48 hardware_address_{};
