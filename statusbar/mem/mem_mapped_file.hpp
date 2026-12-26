@@ -73,7 +73,8 @@ class MappedFile
 
     /// Open @p path read-only, relative to @p dir_fd (AT_FDCWD for the
     /// working directory, as openat(2)), map it, and close it. @p path must
-    /// fit a PATH_MAX buffer (name_too_long otherwise).
+    /// fit a PATH_MAX buffer (filename_too_long otherwise) and have no NUL
+    /// inside it (invalid_argument: the name would end there).
     [[nodiscard]] static auto open(int dir_fd, std::string_view path) -> StatusValue<MappedFile>;
 
     /// An unmapped file: valid() is false and bytes() is empty.

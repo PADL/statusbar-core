@@ -161,12 +161,26 @@ auto MappedFile::map(int const fd, MapOptions const& options) -> StatusValue<Map
 
 namespace {
 
+/// Whether path can go to openat(2) as a NUL-terminated name in a buffer of `capacity` chars: filename_too_long
+/// when it is empty or leaves no room for the NUL, invalid_argument when it has a NUL inside it, which would end
+/// the name there and open another file than the one named.
+[[nodiscard]] auto path_status(std::string_view const path, size_t const capacity) noexcept -> Status
+{
+    if (path.empty() || (path.size() >= capacity)) {
+        return failure(std::errc::filename_too_long);
+    }
+    if (path.find('\0') != std::string_view::npos) {
+        return failure(std::errc::invalid_argument);
+    }
+    return success();
+}
+
 /// openat(2) of path, read-only, with the name copied to a NUL-terminated buffer.
 [[nodiscard]] auto open_read_only(int const dir_fd, std::string_view const path) noexcept -> StatusValue<int>
 {
     std::array<char, PATH_MAX> name{};
-    if (path.empty() || (path.size() >= name.size())) {
-        return failure(std::errc::filename_too_long);
+    if (auto const usable = path_status(path, name.size()); !usable) {
+        return failure(usable.error());
     }
     std::memcpy(name.data(), path.data(), path.size());
     int const fd = ::openat(dir_fd, name.data(), O_RDONLY | O_CLOEXEC);

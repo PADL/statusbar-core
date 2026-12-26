@@ -14,11 +14,13 @@
 #include <array>
 #include <bit>
 #include <cerrno>
+#include <climits>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -132,6 +134,38 @@ TEST(mem_mapped_file, open_by_path_maps_and_keeps_no_descriptor)
     EXPECT_TRUE(mapped.has_value());
     EXPECT_EQ(mapped->size(), size_t{1000});
     EXPECT_EQ(mapped->bytes()[999], TempFile::byte_at(999));
+}
+
+TEST(mem_mapped_file, a_path_with_a_nul_inside_is_refused)
+{
+    TempFile const file{1000};  // the name up to the NUL is a file that opens
+    std::string hidden = file.path();
+    hidden.push_back('\0');
+    hidden += "/../../other";
+    auto mapped = MappedFile::open(AT_FDCWD, hidden);
+    EXPECT_FALSE(mapped.has_value());
+    EXPECT_EQ(mapped.error(), std::make_error_code(std::errc::invalid_argument));
+
+    std::string trailing = file.path();
+    trailing.push_back('\0');
+    auto at_the_end = MappedFile::open(AT_FDCWD, trailing);
+    EXPECT_FALSE(at_the_end.has_value());
+    EXPECT_EQ(at_the_end.error(), std::make_error_code(std::errc::invalid_argument));
+
+    auto only_a_nul = MappedFile::open(AT_FDCWD, std::string_view{"\0", 1});
+    EXPECT_FALSE(only_a_nul.has_value());
+    EXPECT_EQ(only_a_nul.error(), std::make_error_code(std::errc::invalid_argument));
+}
+
+TEST(mem_mapped_file, a_path_that_leaves_no_room_for_the_nul_is_too_long)
+{
+    auto longest = MappedFile::open(AT_FDCWD, std::string(PATH_MAX - 1, 'a'));
+    EXPECT_FALSE(longest.has_value());
+    EXPECT_EQ(longest.error().category() == std::system_category(), true);  // it reached openat(2), which refused it
+
+    auto too_long = MappedFile::open(AT_FDCWD, std::string(PATH_MAX, 'a'));
+    EXPECT_FALSE(too_long.has_value());
+    EXPECT_EQ(too_long.error(), std::make_error_code(std::errc::filename_too_long));
 }
 
 TEST(mem_mapped_file, an_empty_file_is_a_valid_empty_mapping)
