@@ -282,6 +282,26 @@ class MmapContext
   private:
     void swap(MmapContext& other) noexcept;
 
+    /// open()'s work on the new socket, from the interface's details to the bind: the first refusal, with the
+    /// socket and anything mapped left for open() to close.
+    [[nodiscard]] auto configure(MmapConfig const& config) -> Status;
+
+    /// The interface's index, hardware address and transmit limit, asked of the socket.
+    [[nodiscard]] auto query_interface(std::string_view interface_name) -> Status;
+
+    /// query_interface()'s second half: the hardware address and the MTU of the interface @p ifr names.
+    [[nodiscard]] auto read_link_properties(ifreq& ifr) -> Status;
+
+    /// Ask the kernel for the RX ring and then the TX ring, each sized for the queue @p config asks for.
+    [[nodiscard]] auto request_rings(MmapConfig const& config) -> Status;
+
+    /// Map both rings as one region and take it as this context's ring memory.
+    [[nodiscard]] auto map_rings() -> Status;
+
+    /// map_rings()'s second half: the mapped region kept out of any child process and made resident, and the
+    /// two ring pointers set into it.
+    void adopt_ring_memory() noexcept;
+
     /// tx_start()'s second half: the slot at @p hdr, found available, becomes the one in use and the ring's
     /// index moves on.
     [[nodiscard]] auto take_tx_slot(tpacket2_hdr* hdr) -> EthernetTxSlot;

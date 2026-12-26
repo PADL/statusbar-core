@@ -86,6 +86,109 @@ void store_status(tpacket2_hdr* hdr, uint32_t const status) noexcept
     std::atomic_ref<__u32>{hdr->tp_status}.store(status, std::memory_order_release);
 }
 
+/// An interface request that names @p interface_name, cut to the length an
+/// interface name may have.
+[[nodiscard]] auto interface_request(std::string_view const interface_name) -> struct ifreq
+{
+    struct ifreq ifr{};
+    auto const name_len = interface_name.size() < IFNAMSIZ ? interface_name.size() : IFNAMSIZ - 1;
+    span_copy(ifname_bytes(ifr).first(name_len), make_const_span(interface_name).first(name_len));
+    ifr.ifr_name[name_len] = '\0';
+    return ifr;
+}
+
+/// Put @p fd in non-blocking mode.
+[[nodiscard]] auto
+make_nonblocking(int const fd) -> Status
+{
+    int const flags = ::fcntl(fd, F_GETFL, 0);
+    if ((flags < 0) || (::fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0)) {
+        return failure(MmapError::set_nonblocking_failed);
+    }
+    return success();
+}
+
+/// Set the socket priority of @p fd where one above zero is asked for.
+[[nodiscard]] auto set_priority(int const fd, uint32_t const priority) -> Status
+{
+    if (priority > 0) {
+        int prio = static_cast<int>(priority);
+        if (::setsockopt(fd, SOL_SOCKET, SO_PRIORITY, &prio, sizeof(prio)) < 0) {
+            return failure(MmapError::set_priority_failed);
+        }
+    }
+    return success();
+}
+
+/// Ask for TPACKET_V2 on @p fd and, where the kernel has the option, for
+/// its frames to go past the qdisc.
+[[nodiscard]] auto set_packet_options(int const fd) -> Status
+{
+    // Set TPACKET_V2
+    int version = TPACKET_V2;
+    if (::setsockopt(fd, SOL_PACKET, PACKET_VERSION, &version, sizeof(version)) < 0) {
+        return failure(MmapError::set_packet_version_failed);
+    }
+
+    // Bypass qdisc for lower TX latency (packets go directly to driver)
+    int const bypass = 1;
+    if (::setsockopt(fd, SOL_PACKET, PACKET_QDISC_BYPASS, &bypass, sizeof(bypass)) < 0) {
+        // Non-fatal: older kernels may not support this option
+    }
+    return success();
+}
+
+/// The options a socket is given before its rings are asked for:
+/// non-blocking mode, the priority, then the packet options.
+[[nodiscard]] auto set_socket_options(int const fd, uint32_t const priority) -> Status
+{
+    if (auto const status = make_nonblocking(fd); !status) {
+        return status;
+    }
+    if (auto const status = set_priority(fd, priority); !status) {
+        return status;
+    }
+    return set_packet_options(fd);
+}
+
+/// The request for a ring of whole blocks, at the runtime page size, that
+/// holds at least @p queue_size frames.
+[[nodiscard]] auto ring_request(size_t const queue_size) noexcept -> tpacket_req
+{
+    size_t const frames_per_block = get_frames_per_block();
+    size_t const blocks = (queue_size + frames_per_block - 1) / frames_per_block;
+    return tpacket_req{
+        .tp_block_size = static_cast<unsigned int>(get_mmap_block_size()),
+        .tp_block_nr = static_cast<unsigned int>(blocks),
+        .tp_frame_size = MMAP_FRAME_SIZE,
+        .tp_frame_nr = static_cast<unsigned int>(blocks * frames_per_block),
+    };
+}
+
+/// Read one byte in every 4096 of the @p size bytes at @p memory, so that
+/// each page of that size or larger is resident afterwards.
+void touch_each_page(void* const memory, size_t const size) noexcept
+{
+    uint8_t volatile* p = static_cast<uint8_t volatile*>(memory);
+    for (size_t i = 0; i < size; i += 4096) {
+        (void)p[i];  // Read to fault in page
+    }
+}
+
+/// Bind @p fd to the interface @p if_index for @p ethertype, or for every
+/// protocol when that is 0.
+[[nodiscard]] auto bind_to_interface(int const fd, unsigned int const if_index, uint16_t const ethertype) -> Status
+{
+    struct sockaddr_ll addr{};
+    addr.sll_family = AF_PACKET;
+    addr.sll_protocol = htons(ethertype != 0 ? ethertype : ETH_P_ALL);
+    addr.sll_ifindex = static_cast<int>(if_index);
+    if (::bind(fd, sockaddr_cast(addr), sizeof(addr)) < 0) {
+        return failure(MmapError::bind_failed);
+    }
+    return success();
+}
+
 }  // namespace
 
 void MmapContext::swap(MmapContext& other) noexcept
@@ -107,7 +210,7 @@ void MmapContext::swap(MmapContext& other) noexcept
 }
 
 auto MmapContext::open(MmapConfig const& config) -> Status
-{  // NOLINT(statusbar-block-statements) a long block that waits for a split
+{
     // Close any existing context
     close();
 
@@ -118,22 +221,45 @@ auto MmapContext::open(MmapConfig const& config) -> Status
     if (fd_ < 0) {
         return failure(MmapError::socket_creation_failed);
     }
-
-    // Get interface index
-    struct ifreq ifr{};
-    auto const name_len = config.interface_name.size() < IFNAMSIZ ? config.interface_name.size() : IFNAMSIZ - 1;
-    span_copy(ifname_bytes(ifr).first(name_len), make_const_span(config.interface_name).first(name_len));
-    ifr.ifr_name[name_len] = '\0';
-
-    if (::ioctl(fd_, SIOCGIFINDEX, &ifr) < 0) {
+    if (auto const status = configure(config); !status) {
         close();
+        return status;
+    }
+    return success();
+}
+
+auto MmapContext::configure(MmapConfig const& config) -> Status
+{
+    if (auto const status = query_interface(config.interface_name); !status) {
+        return status;
+    }
+    if (auto const status = set_socket_options(fd_, config.priority); !status) {
+        return status;
+    }
+    if (auto const status = request_rings(config); !status) {
+        return status;
+    }
+    if (auto const status = map_rings(); !status) {
+        return status;
+    }
+    return bind_to_interface(fd_, if_index_, config.ethertype);
+}
+
+auto MmapContext::query_interface(std::string_view const interface_name) -> Status
+{
+    // Get interface index
+    struct ifreq ifr = interface_request(interface_name);
+    if (::ioctl(fd_, SIOCGIFINDEX, &ifr) < 0) {
         return failure(MmapError::interface_not_found);
     }
     if_index_ = static_cast<unsigned int>(ifr.ifr_ifindex);
+    return read_link_properties(ifr);
+}
 
+auto MmapContext::read_link_properties(ifreq& ifr) -> Status
+{
     // Get hardware address
     if (::ioctl(fd_, SIOCGIFHWADDR, &ifr) < 0) {
-        close();
         return failure(MmapError::get_hwaddr_failed);
     }
     span_copy(hardware_address_.value, hwaddr_bytes(ifr));
@@ -142,73 +268,40 @@ auto MmapContext::open(MmapConfig const& config) -> Status
     // A device that will not say keeps the slot's own limit.
     max_tx_frame_length_ =
         ::ioctl(fd_, SIOCGIFMTU, &ifr) == 0 ? mmap_max_tx_frame_length(static_cast<size_t>(ifr.ifr_mtu)) : MMAP_MAX_FRAME_LENGTH;
+    return success();
+}
 
-    // Set non-blocking mode
-    int const flags = ::fcntl(fd_, F_GETFL, 0);
-    if ((flags < 0) || (::fcntl(fd_, F_SETFL, flags | O_NONBLOCK) < 0)) {
-        close();
-        return failure(MmapError::set_nonblocking_failed);
-    }
-
-    // Set socket priority if requested
-    if (config.priority > 0) {
-        int prio = static_cast<int>(config.priority);
-        if (::setsockopt(fd_, SOL_SOCKET, SO_PRIORITY, &prio, sizeof(prio)) < 0) {
-            close();
-            return failure(MmapError::set_priority_failed);
-        }
-    }
-
-    // Set TPACKET_V2
-    int version = TPACKET_V2;
-    if (::setsockopt(fd_, SOL_PACKET, PACKET_VERSION, &version, sizeof(version)) < 0) {
-        close();
-        return failure(MmapError::set_packet_version_failed);
-    }
-
-    // Bypass qdisc for lower TX latency (packets go directly to driver)
-    int const bypass = 1;
-    if (::setsockopt(fd_, SOL_PACKET, PACKET_QDISC_BYPASS, &bypass, sizeof(bypass)) < 0) {
-        // Non-fatal: older kernels may not support this option
-    }
-
-    // Calculate ring buffer parameters using runtime page size
-    size_t const block_size = get_mmap_block_size();
-    size_t const frames_per_block = get_frames_per_block();
-    size_t const rx_blocks = (config.rx_queue_size + frames_per_block - 1) / frames_per_block;
-    size_t const tx_blocks = (config.tx_queue_size + frames_per_block - 1) / frames_per_block;
-
+auto MmapContext::request_rings(MmapConfig const& config) -> Status
+{
     // Setup RX ring
-    rx_req_.tp_block_size = static_cast<unsigned int>(block_size);
-    rx_req_.tp_block_nr = static_cast<unsigned int>(rx_blocks);
-    rx_req_.tp_frame_size = MMAP_FRAME_SIZE;
-    rx_req_.tp_frame_nr = static_cast<unsigned int>(rx_blocks * frames_per_block);
-
+    rx_req_ = ring_request(config.rx_queue_size);
     if (::setsockopt(fd_, SOL_PACKET, PACKET_RX_RING, &rx_req_, sizeof(rx_req_)) < 0) {
-        close();
         return failure(MmapError::allocate_ring_failed);
     }
 
     // Setup TX ring
-    tx_req_.tp_block_size = static_cast<unsigned int>(block_size);
-    tx_req_.tp_block_nr = static_cast<unsigned int>(tx_blocks);
-    tx_req_.tp_frame_size = MMAP_FRAME_SIZE;
-    tx_req_.tp_frame_nr = static_cast<unsigned int>(tx_blocks * frames_per_block);
-
+    tx_req_ = ring_request(config.tx_queue_size);
     if (::setsockopt(fd_, SOL_PACKET, PACKET_TX_RING, &tx_req_, sizeof(tx_req_)) < 0) {
-        close();
         return failure(MmapError::allocate_ring_failed);
     }
+    return success();
+}
 
+auto MmapContext::map_rings() -> Status
+{
     // Memory map both rings
     ring_memory_size_ = (rx_req_.tp_block_size * rx_req_.tp_block_nr) + (tx_req_.tp_block_size * tx_req_.tp_block_nr);
     ring_memory_ = ::mmap(nullptr, ring_memory_size_, PROT_READ | PROT_WRITE, MAP_SHARED, fd_, 0);
     if (ring_memory_ == MAP_FAILED) {
         ring_memory_ = nullptr;
-        close();
         return failure(MmapError::mmap_failed);
     }
+    adopt_ring_memory();
+    return success();
+}
 
+void MmapContext::adopt_ring_memory() noexcept
+{
     // Prevent copy-on-write issues on fork
     (void)::madvise(ring_memory_, ring_memory_size_, MADV_DONTFORK);
 
@@ -217,29 +310,11 @@ auto MmapContext::open(MmapConfig const& config) -> Status
 
     // Prefault all ring buffer pages by touching each page
     // This ensures pages are resident before realtime operation begins
-    {
-        uint8_t volatile* p = static_cast<uint8_t volatile*>(ring_memory_);
-        for (size_t i = 0; i < ring_memory_size_; i += 4096) {
-            (void)p[i];  // Read to fault in page
-        }
-    }
+    touch_each_page(ring_memory_, ring_memory_size_);
 
     // Set ring pointers (RX ring is first, TX ring follows)
     rx_ring_ = ring_memory_;
     tx_ring_ = static_cast<uint8_t*>(ring_memory_) + (static_cast<size_t>(rx_req_.tp_block_size) * rx_req_.tp_block_nr);
-
-    // Bind to the interface
-    struct sockaddr_ll addr{};
-    addr.sll_family = AF_PACKET;
-    addr.sll_protocol = htons(config.ethertype != 0 ? config.ethertype : ETH_P_ALL);
-    addr.sll_ifindex = static_cast<int>(if_index_);
-
-    if (::bind(fd_, sockaddr_cast(addr), sizeof(addr)) < 0) {
-        close();
-        return failure(MmapError::bind_failed);
-    }
-
-    return success();
 }
 
 auto MmapContext::close() noexcept -> void
