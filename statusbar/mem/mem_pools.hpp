@@ -198,7 +198,8 @@ class Pools final : public std::pmr::memory_resource
     /// Whether every class is valid and they are in ascending order of size.
     [[nodiscard]] auto valid() const noexcept -> bool;
     /// A block of at least @p size bytes at @p alignment from the smallest
-    /// class that has one free; null, counted, when none has.
+    /// class that has one free; null, counted, when none has, or when
+    /// @p alignment is not a power of two.
     [[nodiscard]] auto try_allocate(size_t size, size_t alignment = alignof(std::max_align_t)) noexcept -> uint8_t*;
     /// @p p given back to its class.
     [[nodiscard]] auto release(void const* p) noexcept -> Status;
@@ -277,8 +278,14 @@ class [[nodiscard]] PoolBlock
   public:
     PoolBlock() noexcept = default;
 
-    /// @p size bytes in a block of @p pools; empty when none is free.
-    [[nodiscard]] static auto allocate(Pools& pools, size_t size) noexcept -> PoolBlock;
+    /// @p size bytes in a block of @p pools that starts on an @p alignment
+    /// boundary: 16 for NEON or SSE, 32 for AVX, 64 for AVX-512 or a cache
+    /// line. Only a class made with at least that alignment can give one,
+    /// so the block may come from a larger class than @p size needs. Empty
+    /// when no such class has a block free, or when @p alignment is not a
+    /// power of two.
+    [[nodiscard]] static auto allocate(Pools& pools, size_t size, std::align_val_t alignment = std::align_val_t{1}) noexcept
+        -> PoolBlock;
 
     [[nodiscard]] explicit operator bool() const noexcept { return bytes_ != nullptr; }
 

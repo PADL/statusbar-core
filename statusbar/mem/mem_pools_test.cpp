@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory_resource>
+#include <new>
 #include <set>
 #include <span>
 #include <type_traits>
@@ -391,6 +392,74 @@ TEST(mem_pools, an_alignment_no_class_has_fails)
     Pools pools{list};
     EXPECT_EQ(pools.try_allocate(64, 64), nullptr);
     EXPECT_NE(pools.try_allocate(64, 16), nullptr);
+}
+
+TEST(mem_pools, an_alignment_that_is_not_a_power_of_two_fails)
+{
+    PoolClassStorage<256, 2, 64> storage;
+    PoolClass c = storage.pool_class();
+    std::array<PoolClass*, 1> list{&c};
+    Pools pools{list};
+    EXPECT_EQ(pools.try_allocate(64, 24), nullptr);  // a 64-aligned block is not on a multiple of 24
+    EXPECT_EQ(pools.try_allocate(64, 0), nullptr);
+    EXPECT_EQ(pools.counters().failures.load(), 2U);
+    EXPECT_EQ(c.in_use(), 0U);
+    EXPECT_NE(pools.try_allocate(64, 1), nullptr);
+}
+
+/// A small class at the default alignment and a larger one on cache lines.
+struct TwoAlignments
+{
+    PoolClassStorage<64, 4, 16> small_storage;
+    PoolClassStorage<256, 2, 64> wide_storage;
+    PoolClass small = small_storage.pool_class();
+    PoolClass wide = wide_storage.pool_class();
+    std::array<PoolClass*, 2> list{&small, &wide};
+    Pools pools{list};
+};
+
+TEST(mem_pools, a_block_asked_for_at_an_alignment_starts_on_it)
+{
+    TwoAlignments t;
+    PoolBlock const plain = PoolBlock::allocate(t.pools, 60);
+    EXPECT_TRUE(plain);
+    EXPECT_EQ(t.small.in_use(), 1U);  // the smallest class that fits: no alignment asked for
+
+    PoolBlock const lined = PoolBlock::allocate(t.pools, 60, std::align_val_t{64});
+    EXPECT_TRUE(lined);
+    EXPECT_EQ(lined.size(), 60U);
+    EXPECT_EQ(address_of(lined.bytes().data()) % 64, 0U);
+    EXPECT_EQ(t.wide.in_use(), 1U);  // the small class fits 60 bytes but is only 16-aligned
+    EXPECT_EQ(t.wide.counters().spills.load(), 0U);
+
+    PoolBlock const vector = PoolBlock::allocate(t.pools, 60, std::align_val_t{16});
+    EXPECT_TRUE(vector);
+    EXPECT_EQ(address_of(vector.bytes().data()) % 16, 0U);
+    EXPECT_EQ(t.small.in_use(), 2U);
+}
+
+TEST(mem_pools, a_block_at_an_alignment_no_class_has_is_empty)
+{
+    TwoAlignments t;
+    PoolBlock const page = PoolBlock::allocate(t.pools, 60, std::align_val_t{4096});
+    EXPECT_FALSE(page);
+    EXPECT_EQ(page.size(), 0U);
+    PoolBlock const odd = PoolBlock::allocate(t.pools, 60, std::align_val_t{24});
+    EXPECT_FALSE(odd);
+    EXPECT_EQ(t.pools.counters().failures.load(), 2U);
+    EXPECT_EQ(t.small.in_use() + t.wide.in_use(), 0U);
+}
+
+TEST(mem_pools, aligned_blocks_run_out_when_their_classes_do)
+{
+    TwoAlignments t;
+    PoolBlock const first = PoolBlock::allocate(t.pools, 60, std::align_val_t{64});
+    PoolBlock const second = PoolBlock::allocate(t.pools, 60, std::align_val_t{64});
+    PoolBlock const third = PoolBlock::allocate(t.pools, 60, std::align_val_t{64});
+    EXPECT_TRUE(first);
+    EXPECT_TRUE(second);
+    EXPECT_FALSE(third);              // the wide class has two blocks
+    EXPECT_EQ(t.small.in_use(), 0U);  // and the small class is never used for them
 }
 
 }  // namespace

@@ -187,6 +187,10 @@ auto Pools::valid() const noexcept -> bool
 
 auto Pools::try_allocate(size_t const size, size_t const alignment) noexcept -> uint8_t*
 {
+    if (!std::has_single_bit(alignment)) {
+        counters_.failures.add();
+        return nullptr;
+    }
     bool spill = false;
     for (PoolClass* const c : classes_) {
         if ((c->block_size() < size) || (c->alignment() < alignment)) {
@@ -245,9 +249,9 @@ PoolBlock::PoolBlock(Pools& pools, uint8_t* const bytes, size_t const size) noex
     , size_{size}
 {}
 
-auto PoolBlock::allocate(Pools& pools, size_t const size) noexcept -> PoolBlock
+auto PoolBlock::allocate(Pools& pools, size_t const size, std::align_val_t const alignment) noexcept -> PoolBlock
 {
-    uint8_t* const bytes = pools.try_allocate(size, 1);
+    uint8_t* const bytes = pools.try_allocate(size, static_cast<size_t>(alignment));
     if (bytes == nullptr) {
         return {};
     }

@@ -95,7 +95,8 @@ holds, whose first write after each writeback faults).
   `counters()` (`PoolsCounters`: failures, foreign).
 - `PoolDeleter<T>`, `PoolPtr<T>`, `pool_make_unique<T>()` — a `T` in a block.
 - `PoolBlock` — a frame's bytes in a block: `allocate()`, `bytes()`,
-  `size()` (as asked for, not the block's own), `is_from()`.
+  `size()` (as asked for, not the block's own), `is_from()`. `allocate()`
+  takes an optional `std::align_val_t`.
 
 ## Quick example
 
@@ -189,6 +190,16 @@ std::span<uint8_t const> const bytes = mapped->bytes();
   out spills upwards, so the large classes are the reserve.
 - **Order.** The classes are listed smallest first; `valid()` checks it.
   A pmr request for more alignment than a class has skips that class.
+- **Alignment.** Each class has one alignment, the third argument of
+  `PoolClassStorage` (by default `alignof(std::max_align_t)`), and every
+  block of it starts on that boundary. Bytes for NEON or SSE need 16, AVX
+  32, AVX-512 or a cache line 64: make a class with that alignment and ask
+  for it, `PoolBlock::allocate(pools, size, std::align_val_t{64})`.
+  `pool_make_unique<T>()` asks for `alignof(T)` by itself. A request skips
+  the classes with less alignment, so it may take a larger block than its
+  size needs, and it is empty when no class has that alignment. An
+  alignment that is not a power of two is refused. A `PoolBlock` asked for
+  without an alignment has whatever its class has.
 - **One owner.** `Pools::try_allocate()` and `release()` are the raw
   allocator under the owning types. Code that passes frames or objects on
   uses `PoolBlock` and `PoolPtr`, which call them once each.
