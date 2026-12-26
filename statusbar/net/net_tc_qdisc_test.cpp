@@ -1077,6 +1077,46 @@ TEST(tc_recorder, is_usable_through_the_tccontrol_interface)
     EXPECT_TRUE(control.last_message().empty());
 }
 
+// A root under another handle is foreign; the kernel's own (handle 0) and one under our major are not.
+TEST(tc_qdisc, only_a_root_under_another_handle_is_foreign)
+{
+    tc::QdiscInfo root{.ifindex = IFINDEX, .handle = 0, .parent = tc::ROOT};
+    EXPECT_FALSE(tc::is_foreign_root(root, 0x9000));
+    root.handle = tc::make_handle(0x9000, 0);
+    EXPECT_FALSE(tc::is_foreign_root(root, 0x9000));
+    root.handle = tc::make_handle(0x8001, 0);
+    EXPECT_TRUE(tc::is_foreign_root(root, 0x9000));
+}
+
+// An mqprio is laid again with the layout read, a kind that works with its defaults by name; a taprio, a
+// classful root, an mqprio read without its layout and a root of no kind are refused without a request.
+TEST(tc_qdisc, a_foreign_root_is_laid_again_only_from_what_was_read)
+{
+    tc::TcRecorder recorder;
+    tc::QdiscInfo root{.ifindex = IFINDEX, .handle = tc::make_handle(0x8001, 0), .parent = tc::ROOT};
+    root.kind = {'f', 'q', '_', 'c', 'o', 'd', 'e', 'l', '\0'};
+    EXPECT_TRUE(tc::lay_foreign_root(recorder, IFINDEX, root).has_value());
+    root.kind = {'m', 'q', 'p', 'r', 'i', 'o', '\0'};
+    root.has_mqprio_params = true;
+    root.mqprio = sample_mqprio();
+    EXPECT_TRUE(tc::lay_foreign_root(recorder, IFINDEX, root).has_value());
+    root.has_mqprio_params = false;
+    EXPECT_EQ(tc::lay_foreign_root(recorder, IFINDEX, root).error(), std::make_error_code(std::errc::not_supported));
+    root.kind = {'t', 'a', 'p', 'r', 'i', 'o', '\0'};
+    EXPECT_FALSE(tc::lay_foreign_root(recorder, IFINDEX, root).has_value());
+    root.kind = {};
+    EXPECT_FALSE(tc::lay_foreign_root(recorder, IFINDEX, root).has_value());
+    root.kind = {'d', 'r', 'r', '\0'};  // classful: its classes and filters are not read
+    EXPECT_FALSE(tc::lay_foreign_root(recorder, IFINDEX, root).has_value());
+    auto const requests = recorder.requests();
+    EXPECT_EQ(requests.size(), 2u);
+    EXPECT_TRUE(requests[0].operation == tc::TcRecorder::Operation::replace_kind);
+    EXPECT_EQ(requests[0].kind, "fq_codel");
+    EXPECT_EQ(requests[0].parent, tc::ROOT);
+    EXPECT_TRUE(requests[1].operation == tc::TcRecorder::Operation::replace_mqprio);
+    EXPECT_TRUE(requests[1].mqprio == sample_mqprio());
+}
+
 // ---------------------------------------------------------------------------
 // etf
 // ---------------------------------------------------------------------------
