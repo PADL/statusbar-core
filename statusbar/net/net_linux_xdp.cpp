@@ -836,34 +836,56 @@ void detail::UmemRegion::close() noexcept
     free_list_ = {};
 }
 
+namespace {
+
+/// The three maps the filter program declares, as found in a loaded object.
+struct FilterMaps
+{
+    struct bpf_map* rules;
+    struct bpf_map* xsk;
+    struct bpf_map* dev;
+};
+
+/// The filter program's maps in @p obj, or nothing when one of them is not
+/// there.
+[[nodiscard]] auto find_filter_maps(struct bpf_object* const obj) -> std::optional<FilterMaps>
+{
+    FilterMaps const maps{
+        .rules = bpf_object__find_map_by_name(obj, "rules_map"),
+        .xsk = bpf_object__find_map_by_name(obj, "xsk_map"),
+        .dev = bpf_object__find_map_by_name(obj, "devmap"),
+    };
+    auto are_xdp_maps_valid = [](bpf_map* rm, bpf_map* xsk, bpf_map* dev) -> bool {
+        return (rm != nullptr) && (xsk != nullptr) && (dev != nullptr);
+    };
+    if (!are_xdp_maps_valid(maps.rules, maps.xsk, maps.dev)) {
+        return std::nullopt;
+    }
+    return maps;
+}
+
+}  // namespace
+
 auto detail::BpfState::load(std::span<CompiledRule<32> const> rules, XdpAction default_action) -> Status
-{  // NOLINT(statusbar-block-statements) a long block that waits for a split
+{
     close();
     default_action_ = default_action;
 
     if (xdp_filter_bpf_o_len == 0) {
         return failure(XdpError::invalid_bpf_program);
     }
+    return load_filter_object(rules);
+}
 
+auto detail::BpfState::load_filter_object(std::span<CompiledRule<32> const> const rules) -> Status
+{
     BpfObject obj;
     if (auto status = obj.open_and_load(xdp_filter_bpf_o, xdp_filter_bpf_o_len); !status) {
         return status;
     }
-
-    struct bpf_map* rules_map = bpf_object__find_map_by_name(obj.get(), "rules_map");
-    struct bpf_map* xsk_map = bpf_object__find_map_by_name(obj.get(), "xsk_map");
-    struct bpf_map* devmap = bpf_object__find_map_by_name(obj.get(), "devmap");
-
-    auto are_xdp_maps_valid = [](bpf_map* rm, bpf_map* xsk, bpf_map* dev) -> bool {
-        return (rm != nullptr) && (xsk != nullptr) && (dev != nullptr);
-    };
-    if (!are_xdp_maps_valid(rules_map, xsk_map, devmap)) {
-        return failure(XdpError::bpf_load_failed);
+    if (auto status = take_maps(obj); !status) {
+        return status;
     }
-
-    rules_map_fd_ = bpf_map__fd(rules_map);
-    xsk_map_fd_ = bpf_map__fd(xsk_map);
-    devmap_fd_ = bpf_map__fd(devmap);
 
     // The loaded BPF object starts with all rule slots zero-initialized
     // (array map default), so any pre-existing stale entries from the
@@ -873,7 +895,23 @@ auto detail::BpfState::load(std::span<CompiledRule<32> const> rules, XdpAction d
     if (auto status = install_tcam_rules(rules); !status) {
         return status;
     }
+    return take_program(std::move(obj));
+}
 
+auto detail::BpfState::take_maps(BpfObject const& obj) -> Status
+{
+    auto const maps = find_filter_maps(obj.get());
+    if (!maps) {
+        return failure(XdpError::bpf_load_failed);
+    }
+    rules_map_fd_ = bpf_map__fd(maps->rules);
+    xsk_map_fd_ = bpf_map__fd(maps->xsk);
+    devmap_fd_ = bpf_map__fd(maps->dev);
+    return success();
+}
+
+auto detail::BpfState::take_program(BpfObject&& obj) -> Status
+{
     struct bpf_program* prog = bpf_object__find_program_by_name(obj.get(), XDP_PROGRAM_NAME);
     if (prog == nullptr) {
         return failure(XdpError::bpf_load_failed);

@@ -1681,6 +1681,14 @@ class BpfState
     [[nodiscard]] auto program_id() const noexcept -> uint32_t { return program_id_; }
 
   private:
+    /// load()'s work once the embedded program is known to be there: a fresh object loaded, its maps taken,
+    /// @p rules installed and its program taken. A refusal leaves whatever was taken before it in place.
+    [[nodiscard]] auto load_filter_object(std::span<CompiledRule<32> const> rules) -> Status;
+    /// The descriptors of the three maps the loaded @p obj declares; a refusal when one of the maps is missing.
+    [[nodiscard]] auto take_maps(BpfObject const& obj) -> Status;
+    /// The filter program's descriptor and kernel id out of @p obj, and then @p obj itself. A refusal, with
+    /// @p obj left to its owner, when the program is not in it.
+    [[nodiscard]] auto take_program(BpfObject&& obj) -> Status;
     /// @p rules and the default action's catch-all into rules_map, the slots after them cleared.
     [[nodiscard]] auto install_tcam_rules(std::span<CompiledRule<32> const> rules) -> Status;
     /// @p rules, then @p catch_all, from slot 0: the first slot left.
