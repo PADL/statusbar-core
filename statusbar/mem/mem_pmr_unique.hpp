@@ -12,13 +12,14 @@
 // destruction (the deleter carries the resource pointer, so the returned
 // PmrUniquePtr is self-contained and movable like any unique_ptr).
 //
-// Exception model: libraries/tools build with -fno-exceptions (see the root
-// CMakeLists ENABLE_EXCEPTIONS option). Under that mode a failed
-// memory_resource::allocate terminates rather than throwing, and a throwing
-// constructor likewise terminates, so there is no reachable leak path and this
-// helper deliberately contains no try/catch (which would not compile with
-// -fno-exceptions). The behavior matches std::make_unique: allocate, then
-// construct in place.
+// Exception model: the default build has exceptions on, and the
+// ENABLE_NO_EXCEPTIONS option builds libraries and tools with -fno-exceptions.
+// Neither leaks. With exceptions on, a constructor that throws has its
+// storage given back to the resource by detail::PmrStorage before the
+// exception reaches the caller, as std::make_unique does with operator
+// delete. With them off, a failed memory_resource::allocate or a throwing
+// constructor ends the program. There is no try/catch here, which would not
+// compile with -fno-exceptions.
 
 #pragma once
 
@@ -70,6 +71,42 @@ class PmrDeleter
 template <typename T>
 using PmrUniquePtr = std::unique_ptr<T, PmrDeleter<T>>;
 
+namespace detail {
+
+/// Storage for one T taken from a resource and given back to it, unless
+/// release() says an owner now holds the object made there. This is what
+/// gives the storage back when T's constructor throws.
+template <typename T>
+class PmrStorage
+{
+  public:
+    explicit PmrStorage(std::pmr::memory_resource* const resource)
+        : resource_{resource}
+        , storage_{resource->allocate(sizeof(T), alignof(T))}
+    {}
+
+    PmrStorage(PmrStorage const&) = delete;
+    PmrStorage(PmrStorage&&) = delete;
+    auto operator=(PmrStorage const&) -> PmrStorage& = delete;
+    auto operator=(PmrStorage&&) -> PmrStorage& = delete;
+
+    ~PmrStorage()
+    {
+        if (storage_ != nullptr) {
+            resource_->deallocate(storage_, sizeof(T), alignof(T));
+        }
+    }
+
+    [[nodiscard]] auto get() const noexcept -> void* { return storage_; }
+    void release() noexcept { storage_ = nullptr; }
+
+  private:
+    std::pmr::memory_resource* resource_;
+    void* storage_;
+};
+
+}  // namespace detail
+
 /// make_unique analog that allocates `T` from `resource` and constructs it in
 /// place with the forwarded arguments. The returned PmrUniquePtr carries the
 /// resource, so destruction returns the storage to the same resource.
@@ -80,10 +117,9 @@ using PmrUniquePtr = std::unique_ptr<T, PmrDeleter<T>>;
 template <typename T, typename... Args>
 [[nodiscard]] auto pmr_make_unique(std::pmr::memory_resource* const resource, Args&&... args) -> PmrUniquePtr<T>
 {
-    void* const storage = resource->allocate(sizeof(T), alignof(T));
-    // Placement-new; with -fno-exceptions a throwing ctor terminates, so no
-    // cleanup path is reachable (see file header).
-    T* const obj = ::new (storage) T(std::forward<Args>(args)...);
+    detail::PmrStorage<T> storage{resource};
+    T* const obj = ::new (storage.get()) T(std::forward<Args>(args)...);
+    storage.release();  // the pointer's deleter gives it back from here on
     return PmrUniquePtr<T>{obj, PmrDeleter<T>{resource}};
 }
 

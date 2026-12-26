@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <memory_resource>
+#include <stdexcept>
 #include <utility>
 
 namespace {
@@ -68,7 +69,50 @@ struct Tracked
     auto operator=(Tracked const&) -> Tracked& = delete;
 };
 
+// Throws from its constructor when told to.
+struct MayThrow
+{
+    int value{0};
+
+    MayThrow(int const v, bool const fail)
+        : value{v}
+    {
+        if (fail) {
+            throw std::runtime_error{"constructor"};
+        }
+    }
+};
+
 }  // namespace
+
+TEST(statusbar_mem_pmr_unique, a_constructor_that_throws_gives_the_storage_back)
+{
+    TrackingResource res;
+    bool thrown = false;
+    try {
+        auto p = pmr_make_unique<MayThrow>(&res, 1, true);
+        EXPECT_TRUE(false);  // not reached
+    } catch (std::runtime_error const&) {
+        thrown = true;
+    }
+    EXPECT_TRUE(thrown);
+    EXPECT_EQ(res.allocations, 1U);
+    EXPECT_EQ(res.deallocations, 1U);
+    EXPECT_EQ(res.last_dealloc_bytes, sizeof(MayThrow));
+    EXPECT_EQ(res.last_dealloc_align, alignof(MayThrow));
+}
+
+TEST(statusbar_mem_pmr_unique, a_constructor_that_does_not_throw_keeps_its_storage)
+{
+    TrackingResource res;
+    {
+        auto p = pmr_make_unique<MayThrow>(&res, 7, false);
+        EXPECT_EQ(p->value, 7);
+        EXPECT_EQ(res.deallocations, 0U);  // the guard let go: only the pointer gives it back
+    }
+    EXPECT_EQ(res.allocations, 1U);
+    EXPECT_EQ(res.deallocations, 1U);
+}
 
 TEST(statusbar_mem_pmr_unique, allocates_and_constructs)
 {
