@@ -521,6 +521,17 @@ template <typename Settle>
 [[nodiscard]] auto remove_other_tc_root(TcControl& tc, int ifindex, QdiscInfo const& root, std::uint16_t major)
     -> StatusValue<bool>;
 
+/// Whether @p root (find_qdisc()'s ROOT) is another's than a root under `major:0` would be: neither the
+/// kernel's own (handle 0, which comes back by itself where a root is deleted) nor one under @p major.
+[[nodiscard]] auto is_foreign_root(QdiscInfo const& root, std::uint16_t major) noexcept -> bool;
+
+/// @p root, a foreign root (is_foreign_root()) as find_qdisc() read it, laid again on @p ifindex once the
+/// root that replaced it is gone: an mqprio with the layout read (its children are not), a kind that carries
+/// traffic with its default options (mq, prio, the classless queues) by name. Errors: the write's;
+/// `std::errc::not_supported` for any other root, which what was read cannot lay (a taprio's schedule, a
+/// classful qdisc's classes and filters, an mqprio whose layout was not reported, no kind).
+[[nodiscard]] auto lay_foreign_root(TcControl& tc, int ifindex, QdiscInfo const& root) -> Status;
+
 #endif  // __linux__
 
 }  // namespace statusbar::net::tc
