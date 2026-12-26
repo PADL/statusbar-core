@@ -29,10 +29,13 @@ void TestPortContext::forget_traffic() noexcept
 }
 
 void TestPortContext::reset_test_controls() noexcept
-{
+{  // NOLINT(statusbar-block-statements): one line per control a new port starts with
     refuse_commits_ = false;
     commit_refusal_ = NetError::send_failed;
     tx_flushes_ = 0;
+    tx_flush_refusals_ = 0;
+    tx_flush_errno_ = 0;
+    flush_refusal_ = 0;
     cycles_begun_ = 0;
     cycles_ended_ = 0;
 }
