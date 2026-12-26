@@ -154,10 +154,69 @@ auto RawnetContext::sent_status(ssize_t const sent_len, size_t const header_size
 
 #if defined(__linux__)
 
+namespace {
+
+/// Attach a classic-BPF program to @p sock_fd: accept only frames whose
+/// ethertype is @p ethertype, whether untagged (ethertype at L2 offset 12) or
+/// carrying one 802.1Q tag (0x8100 at 12, inner ethertype at 16). A kernel
+/// that refuses leaves the socket as it was.
+void attach_ethertype_filter(int const sock_fd, uint16_t const ethertype) noexcept
+{
+    sock_filter code[] = {
+        {BPF_LD | BPF_H | BPF_ABS, 0, 0, 12},            // 0: A = ethertype @12
+        {BPF_JMP | BPF_JEQ | BPF_K, 4, 0, ethertype},    // 1: A==type -> accept (6)
+        {BPF_JMP | BPF_JEQ | BPF_K, 0, 2, ETH_P_8021Q},  // 2: A==0x8100 -> inner (3) else drop (5)
+        {BPF_LD | BPF_H | BPF_ABS, 0, 0, 16},            // 3: A = inner ethertype @16
+        {BPF_JMP | BPF_JEQ | BPF_K, 1, 0, ethertype},    // 4: inner==type -> accept (6) else drop (5)
+        {BPF_RET | BPF_K, 0, 0, 0},                      // 5: drop
+        {BPF_RET | BPF_K, 0, 0, 0xFFFFFFFFU},            // 6: accept
+    };
+    sock_fprog const prog{.len = static_cast<unsigned short>(sizeof(code) / sizeof(code[0])), .filter = code};
+    (void)::setsockopt(sock_fd, SOL_SOCKET, SO_ATTACH_FILTER, &prog, sizeof(prog));  // non-fatal
+}
+
+/// A packet socket for open(): on protocol 0 when it only transmits,
+/// otherwise on ETH_P_ALL with the ethertype filter attached.
+/// @return The descriptor, or below zero when the kernel gives none
+[[nodiscard]] auto open_packet_socket(bool const transmit_only, uint16_t const ethertype) noexcept -> int
+{
+    // Create with ETH_P_ALL (not htons(ethertype)) so the socket sits in the
+    // kernel's ptype_all list and therefore receives BOTH wire frames AND
+    // locally-transmitted (PACKET_OUTGOING) frames via the egress tap. The egress
+    // tap (dev_queue_xmit_nit) only feeds ETH_P_ALL sockets, never protocol-bound
+    // ones — so a protocol-bound socket cannot hear another process's TX on the
+    // same host, and an L2 switch will not reflect a frame back to its source
+    // port (802.1Q). ETH_P_ALL is what makes same-host RX work (e.g. an on-box
+    // ATDECC controller hearing a co-located entity). A cBPF filter then narrows
+    // delivery back down to `ethertype` in the kernel so we don't drown in
+    // unrelated traffic. TX is unaffected (sendto carries its own sll_protocol).
+    int const sock_fd = ::socket(AF_PACKET, SOCK_RAW, transmit_only ? 0 : htons(ETH_P_ALL));
+    if ((sock_fd >= 0) && (!transmit_only)) {
+        attach_ethertype_filter(sock_fd, ethertype);
+    }
+    return sock_fd;
+}
+
+/// The MAC address of the interface @p ifr names, asked of @p sock_fd,
+/// into @p mac.
+[[nodiscard]] auto read_mac(int const sock_fd, ifreq& ifr, Eui48& mac) noexcept -> Status
+{
+    // Get MAC address
+    if (::ioctl(sock_fd, SIOCGIFHWADDR, &ifr) < 0) {
+        return failure(NetError::socket_creation_failed);
+    }
+    for (int i = 0; i < 6; ++i) {
+        mac.value[i] = static_cast<uint8_t>(ifr.ifr_hwaddr.sa_data[i]);
+    }
+    return success();
+}
+
+}  // namespace
+
 [[nodiscard]] auto RawnetContext::open(
     std::string_view interface_name, uint16_t ethertype, Eui48 const* multicast_mac, bool qdisc_bypass, bool transmit_only) noexcept
     -> Status
-{  // NOLINT(statusbar-block-statements) a long block that waits for a split
+{
     // A transmit-only socket is opened on protocol 0. An AF_PACKET socket
     // with protocol 0 is never registered for receive at all, so the kernel
     // does not queue a single frame for it — no filter to attach, no queue
@@ -170,61 +229,36 @@ auto RawnetContext::sent_status(ssize_t const sent_len, size_t const header_size
         return failure(NetError::invalid_argument);
     }
 
-    // Create with ETH_P_ALL (not htons(ethertype)) so the socket sits in the
-    // kernel's ptype_all list and therefore receives BOTH wire frames AND
-    // locally-transmitted (PACKET_OUTGOING) frames via the egress tap. The egress
-    // tap (dev_queue_xmit_nit) only feeds ETH_P_ALL sockets, never protocol-bound
-    // ones — so a protocol-bound socket cannot hear another process's TX on the
-    // same host, and an L2 switch will not reflect a frame back to its source
-    // port (802.1Q). ETH_P_ALL is what makes same-host RX work (e.g. an on-box
-    // ATDECC controller hearing a co-located entity). A cBPF filter below narrows
-    // delivery back down to `ethertype` in the kernel so we don't drown in
-    // unrelated traffic. TX is unaffected (sendto carries its own sll_protocol).
-    int const sock_fd = ::socket(AF_PACKET, SOCK_RAW, transmit_only ? 0 : htons(ETH_P_ALL));
+    int const sock_fd = open_packet_socket(transmit_only, ethertype);
     if (sock_fd < 0) {
         return failure(NetError::socket_creation_failed);
     }
-
-    // Attach a classic-BPF program: accept only frames whose ethertype is
-    // `ethertype`, whether untagged (ethertype at L2 offset 12) or carrying one
-    // 802.1Q tag (0x8100 at 12, inner ethertype at 16).
-    if (!transmit_only) {
-        sock_filter code[] = {
-            {BPF_LD | BPF_H | BPF_ABS, 0, 0, 12},            // 0: A = ethertype @12
-            {BPF_JMP | BPF_JEQ | BPF_K, 4, 0, ethertype},    // 1: A==type -> accept (6)
-            {BPF_JMP | BPF_JEQ | BPF_K, 0, 2, ETH_P_8021Q},  // 2: A==0x8100 -> inner (3) else drop (5)
-            {BPF_LD | BPF_H | BPF_ABS, 0, 0, 16},            // 3: A = inner ethertype @16
-            {BPF_JMP | BPF_JEQ | BPF_K, 1, 0, ethertype},    // 4: inner==type -> accept (6) else drop (5)
-            {BPF_RET | BPF_K, 0, 0, 0},                      // 5: drop
-            {BPF_RET | BPF_K, 0, 0, 0xFFFFFFFFU},            // 6: accept
-        };
-        sock_fprog const prog{.len = static_cast<unsigned short>(sizeof(code) / sizeof(code[0])), .filter = code};
-        (void)::setsockopt(sock_fd, SOL_SOCKET, SO_ATTACH_FILTER, &prog, sizeof(prog));  // non-fatal
+    if (auto status = read_interface(sock_fd, interface_name); !status) {
+        ::close(sock_fd);
+        return status;
     }
+    apply_qdisc_choice(sock_fd, qdisc_bypass);
+    return adopt_socket(sock_fd, ethertype, transmit_only, multicast_mac);
+}
 
+auto RawnetContext::read_interface(int const sock_fd, std::string_view const interface_name) noexcept -> Status
+{
     // Get interface index
     struct ifreq ifr{};
     if (interface_name.size() >= sizeof(ifr.ifr_name)) {
-        ::close(sock_fd);
         return failure(NetError::invalid_address);
     }
     span_copy(ifname_bytes(ifr).first(interface_name.size()), make_const_span(interface_name));
 
     if (::ioctl(sock_fd, SIOCGIFINDEX, &ifr) < 0) {
-        ::close(sock_fd);
         return failure(NetError::invalid_address);
     }
     interface_index_ = ifr.ifr_ifindex;
+    return read_mac(sock_fd, ifr, my_mac_);
+}
 
-    // Get MAC address
-    if (::ioctl(sock_fd, SIOCGIFHWADDR, &ifr) < 0) {
-        ::close(sock_fd);
-        return failure(NetError::socket_creation_failed);
-    }
-    for (int i = 0; i < 6; ++i) {
-        my_mac_.value[i] = static_cast<uint8_t>(ifr.ifr_hwaddr.sa_data[i]);
-    }
-
+void RawnetContext::apply_qdisc_choice(int const sock_fd, bool const qdisc_bypass) const noexcept
+{
     // Optionally bypass the qdisc for lower TX latency (packets go directly to
     // the driver via packet_direct_xmit). OPT-IN and OFF by default.
     //
@@ -258,14 +292,26 @@ auto RawnetContext::sent_status(ssize_t const sent_len, size_t const header_size
         }
     }
 #    endif
+}
 
+auto RawnetContext::adopt_socket(
+    int const sock_fd, uint16_t const ethertype, bool const transmit_only, Eui48 const* const multicast_mac) noexcept -> Status
+{
     fd_ = sock_fd;
     ethertype_ = ethertype;
     transmit_only_ = transmit_only;
+    if (auto status = configure_adopted(multicast_mac); !status) {
+        close();
+        return status;
+    }
+    return success();
+}
 
+auto RawnetContext::configure_adopted(Eui48 const* const multicast_mac) noexcept -> Status
+{
     // Bind a receiving socket to its interface. Unbound, an AF_PACKET socket
     // on ETH_P_ALL is delivered that ethertype from every interface on the
-    // host; the cBPF filter above narrows what arrives, not where from.
+    // host; the cBPF filter narrows what arrives, not where from.
     // Binding used to be join_multicast()'s, so a port that never joined a
     // group (a gPTP or ATDECC listener on a host with two NICs) heard both.
     //
@@ -279,9 +325,8 @@ auto RawnetContext::sent_status(ssize_t const sent_len, size_t const header_size
     // precisely to stay in ptype_all; keep it there. The filter already
     // narrows delivery to `ethertype`, so binding to ETH_P_ALL does not widen
     // what we actually receive — it only preserves same-host delivery.
-    if (!transmit_only) {
+    if (!transmit_only_) {
         if (auto status = bind_to_interface(); !status) {
-            close();
             return status;
         }
     }
@@ -290,18 +335,12 @@ auto RawnetContext::sent_status(ssize_t const sent_len, size_t const header_size
     if (multicast_mac != nullptr) {
         default_dest_mac_ = *multicast_mac;
         if (auto status = join_multicast(*multicast_mac); !status) {
-            close();
             return status;
         }
     }
 
     // Set non-blocking
-    if (auto status = set_nonblocking(fd_); !status) {
-        close();
-        return status;
-    }
-
-    return success();
+    return set_nonblocking(fd_);
 }
 
 void RawnetContext::close() noexcept

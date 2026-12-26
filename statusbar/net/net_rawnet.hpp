@@ -281,6 +281,26 @@ class RawnetContext
     /// Bind the socket to interface_index_ on ETH_P_ALL. open() does this
     /// for every receiving socket; see there for why ETH_P_ALL.
     [[nodiscard]] auto bind_to_interface() const noexcept -> Status;
+
+    /// open()'s reading of the interface, asked of the new socket
+    /// @p sock_fd: its index, then its MAC address. A name too long for an
+    /// interface is refused before the kernel is asked.
+    [[nodiscard]] auto read_interface(int sock_fd, std::string_view interface_name) noexcept -> Status;
+
+    /// Have @p sock_fd send past the qdisc when @p qdisc_bypass asks for
+    /// it. A build made for local capture visibility never does, and opens
+    /// the socket promiscuous instead.
+    void apply_qdisc_choice(int sock_fd, bool qdisc_bypass) const noexcept;
+
+    /// @p sock_fd becomes this context's socket and is made ready for use.
+    /// On a refusal the context is closed again.
+    [[nodiscard]] auto adopt_socket(int sock_fd, uint16_t ethertype, bool transmit_only, Eui48 const* multicast_mac) noexcept
+        -> Status;
+
+    /// adopt_socket()'s second half: a receiving socket bound to its
+    /// interface, the group @p multicast_mac joined and made the default
+    /// destination when one is given, and the socket made non-blocking.
+    [[nodiscard]] auto configure_adopted(Eui48 const* multicast_mac) noexcept -> Status;
 #endif
 
 #if defined(__APPLE__)
