@@ -11,11 +11,12 @@
 # Call statusbar_register_clang_tidy_target() once from the top-level
 # CMakeLists.txt after all add_subdirectory() invocations.
 
-# Build the house-rule plugin (statusbar-block-statements and
-# statusbar-discarded-status, one module) against the headers belonging to the
-# very clang-tidy that will load it, and hand back its path. A plugin built
-# against another LLVM generation does not load, so the include directory is
-# derived from the binary rather than searched for.
+# Build the house-rule plugin (statusbar-block-statements,
+# statusbar-discarded-status and statusbar-explicit-parentheses, one module)
+# against the headers belonging to the very clang-tidy that will load it, and
+# hand back its path. A plugin built against another LLVM generation does not
+# load, so the include directory is derived from the binary rather than searched
+# for.
 #
 # Those headers ship separately (clang-tools-extra-devel on Fedora,
 # libclang-tidy-dev on Debian). Without them this returns an empty path and says
@@ -56,7 +57,8 @@ function(statusbar_build_tidy_plugin clang_tidy_exe out_plugin)
     message(
       STATUS
         "clang-tidy headers not under ${_tidy_prefix}/include — house checks "
-        "(statusbar-block-statements, statusbar-discarded-status) skipped; install libclang-dev "
+        "(statusbar-block-statements, statusbar-discarded-status, statusbar-explicit-parentheses) skipped; "
+        "install libclang-dev "
         "(Debian, Ubuntu) or clang-tools-extra-devel (Fedora) to enable them")
     return()
   endif()

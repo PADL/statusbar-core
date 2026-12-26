@@ -385,8 +385,9 @@ one from another LLVM generation gives noisy findings) and `python3`.
 `<build>/clang-tidy-findings.txt`. The `.clang-tidy` file at the package
 root picks the checks.
 
-The same file builds the house checks, `statusbar-block-statements` and
-`statusbar-discarded-status`, as one clang-tidy plugin (the
+The same file builds the house checks, `statusbar-block-statements`,
+`statusbar-discarded-status` and `statusbar-explicit-parentheses`, as one
+clang-tidy plugin (the
 `statusbar-tidy-block-statements` target, not built by default; the
 aggregate target depends on it). It is compiled
 against the headers of the very clang-tidy that will load it, found from
@@ -490,6 +491,40 @@ blocks, or fails when `STATUSBAR_BLOCK_STATEMENTS_STRICT=1`; build the
 `statusbar-tidy-block-statements` target again. As for the block rule,
 the gate first runs the check on a cast it has to report and fails if
 nothing comes back.
+
+## The explicit-parentheses check
+
+`statusbar-explicit-parentheses`, in the same plugin, reports an operand
+of `&&`, of `||` or of a comparison (`<`, `>`, `<=`, `>=`, `==`, `!=`,
+`<=>`) that is itself an operation and is written without parentheses,
+and offers the parentheses as a fix. The precedence table is left out of
+the reading, as MISRA C++:2008 5-2-1 and MISRA C:2012 12.1 ask:
+
+```cpp
+return accuracy >= zero && accuracy != UNBOUNDED;      // reported
+return (accuracy >= zero) && (accuracy != UNBOUNDED);  // as fixed
+```
+
+An operand needs parentheses when it is a binary operation of any kind
+(`a + b < c` becomes `(a + b) < c`) or a negation (`!a && b` becomes
+`(!a) && b`). It needs none when it is a name, a literal, a call, a
+member, a subscript, a cast, or a unary operation other than `!`. The
+left operand of `&&` that is itself `&&` needs none either, and likewise
+for `||`: `a && b && c` is a chain of one operator. Built-in and
+overloaded operators count alike. A template is read once, as written.
+An operator in a macro's body is left alone; an operation written whole
+as a macro's argument is read. Test files are read like any other.
+
+No gate runs it yet. To see what it finds in a build, and to have the
+fixes written, run clang-tidy with the plugin and that one check over the
+build's `compile_commands.json`, then `reformat.sh`, since a line the
+parentheses lengthen may wrap:
+
+```sh
+run-clang-tidy -p <build> -load <build>/statusbar-tidy-block-statements.so \
+    -checks='-*,statusbar-explicit-parentheses' -header-filter='.*/statusbar/.*' -fix
+sh ./reformat.sh
+```
 
 ## Deprecation
 

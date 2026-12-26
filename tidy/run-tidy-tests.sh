@@ -3,8 +3,9 @@
 # SPDX-License-Identifier: MIT
 
 # Behaviour tests for the clang-tidy plugin's house checks,
-# statusbar-block-statements and statusbar-discarded-status, and for the gate
-# that runs them (check-block-statements.sh).
+# statusbar-block-statements, statusbar-discarded-status and
+# statusbar-explicit-parentheses, and for the gate that runs the first two
+# (check-block-statements.sh).
 #
 # Asserts the EXACT set of reported lines against the fixtures, rather than
 # just "it ran": every exemption in the check exists because its absence was
@@ -300,6 +301,55 @@ NOFIND
 chmod +x "$TMP/no-cast-found-tidy"
 expect_cast_gate "a rule that lists and does not fire fails the gate" 1 "does not report a Status cast to void" \
     CLANG_TIDY_EXE="$TMP/no-cast-found-tidy" STATUSBAR_BLOCK_STATEMENTS_STRICT=0
+
+# ---- statusbar-explicit-parentheses ------------------------------------------
+# The fixture is a .cc for the reason the cast fixtures are: the gate reads
+# *.cpp, *.hpp and *.h of a change.
+PARENS_FIXTURE="$DIR/tests/explicit_parentheses_fixture.cc"
+PARENS_FIXED="$DIR/tests/explicit_parentheses_fixed.cc"
+
+# The line:column pairs the check fires on in @p 1, in order.
+parens_findings() {
+    "$CLANG_TIDY" -load="$PLUGIN" --checks='-*,statusbar-explicit-parentheses' \
+        --quiet "$1" -- -std=c++23 2>/dev/null |
+        grep "statusbar-explicit-parentheses" |
+        sed 's|^[^:]*:\([0-9]*\):\([0-9]*\):.*|\1:\2|' |
+        tr '\n' ' ' | sed 's/ $//'
+}
+
+# reported() in the fixture, a line at a time from 38: either side of && and
+# of ||, a negation on either side, && under || and || over &&, arithmetic
+# on either side of a comparison, a comparison under a comparison, the same
+# for overloaded operators and for a != the compiler rewrites from ==, an
+# overloaded negation, three at once at 52 (two of them at one place: the &&
+# under the ||, and the comparison under that &&), a macro's argument at 53,
+# a shift at 54 and an operation of two lines at 55 and 56. The template at
+# 88 is reported once for both operands, though it is instantiated twice.
+# silent() between them holds what needs no parentheses, one case a line: a
+# chain of one operator, names, calls, casts, other unary operators, an
+# operator that is a macro's own, and a line with its NOLINT.
+expect "every operand that needs parentheses is reported, and no other" \
+    "38:14 39:14 40:9 40:18 41:9 42:14 43:14 44:9 45:9 46:13 47:9 48:9 49:9 50:9 50:18 51:9 52:9 52:9 52:18 53:17 54:9 55:9 56:9 88:12 88:21" \
+    "$(parens_findings "$PARENS_FIXTURE")"
+expect "the fixed file is reported nowhere" "" "$(parens_findings "$PARENS_FIXED")"
+
+# The fixes, applied to a copy: what comes out is the fixed file but for its
+# opening comment and the tense of one more, and it still compiles (clang-tidy
+# writes no fix into a file it cannot compile).
+cp "$PARENS_FIXTURE" "$TMP/explicit_parentheses_copy.cc"
+"$CLANG_TIDY" -load="$PLUGIN" --checks='-*,statusbar-explicit-parentheses' --quiet --fix \
+    "$TMP/explicit_parentheses_copy.cc" -- -std=c++23 > /dev/null 2>&1 || true
+code_of() {
+    grep -v '^//' "$1"
+}
+if [ "$(code_of "$TMP/explicit_parentheses_copy.cc")" = "$(code_of "$PARENS_FIXED")" ]; then
+    echo "PASS: the fixes write the parentheses, and nothing else"
+else
+    echo "FAIL: the fixes do not turn the fixture into explicit_parentheses_fixed.cc:" >&2
+    diff "$TMP/explicit_parentheses_copy.cc" "$PARENS_FIXED" >&2 || true
+    fail=1
+fi
+expect "a second pass over the fixed copy finds nothing" "" "$(parens_findings "$TMP/explicit_parentheses_copy.cc")"
 
 if [ "$fail" -ne 0 ]; then
     echo "" >&2
