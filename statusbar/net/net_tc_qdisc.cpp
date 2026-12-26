@@ -10,9 +10,12 @@
 #    include <unistd.h>
 
 #    include <algorithm>
+#    include <array>
 #    include <cerrno>
 #    include <cstddef>
 #    include <cstring>
+#    include <string_view>
+#    include <system_error>
 #    include <utility>
 
 #    include <linux/netlink.h>
@@ -1034,10 +1037,36 @@ auto remove_own_mqprio_root(TcControl& tc, int const ifindex, std::uint16_t cons
 auto remove_other_tc_root(TcControl& tc, int const ifindex, QdiscInfo const& root, std::uint16_t const major) -> StatusValue<bool>
 {
     bool const sets_tcs = root.kind_name() == "mqprio" || root.kind_name() == "taprio";
-    if (!sets_tcs || root.handle == 0 || root.handle == make_handle(major, 0)) {
+    if (!sets_tcs || !is_foreign_root(root, major)) {
         return false;
     }
     return tc.remove(ifindex, root.handle, ROOT).transform([] { return true; });
+}
+
+auto is_foreign_root(QdiscInfo const& root, std::uint16_t const major) noexcept -> bool
+{
+    return root.handle != 0 && handle_major(root.handle) != major;
+}
+
+namespace {
+
+/// The root kinds that carry traffic laid with their default options: mq and prio, whose classes are their own,
+/// and the classless queues. A classful root laid bare (drr, hfsc, htb, ets) drops or misroutes what its
+/// classes and filters sorted.
+constexpr auto DEFAULT_LAYABLE_KINDS = std::to_array<std::string_view>(
+    {"mq", "prio", "pfifo_fast", "pfifo", "bfifo", "fq_codel", "fq", "sfq", "codel", "pie", "fq_pie", "cake", "noqueue"});
+
+}  // namespace
+
+auto lay_foreign_root(TcControl& tc, int const ifindex, QdiscInfo const& root) -> Status
+{
+    if (root.kind_name() == "mqprio" && root.has_mqprio_params) {
+        return tc.replace_mqprio(ifindex, root.mqprio);
+    }
+    if (!std::ranges::contains(DEFAULT_LAYABLE_KINDS, root.kind_name())) {
+        return failure(std::errc::not_supported);
+    }
+    return tc.replace_kind(ifindex, ROOT, root.kind_name());
 }
 
 }  // namespace statusbar::net::tc
