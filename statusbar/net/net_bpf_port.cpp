@@ -86,78 +86,126 @@ void BpfPortContext::use_memory_resource(std::pmr::memory_resource* const memory
 
 #if defined(__linux__)
 
+namespace {
+
+/// An interface request that names @p interface_name, cut to the length an
+/// interface name may have.
+auto interface_request(std::string_view const interface_name) -> struct ifreq
+{
+    struct ifreq ifr{};
+    auto const name_len = interface_name.size() < IFNAMSIZ ? interface_name.size() : IFNAMSIZ - 1;
+    for (size_t i = 0; i < name_len; ++i) {
+        ifr.ifr_name[i] = interface_name[i];
+    }
+    ifr.ifr_name[name_len] = '\0';
+    return ifr;
+}
+
+/// The MAC address of @p interface_name, asked of @p sock_fd, into @p mac:
+/// false with errno set when the kernel refuses.
+[[nodiscard]] auto
+read_hardware_address(int const sock_fd, std::string_view const interface_name, ieee::Eui48& mac) -> bool
+{
+    // Get MAC address via ioctl
+    struct ifreq ifr = interface_request(interface_name);
+    if (::ioctl(sock_fd, SIOCGIFHWADDR, &ifr) < 0) {
+        return false;
+    }
+    for (int i = 0; i < 6; ++i) {
+        mac.value[i] = static_cast<uint8_t>(ifr.ifr_hwaddr.sa_data[i]);
+    }
+    return true;
+}
+
+/// Bind @p sock_fd to the interface @p if_index for the protocol @p proto:
+/// false with errno set when the kernel refuses.
+[[nodiscard]] auto bind_to_interface(int const sock_fd, unsigned int const if_index, uint16_t const proto) -> bool
+{
+    struct sockaddr_ll saddr{};
+    saddr.sll_family = AF_PACKET;
+    saddr.sll_ifindex = static_cast<int>(if_index);
+    saddr.sll_protocol = htons(proto);
+    return ::bind(sock_fd, sockaddr_cast(saddr), sizeof(saddr)) >= 0;
+}
+
+/// Put @p fd in non-blocking mode: false with errno set when either fcntl
+/// fails.
+[[nodiscard]] auto make_nonblocking(int const fd) -> bool
+{
+    int const flags = ::fcntl(fd, F_GETFL, 0);
+    if ((flags < 0) || (::fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0)) {
+        return false;
+    }
+    return true;
+}
+
+}  // namespace
+
 [[nodiscard]] auto BpfPortContext::open(BpfPortConfig const& config, std::pmr::memory_resource* memory_resource) -> Status
-{  // NOLINT(statusbar-block-statements) a long block that waits for a split
+{
     close();
 
     if (config.interface_name.empty()) {
         return failure(NetError::invalid_argument);
     }
-
-    // Create AF_PACKET raw socket
-    uint16_t const proto = config.ethertype != 0 ? config.ethertype : ETH_P_ALL;
-    int const sock_fd = ::socket(AF_PACKET, SOCK_RAW, htons(proto));
-    if (sock_fd < 0) {
-        return failure(std::error_code(errno, std::system_category()));
+    auto const bound = open_bound_socket(config.interface_name, config.ethertype);
+    if (!bound) {
+        return failure(bound.error());
     }
-
-    // Get interface index
-    unsigned int const idx = ::if_nametoindex(std::string(config.interface_name).c_str());
-    if (idx == 0) {
-        ::close(sock_fd);
-        return failure(std::error_code(errno, std::system_category()));
-    }
-
-    // Get MAC address via ioctl
-    struct ifreq ifr{};
-    auto const name_len = config.interface_name.size() < IFNAMSIZ ? config.interface_name.size() : IFNAMSIZ - 1;
-    for (size_t i = 0; i < name_len; ++i) {
-        ifr.ifr_name[i] = config.interface_name[i];
-    }
-    ifr.ifr_name[name_len] = '\0';
-
-    if (::ioctl(sock_fd, SIOCGIFHWADDR, &ifr) < 0) {
-        ::close(sock_fd);
-        return failure(std::error_code(errno, std::system_category()));
-    }
-
-    ieee::Eui48 mac{};
-    for (int i = 0; i < 6; ++i) {
-        mac.value[i] = static_cast<uint8_t>(ifr.ifr_hwaddr.sa_data[i]);
-    }
-
-    // Bind to interface
-    struct sockaddr_ll saddr{};
-    saddr.sll_family = AF_PACKET;
-    saddr.sll_ifindex = static_cast<int>(idx);
-    saddr.sll_protocol = htons(proto);
-
-    if (::bind(sock_fd, sockaddr_cast(saddr), sizeof(saddr)) < 0) {
-        ::close(sock_fd);
-        return failure(std::error_code(errno, std::system_category()));
-    }
-
-    // Set non-blocking
-    int const flags = ::fcntl(sock_fd, F_GETFL, 0);
-    if ((flags < 0) || (::fcntl(sock_fd, F_SETFL, flags | O_NONBLOCK) < 0)) {
-        ::close(sock_fd);
-        return failure(std::error_code(errno, std::system_category()));
-    }
-
-    fd_ = sock_fd;
-    hardware_address_ = mac;
-    if_index_ = idx;
-    ethertype_ = config.ethertype;
-
-    mem_resource_ = memory_resource != nullptr ? memory_resource : std::pmr::get_default_resource();
-    pool_ = std::pmr::vector<std::array<uint8_t, ETHERNET_PORT_MIN_FRAME_BUFFER>>(mem_resource_);
-    free_list_ = std::pmr::vector<uint64_t>(mem_resource_);
-    launch_times_ = std::pmr::vector<int64_t>(mem_resource_);
-
-    size_t const pool_size = config.frame_pool_size > 0 ? config.frame_pool_size : 256;
-    allocate_pool(pool_size);
-
+    adopt_socket(*bound, config, memory_resource);
     return success();
+}
+
+/// A raw packet socket for @p ethertype, or for every protocol when that is
+/// 0, bound to the interface and non-blocking, with what the kernel says of
+/// the interface. On a refusal the socket is closed and errno is the failed
+/// call's.
+auto BpfPortContext::open_bound_socket(std::string_view const interface_name, uint16_t const ethertype) -> StatusValue<BoundSocket>
+{
+    // Create AF_PACKET raw socket
+    uint16_t const proto = ethertype != 0 ? ethertype : ETH_P_ALL;
+    BoundSocket bound;
+    bound.fd = ::socket(AF_PACKET, SOCK_RAW, htons(proto));
+    if (bound.fd < 0) {
+        return failure(std::error_code(errno, std::system_category()));
+    }
+    if (!bind_socket(bound, interface_name, proto)) {
+        ::close(bound.fd);
+        return failure(std::error_code(errno, std::system_category()));
+    }
+    return success(bound);
+}
+
+/// Find the interface's index and MAC address, bind the open socket of
+/// @p bound to the interface for @p proto and make it non-blocking: false
+/// with errno set by the call that failed.
+auto BpfPortContext::bind_socket(BoundSocket& bound, std::string_view const interface_name, uint16_t const proto) -> bool
+{
+    // Get interface index
+    bound.if_index = ::if_nametoindex(std::string(interface_name).c_str());
+    if (bound.if_index == 0) {
+        return false;
+    }
+    if (!read_hardware_address(bound.fd, interface_name, bound.mac)) {
+        return false;
+    }
+    if (!bind_to_interface(bound.fd, bound.if_index, proto)) {
+        return false;
+    }
+    return make_nonblocking(bound.fd);
+}
+
+/// The socket of @p bound becomes this port's socket, with a frame pool on
+/// @p memory_resource.
+void BpfPortContext::adopt_socket(
+    BoundSocket const& bound, BpfPortConfig const& config, std::pmr::memory_resource* const memory_resource)
+{
+    fd_ = bound.fd;
+    hardware_address_ = bound.mac;
+    if_index_ = bound.if_index;
+    ethertype_ = config.ethertype;
+    use_memory_resource(memory_resource);
+    allocate_pool(config.frame_pool_size > 0 ? config.frame_pool_size : 256);
 }
 
 void BpfPortContext::close() noexcept

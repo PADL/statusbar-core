@@ -198,6 +198,17 @@ class BpfPortContext
     /// carries. Tried again when a signal interrupts it.
     /// @return What sendto() returned: below zero, with errno set, on failure
     [[nodiscard]] auto send_buffer(uint64_t handle, size_t len) const noexcept -> ssize_t;
+    /// An open packet socket bound to an interface, and what the kernel
+    /// says of the interface.
+    struct BoundSocket
+    {
+        int fd{-1};
+        unsigned int if_index{0};
+        ieee::Eui48 mac{};
+    };
+    [[nodiscard]] static auto open_bound_socket(std::string_view interface_name, uint16_t ethertype) -> StatusValue<BoundSocket>;
+    [[nodiscard]] static auto bind_socket(BoundSocket& bound, std::string_view interface_name, uint16_t proto) -> bool;
+    void adopt_socket(BoundSocket const& bound, BpfPortConfig const& config, std::pmr::memory_resource* memory_resource);
 #elif defined(__APPLE__)
     /// One packet of the BPF read buffer: where its frame starts, how much
     /// of it was captured, and the kernel's stamp.
