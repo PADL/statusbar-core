@@ -9,6 +9,7 @@
 #include "statusbar/test/test.hpp"
 
 #include <array>
+#include <cerrno>
 #include <cstdint>
 #include <expected>
 #include <optional>
@@ -158,6 +159,23 @@ TEST(test_port_tx, flush_is_noop)
 //
 // TestPortContext — RX cycle
 //
+
+// A refused flush succeeds, as an AF_XDP kick refused for a passing reason does, but hands nothing over: it counts
+// as a refusal with its errno, not as a flush, until accepted again.
+TEST(test_port_tx, a_refused_flush_hands_nothing_over_and_counts_its_errno)
+{
+    TestPortContext port;
+    EXPECT_TRUE(port.open(TestPortConfig{}).has_value());
+    port.refuse_flushes_with_errno(ENETDOWN);
+    EXPECT_TRUE(port.tx_flush().has_value());
+    EXPECT_EQ(port.tx_flushes(), size_t{0});
+    EXPECT_EQ(port.tx_flush_refusals(), size_t{1});
+    EXPECT_EQ(port.tx_flush_errno(), ENETDOWN);
+    port.refuse_flushes_with_errno(0);
+    EXPECT_TRUE(port.tx_flush().has_value());
+    EXPECT_EQ(port.tx_flushes(), size_t{1});
+    EXPECT_EQ(port.tx_flush_refusals(), size_t{1});
+}
 
 TEST(test_port_rx, empty_returns_nullopt)
 {
