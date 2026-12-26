@@ -29,12 +29,15 @@
 /// "pools" C library (size classes, spill-up, ownership by address range).
 
 #include "statusbar/itc/itc_telemetry_counter.hpp"
+#include "statusbar/safe_arith/safe_arith.hpp"
 #include "statusbar/status/status.hpp"
 
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <memory_resource>
 #include <new>
@@ -64,7 +67,26 @@ class PoolClass
     /// The words a bitmap of @p count blocks needs.
     [[nodiscard]] static constexpr auto words_for(size_t const count) noexcept -> size_t
     {
-        return (count + WORD_BITS - 1) / WORD_BITS;
+        return (count / WORD_BITS) + ((count % WORD_BITS) != 0 ? 1U : 0U);
+    }
+
+    /// The blocks a bitmap of @p words words can mark: the most a size_t
+    /// holds when the product is past it.
+    [[nodiscard]] static constexpr auto blocks_for(size_t const words) noexcept -> size_t
+    {
+        return can_multiply(words, WORD_BITS) ? words * WORD_BITS : std::numeric_limits<size_t>::max();
+    }
+
+    /// The distance from one block to the next: @p block_size rounded up to
+    /// @p alignment. 0 when there is none: a size of 0, an alignment that is
+    /// not a power of two, or a rounded size past size_t.
+    [[nodiscard]] static constexpr auto stride_for(size_t const block_size, size_t const alignment) noexcept -> size_t
+    {
+        if ((block_size == 0) || (!std::has_single_bit(alignment))) {
+            return 0;
+        }
+        size_t const mask = alignment - 1;
+        return can_add(block_size, mask) ? (block_size + mask) & (~mask) : 0;
     }
 
     /// A class over @p storage, cut into blocks of @p block_size bytes at
@@ -137,9 +159,9 @@ class PoolClass
 template <size_t BlockSize, size_t Count, size_t Alignment = alignof(std::max_align_t)>
 struct PoolClassStorage
 {
-    static_assert((BlockSize > 0) && (Count > 0), "a class has blocks");
-    static_assert((Alignment & (Alignment - 1)) == 0, "an alignment is a power of two");
-    static constexpr size_t STRIDE = (BlockSize + Alignment - 1) / Alignment * Alignment;
+    static constexpr size_t STRIDE = PoolClass::stride_for(BlockSize, Alignment);
+    static_assert(STRIDE > 0, "a block has a size, an alignment is a power of two, and the rounded size fits size_t");
+    static_assert((Count > 0) && can_multiply(STRIDE, Count), "a class has blocks, and their bytes fit size_t");
 
     alignas(Alignment) std::array<uint8_t, STRIDE * Count> blocks{};
     std::array<std::atomic<uint32_t>, PoolClass::words_for(Count)> used{};

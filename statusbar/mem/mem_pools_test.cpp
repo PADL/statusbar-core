@@ -10,6 +10,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory_resource>
 #include <set>
 #include <span>
@@ -98,6 +99,63 @@ TEST(mem_pools, a_class_that_cannot_be_made_holds_nothing)
     EXPECT_FALSE((PoolClass{bytes, 32, 16, {}}.valid()));     // no bitmap
     PoolClass const two{bytes, 20, 16, used};                 // 20 rounds up to a 32-byte stride
     EXPECT_EQ(two.capacity(), 2U);
+}
+
+TEST(mem_pools, a_stride_is_the_size_rounded_up_or_none)
+{
+    constexpr size_t MOST = std::numeric_limits<size_t>::max();
+    constexpr size_t TOP_BIT = MOST - (MOST >> 1U);
+    static_assert(PoolClass::stride_for(20, 16) == 32);
+    static_assert(PoolClass::stride_for(MOST - 14, 16) == 0);
+    EXPECT_EQ(PoolClass::stride_for(1, 1), 1U);
+    EXPECT_EQ(PoolClass::stride_for(20, 16), 32U);
+    EXPECT_EQ(PoolClass::stride_for(32, 16), 32U);
+    EXPECT_EQ(PoolClass::stride_for(33, 16), 48U);
+    EXPECT_EQ(PoolClass::stride_for(0, 16), 0U);   // no size
+    EXPECT_EQ(PoolClass::stride_for(32, 0), 0U);   // no alignment
+    EXPECT_EQ(PoolClass::stride_for(32, 24), 0U);  // not a power of two
+    // the last size that rounds inside size_t, and the first that does not
+    EXPECT_EQ(PoolClass::stride_for(MOST - 15, 16), MOST - 15);
+    EXPECT_EQ(PoolClass::stride_for(MOST - 14, 16), 0U);
+    EXPECT_EQ(PoolClass::stride_for(MOST, 16), 0U);
+    EXPECT_EQ(PoolClass::stride_for(MOST, 1), MOST);
+    EXPECT_EQ(PoolClass::stride_for(1, TOP_BIT), TOP_BIT);
+    EXPECT_EQ(PoolClass::stride_for(TOP_BIT, TOP_BIT), TOP_BIT);
+    EXPECT_EQ(PoolClass::stride_for(TOP_BIT + 1, TOP_BIT), 0U);
+}
+
+TEST(mem_pools, a_block_size_that_rounds_past_size_t_makes_no_class)
+{
+    constexpr size_t MOST = std::numeric_limits<size_t>::max();
+    alignas(16) std::array<uint8_t, 64> bytes{};
+    std::array<std::atomic<uint32_t>, 1> used{};
+    EXPECT_FALSE((PoolClass{bytes, MOST, 16, used}.valid()));
+    EXPECT_FALSE((PoolClass{bytes, MOST - 14, 16, used}.valid()));  // the sum wraps to 0
+    EXPECT_FALSE((PoolClass{bytes, MOST - 15, 16, used}.valid()));  // rounds to itself: no block fits
+    EXPECT_FALSE((PoolClass{bytes, MOST, 1, used}.valid()));
+    PoolClass none{bytes, MOST - 14, 16, used};
+    EXPECT_EQ(none.capacity(), 0U);
+    EXPECT_EQ(none.try_allocate(), nullptr);
+    EXPECT_FALSE(none.owns(bytes.data()));
+}
+
+TEST(mem_pools, a_bitmap_has_a_word_for_every_32_blocks_started)
+{
+    constexpr size_t MOST = std::numeric_limits<size_t>::max();
+    static_assert(PoolClass::words_for(33) == 2);
+    EXPECT_EQ(PoolClass::words_for(0), 0U);
+    EXPECT_EQ(PoolClass::words_for(1), 1U);
+    EXPECT_EQ(PoolClass::words_for(32), 1U);
+    EXPECT_EQ(PoolClass::words_for(33), 2U);
+    EXPECT_EQ(PoolClass::words_for(64), 2U);
+    EXPECT_EQ(PoolClass::words_for(MOST), (MOST / 32) + 1);  // no wrap to 0
+
+    static_assert(PoolClass::blocks_for(2) == 64);
+    EXPECT_EQ(PoolClass::blocks_for(0), 0U);
+    EXPECT_EQ(PoolClass::blocks_for(1), 32U);
+    EXPECT_EQ(PoolClass::blocks_for(MOST / 32), (MOST / 32) * 32);  // the last product inside size_t
+    EXPECT_EQ(PoolClass::blocks_for((MOST / 32) + 1), MOST);        // past it: every block size_t can count
+    EXPECT_EQ(PoolClass::blocks_for(MOST), MOST);
 }
 
 TEST(mem_pools, a_class_aligns_storage_that_is_not)

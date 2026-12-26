@@ -17,16 +17,6 @@ namespace {
 
 constexpr uint32_t ALL_BITS = ~uint32_t{0};
 
-[[nodiscard]] constexpr auto power_of_two(size_t const value) noexcept -> bool
-{
-    return (value != 0) && ((value & (value - 1)) == 0);
-}
-
-[[nodiscard]] constexpr auto round_up(size_t const value, size_t const step) noexcept -> size_t
-{
-    return (value + step - 1) / step * step;
-}
-
 /// The bits of the last bitmap word that are past the last block.
 [[nodiscard]] constexpr auto past_the_end_bits(size_t const count) noexcept -> uint32_t
 {
@@ -66,16 +56,16 @@ PoolClass::PoolClass(
     size_t const block_size,
     size_t const alignment,
     std::span<std::atomic<uint32_t>> const used) noexcept
-    : PoolClass(layout_of(storage, block_size, alignment, used.size() * WORD_BITS), used)
+    : PoolClass(layout_of(storage, block_size, alignment, blocks_for(used.size())), used)
 {}
 
 auto PoolClass::layout_of(
     std::span<uint8_t> const storage, size_t const block_size, size_t const alignment, size_t const most_blocks) noexcept -> Layout
 {
-    if ((block_size == 0) || (!power_of_two(alignment))) {
+    size_t const stride = stride_for(block_size, alignment);
+    if (stride == 0) {
         return {};
     }
-    size_t const stride = round_up(block_size, alignment);
     std::span<uint8_t> const usable = aligned_part(storage, alignment, stride);
     size_t const count = std::min(usable.size() / stride, most_blocks);
     return count == 0

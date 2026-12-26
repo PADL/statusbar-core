@@ -9,6 +9,7 @@ statusbar_add_module(
   mem_pools.cpp
   DEPS
   statusbar-itc
+  statusbar-safe_arith
   statusbar-status
   TESTS
   mem_pmr_unique_test.cpp
