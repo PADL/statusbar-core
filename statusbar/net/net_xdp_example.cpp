@@ -193,18 +193,10 @@ auto parse_toml_filter_tables(statusbar::config::Config const& toml_config, std:
     }
 }
 
-/// Build filter rules from CLI flags and TOML [[filter]] tables
-[[nodiscard]] auto build_filter_rules(Config const& config, int argc, char** argv) -> std::vector<CompiledRule<32>>
-{  // NOLINT(statusbar-block-statements) a long block that waits for a split
-    std::vector<CompiledRule<32>> rules;
-    rules.reserve(config.ethertypes.size() + config.udp_ports.size());
-
-    // Build rules from typed ethertype vector
-    for (auto val : config.ethertypes) {
-        rules.push_back(make_ethertype_rule(static_cast<std::uint16_t>(val), XdpAction::redirect_xsk));
-    }
-
-    // Build rules from typed UDP port vector
+/// Add a redirect rule for each --udp-port value, with a note when there is
+/// one that the port itself is not matched.
+auto append_udp_port_rules(Config const& config, std::vector<CompiledRule<32>>& rules) -> void
+{
     if (!config.udp_ports.empty()) {
         std::println(
             stderr,
@@ -214,8 +206,13 @@ auto parse_toml_filter_tables(statusbar::config::Config const& toml_config, std:
     for (auto val : config.udp_ports) {
         rules.push_back(make_udp_port_rule(static_cast<std::uint16_t>(val), XdpAction::redirect_xsk));
     }
+}
 
-    // Re-parse --config-load files to extract [[filter]] array-of-tables
+/// Read each --config-load file named on the command line again and add the
+/// rules of its [[filter]] array-of-tables. A file that does not load adds
+/// nothing.
+auto append_config_file_rules(int argc, char** argv, std::vector<CompiledRule<32>>& rules) -> void
+{
     for (int i = 1; i < argc; ++i) {
         std::string_view const arg{argv[i]};
         std::string file;
@@ -233,25 +230,32 @@ auto parse_toml_filter_tables(statusbar::config::Config const& toml_config, std:
             parse_toml_filter_tables(toml_config, rules);
         }
     }
+}
+
+/// Build filter rules from CLI flags and TOML [[filter]] tables
+[[nodiscard]] auto build_filter_rules(Config const& config, int argc, char** argv) -> std::vector<CompiledRule<32>>
+{
+    std::vector<CompiledRule<32>> rules;
+    rules.reserve(config.ethertypes.size() + config.udp_ports.size());
+
+    // Build rules from typed ethertype vector
+    for (auto val : config.ethertypes) {
+        rules.push_back(make_ethertype_rule(static_cast<std::uint16_t>(val), XdpAction::redirect_xsk));
+    }
+
+    // Build rules from typed UDP port vector
+    append_udp_port_rules(config, rules);
+
+    // Re-parse --config-load files to extract [[filter]] array-of-tables
+    append_config_file_rules(argc, argv, rules);
 
     return rules;
 }
 
-/// Log a one-line packet summary, optionally with hex dump
-auto log_packet(std::span<uint8_t const> data, int64_t timestamp_ns, int64_t& first_timestamp_ns, bool verbose) -> void
-{  // NOLINT(statusbar-block-statements) a long block that waits for a split
-    // Relative timestamp
-    if (first_timestamp_ns == 0) {
-        first_timestamp_ns = timestamp_ns;
-    }
-    double rel_sec = static_cast<double>(timestamp_ns - first_timestamp_ns) / 1'000'000'000.0;
-
-    // Need at least 14 bytes for Ethernet header
-    if (data.size() < 14) {
-        std::println(stderr, "[{:10.6f}] <short frame {} bytes>", rel_sec, data.size());
-        return;
-    }
-
+/// Log the one-line summary of a frame that has its Ethernet header: when,
+/// from whom to whom, the ethertype's name and the frame's size.
+auto log_frame_summary(double rel_sec, std::span<uint8_t const> data) -> void
+{
     // Parse Ethernet header: dst[6] src[6] ethertype[2]
     auto const* dst = data.data();
     auto const* src = data.data() + 6;
@@ -276,16 +280,39 @@ auto log_packet(std::span<uint8_t const> data, int64_t timestamp_ns, int64_t& fi
         dst[5],
         statusbar::ieee::ethertype_name(ethertype).view(),
         data.size());
+}
+
+/// Log the first 64 bytes of a frame in hex, 16 to a line.
+auto log_hex_dump(std::span<uint8_t const> data) -> void
+{
+    size_t const dump_len = std::min(data.size(), size_t{64});
+    for (size_t i = 0; i < dump_len; i += 16) {
+        std::print(stderr, "  {:04x}: ", i);
+        for (size_t j = i; (j < (i + 16)) && (j < dump_len); ++j) {
+            std::print(stderr, "{:02x} ", data[j]);
+        }
+        std::println(stderr, "");
+    }
+}
+
+/// Log a one-line packet summary, optionally with hex dump
+auto log_packet(std::span<uint8_t const> data, int64_t timestamp_ns, int64_t& first_timestamp_ns, bool verbose) -> void
+{
+    // Relative timestamp
+    if (first_timestamp_ns == 0) {
+        first_timestamp_ns = timestamp_ns;
+    }
+    double rel_sec = static_cast<double>(timestamp_ns - first_timestamp_ns) / 1'000'000'000.0;
+
+    // Need at least 14 bytes for Ethernet header
+    if (data.size() < 14) {
+        std::println(stderr, "[{:10.6f}] <short frame {} bytes>", rel_sec, data.size());
+        return;
+    }
+    log_frame_summary(rel_sec, data);
 
     if (verbose) {
-        size_t const dump_len = std::min(data.size(), size_t{64});
-        for (size_t i = 0; i < dump_len; i += 16) {
-            std::print(stderr, "  {:04x}: ", i);
-            for (size_t j = i; (j < (i + 16)) && (j < dump_len); ++j) {
-                std::print(stderr, "{:02x} ", data[j]);
-            }
-            std::println(stderr, "");
-        }
+        log_hex_dump(data);
     }
 }
 
