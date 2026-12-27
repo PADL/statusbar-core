@@ -6,6 +6,7 @@
 #include "statusbar/status/status.hpp"
 #include "statusbar/toml/toml_value.hpp"
 
+#include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <filesystem>
@@ -59,6 +60,27 @@ void ArgumentSpecs::add_choice(
     });
 }
 
+auto written_choice(toml::Value const& value) -> std::optional<std::string>
+{
+    if (auto const text = value.as_string(); text.has_value()) {
+        return std::string{*text};
+    }
+    if (auto const whole = value.as_integer(); whole.has_value()) {
+        return std::to_string(*whole);
+    }
+    if (auto const real = value.as_float(); real.has_value()) {
+        return std::format("{}", *real);
+    }
+    return std::nullopt;
+}
+
+auto choice_value(toml::Table const& root, std::string_view const name, std::string_view const default_value) -> std::string
+{
+    auto const* const value = root.get_path(name);
+    auto written = (value == nullptr) ? std::nullopt : written_choice(*value);
+    return written.has_value() ? std::move(*written) : std::string{default_value};
+}
+
 namespace {
 
 // Says on stderr which option's value its binding refused, the way the
@@ -69,23 +91,67 @@ auto report_refused(ArgumentSpec const& spec, Status const& refused) -> Status
     return refused;
 }
 
+// The choices of an option, as the error for a value off the list names them.
+auto listed_choices(ArgumentSpec const& spec) -> std::string
+{
+    std::string list;
+    for (auto const& choice : spec.choices) {
+        list += list.empty() ? "" : ", ";
+        list += choice;
+    }
+    return list;
+}
+
+// True for an option that is not a choice, for a choice that was not given,
+// and for a choice written as one of the values on its list.
+auto choice_is_listed(ArgumentSpec const& spec, toml::Table const& root) -> bool
+{
+    auto const* const value = (spec.type == ArgType::Choice) ? root.get_path(spec.name) : nullptr;
+    if (value == nullptr) {
+        return true;
+    }
+    auto const written = written_choice(*value);
+    return written.has_value() && (std::ranges::find(spec.choices, *written) != spec.choices.end());
+}
+
+// Says on stderr which choice was given a value off its list, and what the list holds.
+auto report_unlisted_choice(ArgumentSpec const& spec) -> Status
+{
+    std::println(stderr, "Error: Value of option '--{}' is not one of: {}", spec.name, listed_choices(spec));
+    return failure(std::errc::invalid_argument);
+}
+
+// One option's value handed to its setter.
+auto apply_binding_of(ArgumentSpec const& spec, toml::Table const& root) -> Status
+{
+#if __cpp_exceptions
+    try {
+#endif
+        auto const applied = spec.apply_binding(root);
+        return applied ? applied : report_refused(spec, applied);
+#if __cpp_exceptions
+    } catch (Status const& status) {
+        return status;
+    }
+#endif
+}
+
+// One option held to what it takes, and then handed to its setter when it has one.
+auto apply_one(ArgumentSpec const& spec, toml::Table const& root) -> Status
+{
+    if (!choice_is_listed(spec, root)) {
+        return report_unlisted_choice(spec);
+    }
+    return static_cast<bool>(spec.apply_binding) ? apply_binding_of(spec, root) : success();
+}
+
 }  // namespace
 
 auto ArgumentSpecs::apply(toml::Table const& root) const -> Status
 {
     for (auto const& spec : specs_) {
-        if (static_cast<bool>(spec.apply_binding)) {
-#if __cpp_exceptions
-            try {
-#endif
-                if (auto const applied = spec.apply_binding(root); !applied) {
-                    return report_refused(spec, applied);
-                }
-#if __cpp_exceptions
-            } catch (Status const& status) {
-                return status;
-            }
-#endif
+        if (auto const applied = apply_one(spec, root); !applied) {
+            return applied;
         }
     }
     return success();

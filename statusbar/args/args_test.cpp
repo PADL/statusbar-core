@@ -642,4 +642,121 @@ TEST(args_cli_types, bool_get_value)
     EXPECT_TRUE(val);
 }
 
+//
+// A choice is held to its list
+//
+
+namespace {
+
+// A choice option of two modes and an option after it, and what their setters were given.
+struct ModeOptions
+{
+    std::string mode{"unset"};
+    bool later{false};
+    ArgumentSpecs specs;
+
+    ModeOptions()
+    {
+        specs.add_choice("mode", "Mode", {"fast", "slow"}, "fast", [this](std::string_view v) { mode = v; });
+        specs.add_flag("later", "test", [this](bool) { later = true; });
+    }
+};
+
+// What the setter of a choice among `choices` is given for `value`: nothing when apply() refuses the value.
+auto chosen_for(std::initializer_list<char const*> choices, toml::Value const& value) -> std::optional<std::string>
+{
+    std::optional<std::string> given;
+    ArgumentSpecs specs;
+    specs.add_choice("pick", "test", choices, "", [&](std::string_view v) { given = std::string{v}; });
+    toml::Table root;
+    root.set("pick", value);
+    return specs.apply(root).has_value() ? given : std::nullopt;
+}
+
+}  // namespace
+
+TEST(args_choices, a_choice_off_its_list_is_refused_and_no_setter_after_it_is_called)
+{
+    ModeOptions options;
+    toml::Table root;
+    root.set("mode", toml::Value{std::string{"quick"}});
+    EXPECT_FALSE(options.specs.apply(root).has_value());
+    EXPECT_EQ(options.mode, "unset");
+    EXPECT_FALSE(options.later);
+}
+
+TEST(args_choices, a_choice_on_its_list_is_given_to_its_setter)
+{
+    ModeOptions options;
+    toml::Table root;
+    root.set("mode", toml::Value{std::string{"slow"}});
+    EXPECT_TRUE(options.specs.apply(root).has_value());
+    EXPECT_EQ(options.mode, "slow");
+    EXPECT_TRUE(options.later);
+}
+
+TEST(args_choices, a_choice_that_is_not_given_takes_its_default_whatever_the_list_holds)
+{
+    ModeOptions options;
+    EXPECT_TRUE(options.specs.apply(toml::Table{}).has_value());
+    EXPECT_EQ(options.mode, "fast");
+
+    std::string action{"unset"};
+    ArgumentSpecs specs;
+    specs.add_choice("action", "test", {"pass", "drop"}, "", [&](std::string_view v) { action = v; });
+    EXPECT_TRUE(specs.apply(toml::Table{}).has_value());
+    EXPECT_EQ(action, "");
+}
+
+TEST(args_choices, a_choice_is_matched_as_it_is_written)
+{
+    EXPECT_FALSE(chosen_for({"fast", "slow"}, toml::Value{std::string{"Fast"}}).has_value());
+    EXPECT_FALSE(chosen_for({"fast", "slow"}, toml::Value{std::string{"fast "}}).has_value());
+    EXPECT_FALSE(chosen_for({"fast", "slow"}, toml::Value{std::string{""}}).has_value());
+    EXPECT_FALSE(chosen_for({"zero_copy", "copy"}, toml::Value{std::string{"zero-copy"}}).has_value());
+}
+
+TEST(args_choices, a_choice_written_as_a_number_is_matched_by_its_digits)
+{
+    EXPECT_EQ(chosen_for({"44100", "48000"}, toml::Value{int64_t{44100}}), std::optional<std::string>{"44100"});
+    EXPECT_FALSE(chosen_for({"44100", "48000"}, toml::Value{int64_t{22050}}).has_value());
+    EXPECT_EQ(chosen_for({"23.976", "24"}, toml::Value{23.976}), std::optional<std::string>{"23.976"});
+    EXPECT_EQ(chosen_for({"23.976", "24"}, toml::Value{24.0}), std::optional<std::string>{"24"});
+    EXPECT_FALSE(chosen_for({"23.976", "24"}, toml::Value{29.97}).has_value());
+}
+
+TEST(args_choices, a_choice_given_a_value_that_is_no_text_and_no_number_is_refused)
+{
+    EXPECT_FALSE(chosen_for({"true", "false"}, toml::Value{true}).has_value());
+    EXPECT_FALSE(chosen_for({"fast", "slow"}, toml::Value{toml::Table{}}).has_value());
+}
+
+TEST(args_choices, a_choice_without_a_setter_is_held_to_its_list)
+{
+    ArgumentSpecs specs;
+    specs.add_choice("mode", "Mode", {"fast", "slow"}, "fast");
+    toml::Table root;
+    root.set("mode", toml::Value{std::string{"quick"}});
+    EXPECT_FALSE(specs.apply(root).has_value());
+    root.set("mode", toml::Value{std::string{"slow"}});
+    EXPECT_TRUE(specs.apply(root).has_value());
+    EXPECT_TRUE(specs.apply(toml::Table{}).has_value());
+}
+
+TEST(args_choices, a_merged_choice_is_held_to_its_list_under_its_new_name)
+{
+    ModeOptions inner;
+    ArgumentSpecs specs;
+    specs.merge(inner.specs, "stream.");
+
+    toml::Table root;
+    root.get_or_create_table("stream")->set("mode", toml::Value{std::string{"quick"}});
+    EXPECT_FALSE(specs.apply(root).has_value());
+    EXPECT_EQ(inner.mode, "unset");
+
+    root.get_or_create_table("stream")->set("mode", toml::Value{std::string{"slow"}});
+    EXPECT_TRUE(specs.apply(root).has_value());
+    EXPECT_EQ(inner.mode, "slow");
+}
+
 TEST_MAIN(statusbar_args, args_test)

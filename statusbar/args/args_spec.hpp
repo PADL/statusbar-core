@@ -260,6 +260,19 @@ template <typename T>
     return (v == nullptr) || toml::scalar_fits<T>(*v);
 }
 
+/// How a choice was written: the text of a string, and the digits of a
+/// number, so that `rate = 48000` in a file is the choice "48000". Nothing
+/// for a value of another kind.
+/// @param value The value the option holds
+[[nodiscard]] auto written_choice(toml::Value const& value) -> std::optional<std::string>;
+
+/// The value a choice option's setter is given: how the option was written
+/// in @p root, or the default when it is not there or is no text and no number.
+/// @param root The parsed configuration table
+/// @param name Argument name
+/// @param default_value The option's default
+[[nodiscard]] auto choice_value(toml::Table const& root, std::string_view name, std::string_view default_value) -> std::string;
+
 /// Helper to convert default value to string for storage
 /// @param value The default value to convert
 template <typename T>
@@ -395,10 +408,12 @@ class ArgumentSpecs
     }
 
     /// Add a choice argument with binding lambda
+    /// apply() gives the lambda a value on the list, or the default when the option was not given:
+    /// a value off the list is refused there and the lambda is not called
     /// @param name Argument name (without --)
     /// @param description Help text
     /// @param choices Valid choice values
-    /// @param default_value Default value
+    /// @param default_value Default value, which need not be on the list
     /// @param setter Lambda: void(std::string_view) - throws Status on failure
     template <typename Func>
         requires std::invocable<Func, std::string_view>
@@ -421,16 +436,8 @@ class ArgumentSpecs
         auto& spec = specs_.back();
         spec.apply_binding = [setter = std::forward<Func>(setter), name_str = std::string{name}, def = std::string{default_value}](
                                  toml::Table const& root) -> Status {
-            auto const* v = root.get_path(name_str);
-            if (v == nullptr) {
-                setter(def);
-                return success();
-            }
-            if (auto s = v->as_string(); s.has_value()) {
-                setter(*s);
-                return success();
-            }
-            setter(def);
+            std::string const chosen = choice_value(root, name_str, def);
+            setter(std::string_view{chosen});
             return success();
         };
     }
@@ -608,6 +615,8 @@ class ArgumentSpecs
     /// Apply all bindings from config to bound destinations
     /// A number outside the type of its option stops the walk: the option is
     /// named on stderr, its setter and those of the options after it are not called.
+    /// So does a choice given a value that is not on its list, with or without a
+    /// setter: the option and its list are named on stderr.
     /// @param root The parsed configuration table
     /// @return Status - success or failure with error code (a value out of range, or from thrown Status exception)
     [[nodiscard]] auto apply(toml::Table const& root) const -> Status;
