@@ -92,7 +92,9 @@ auto XdpErrorCategory::message(int ev) const -> std::string
         case XdpError::launch_time_not_supported:
             return "The kernel or this NIC does not time AF_XDP frames: Linux 6.15 and a driver with the feature are needed";
         case XdpError::invalid_umem_geometry:
-            return "The UMEM frame size or headroom is not one the kernel will register";
+            return "The UMEM frame size, frame count or headroom is not one the kernel will register";
+        case XdpError::invalid_ring_size:
+            return "A ring size or the completion drain count is more than the 32 bits it is carried in";
         default:
             return "Unknown XDP error";
     }
@@ -1351,6 +1353,16 @@ auto XdpContext::open(XdpConfig const& config) -> Status
         close();
         return failure(XdpError::invalid_umem_geometry);
     }
+    // The counts, before the frame count is multiplied by the frame size and
+    // before a ring size is cut to the 32 bits it is carried in.
+    if (!detail::umem_size_fits(config.umem_frame_count, config.umem_frame_size)) {
+        close();
+        return failure(XdpError::invalid_umem_geometry);
+    }
+    if (!detail::ring_sizes_fit(config)) {
+        close();
+        return failure(XdpError::invalid_ring_size);
+    }
     auto umem_result = umem_.allocate(
         config.umem_frame_count,
         config.umem_frame_size,
@@ -1693,19 +1705,25 @@ auto XdpContext::rx_start(RxTimePoint const now) -> StatusValue<std::optional<Et
     return std::optional<EthernetRxSlot>{take_rx_desc(idx, now)};
 }
 
-auto XdpContext::take_rx_desc(uint32_t const idx, RxTimePoint const now) -> EthernetRxSlot
+auto XdpContext::take_rx_desc(uint32_t const idx, RxTimePoint const now) -> std::optional<EthernetRxSlot>
 {
-    auto const* desc = xsk_ring_cons__rx_desc(&rings_.rx, idx);
-    EthernetRxSlot const slot{
-        .handle = desc->addr,
-        .buffer = umem_.readable_span(desc->addr, desc->len),
-        .timestamp_ns = rx_timestamp_ns(now),
-    };
+    struct xdp_desc const desc = *xsk_ring_cons__rx_desc(&rings_.rx, idx);
     // Release ring slot — UMEM frame remains valid until rx_release(handle)
     xsk_ring_cons__release(&rings_.rx, 1);
+    // The descriptor is the kernel's word on where the frame lies. One that
+    // leaves its UMEM frame is not delivered; its frame goes back on the
+    // free list when the address is one of the UMEM's at all.
+    if (!umem_.holds(desc.addr, desc.len)) {
+        umem_.free_frame(desc.addr);
+        return std::nullopt;
+    }
     ++budget_.rx_cycle_count;
     ++stats_.rx_count;
-    return slot;
+    return EthernetRxSlot{
+        .handle = desc.addr,
+        .buffer = umem_.readable_span(desc.addr, desc.len),
+        .timestamp_ns = rx_timestamp_ns(now),
+    };
 }
 
 auto XdpContext::fill_replenish() -> Status

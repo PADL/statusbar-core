@@ -43,15 +43,18 @@ extern unsigned int const xdp_filter_bpf_o_len;
 #include "statusbar/net/net_posix_util.hpp"
 #include "statusbar/net/net_tcam_bpf_abi.h"
 #include "statusbar/net/net_xdp_modes.hpp"
+#include "statusbar/safe_arith/safe_arith.hpp"
 #include "statusbar/status/status.hpp"
 #include "statusbar/status/throw_or_abort.hpp"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <limits>
 #include <memory_resource>
 #include <optional>
 #include <span>
@@ -105,6 +108,7 @@ enum class XdpError
     tx_metadata_not_supported,
     launch_time_not_supported,
     invalid_umem_geometry,
+    invalid_ring_size,
 };
 
 class XdpErrorCategory : public std::error_category
@@ -996,6 +1000,49 @@ inline constexpr size_t xdp_min_frame_size = 2048;
     return headroom < (frame_size - xdp_packet_headroom);
 }
 
+// The sizes a configuration gives are tested the same way, before open()
+// multiplies them or hands them to libxdp.
+
+/// The largest count a ring's size field carries: xsk_umem_config,
+/// xsk_socket_config and the ring calls hold it in 32 bits.
+inline constexpr size_t xdp_max_ring_size = std::numeric_limits<uint32_t>::max();
+
+/// Whether each count of @p config that is carried in 32 bits fits them: the
+/// four ring sizes, and the completions one tx_complete() drains.
+[[nodiscard]] constexpr auto ring_sizes_fit(XdpConfig const& config) noexcept -> bool
+{
+    size_t const largest = std::max(
+        {config.rx_ring_size,
+         config.tx_ring_size,
+         config.fill_ring_size,
+         config.completion_ring_size,
+         config.completion_drain_max});
+    return largest <= xdp_max_ring_size;
+}
+
+/// Whether a UMEM of @p frame_count frames of @p frame_size octets has a
+/// size in octets that a size_t holds.
+[[nodiscard]] constexpr auto umem_size_fits(size_t const frame_count, size_t const frame_size) noexcept -> bool
+{
+    return can_multiply(frame_count, frame_size);
+}
+
+/// How a UMEM is cut: the octets of one frame, and of the whole area, which
+/// is a whole number of frames.
+struct UmemExtent
+{
+    size_t frame_size{0};
+    size_t area_size{0};
+};
+
+/// Whether the @p length octets a descriptor places at @p addr lie in one
+/// frame of @p umem: the address is in the area, and the octets end at or
+/// before the end of the frame the address is in.
+[[nodiscard]] constexpr auto desc_lies_in_frame(uint64_t const addr, uint32_t const length, UmemExtent const& umem) noexcept -> bool
+{
+    return (umem.frame_size != 0) && (addr < umem.area_size) && (length <= (umem.frame_size - (addr % umem.frame_size)));
+}
+
 }  // namespace detail
 
 // ──────────────────────────────────────────────
@@ -1247,10 +1294,17 @@ class UmemRegion
 
     [[nodiscard]] auto alloc_frame() -> std::optional<uint64_t> { return free_list_.pop(); }
 
-    /// @param addr UMEM frame address to return to the free list
+    /// Whether @p len octets at @p addr lie in one frame of this UMEM.
+    [[nodiscard]] auto holds(uint64_t addr, uint32_t len) const noexcept -> bool
+    {
+        return desc_lies_in_frame(addr, len, UmemExtent{.frame_size = frame_size_, .area_size = area_size_});
+    }
+
+    /// @param addr UMEM frame address to return to the free list. An address
+    ///        outside the UMEM names no frame of it and is not listed.
     void free_frame(uint64_t addr) noexcept
     {
-        if (frame_size_ != 0) {
+        if ((frame_size_ != 0) && (addr < area_size_)) {
             free_list_.push((addr / frame_size_) * frame_size_);
         }
     }
@@ -2152,7 +2206,7 @@ class XdpContext
     detail::InterfaceId interface_;
     /// The frame at RX ring entry @p idx as a slot stamped @p now, the ring
     /// entry released: the UMEM frame stays valid until rx_release(handle).
-    [[nodiscard]] auto take_rx_desc(uint32_t idx, RxTimePoint now) -> EthernetRxSlot;
+    [[nodiscard]] auto take_rx_desc(uint32_t idx, RxTimePoint now) -> std::optional<EthernetRxSlot>;
 
     detail::CycleBudget budget_;
     Stats stats_{};

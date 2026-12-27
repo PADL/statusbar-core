@@ -254,6 +254,14 @@ TEST(any_ethernet_port, the_backend_configs_follow_the_one_port_config)
     EXPECT_TRUE(xdp.bind_mode == XdpBindMode::copy);
     EXPECT_TRUE(xdp.filter_rules.empty());  // none given: none handed on
 
+    // A ring too large to double gets fill and completion sizes no ring can
+    // have, which the xdp backend refuses at open.
+    auto huge = config;
+    huge.ring_size = (SIZE_MAX / 2) + 129;
+    EXPECT_EQ(xdp_config_from(huge).fill_ring_size, SIZE_MAX);
+    EXPECT_EQ(xdp_config_from(huge).completion_ring_size, SIZE_MAX);
+    EXPECT_FALSE(detail::ring_sizes_fit(xdp_config_from(huge)));
+
     // A negative priority is "leave the socket's default", which mmap spells as 0.
     auto negative = config;
     negative.priority = -1;

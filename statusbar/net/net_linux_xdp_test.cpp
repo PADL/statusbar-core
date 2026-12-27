@@ -1503,7 +1503,10 @@ TEST(xdp_kernel_stats, reading_a_closed_descriptor_fails)
 // with no socket behind them, so they are checked on every platform.
 #include "statusbar/net/net_linux_xdp.hpp"
 
+#include <cstddef>
 #include <cstdint>
+#include <string>
+#include <system_error>
 #include <type_traits>
 
 // Off, armed by set(true), polling once a kick got through, off again by
@@ -1574,6 +1577,65 @@ TEST(xdp_socket_stats, the_stalled_kick_counter_is_part_of_the_stats)
     statusbar::net::XdpSocketStats const stats{};
     EXPECT_EQ(stats.tx_flush_stalled, std::uint64_t{0});
     static_assert(std::is_trivially_copyable_v<statusbar::net::XdpSocketStats>);
+}
+
+// The sizes a configuration gives are plain numbers until open() uses them,
+// so what open() refuses is checked on every platform too.
+
+// libxdp and the kernel carry a ring's size in 32 bits. A larger one would
+// be cut to them: 2^32 + 256 would open as a ring of 256.
+TEST(xdp_config_sizes, a_ring_size_past_32_bits_is_not_one_a_ring_can_have)
+{
+    using statusbar::net::XdpConfig;
+    using statusbar::net::detail::ring_sizes_fit;
+    constexpr size_t PAST = (size_t{1} << 32) + 256;
+    EXPECT_TRUE(ring_sizes_fit(XdpConfig{}));
+    EXPECT_TRUE(ring_sizes_fit(XdpConfig{.rx_ring_size = UINT32_MAX, .completion_drain_max = UINT32_MAX}));
+    EXPECT_FALSE(ring_sizes_fit(XdpConfig{.rx_ring_size = PAST}));
+    EXPECT_FALSE(ring_sizes_fit(XdpConfig{.tx_ring_size = PAST}));
+    EXPECT_FALSE(ring_sizes_fit(XdpConfig{.fill_ring_size = PAST}));
+    EXPECT_FALSE(ring_sizes_fit(XdpConfig{.completion_ring_size = PAST}));
+    EXPECT_FALSE(ring_sizes_fit(XdpConfig{.completion_drain_max = PAST}));
+    EXPECT_FALSE(ring_sizes_fit(XdpConfig{.tx_ring_size = SIZE_MAX}));
+}
+
+// The UMEM is frame_count frames of frame_size octets in one mapping. 2^52 +
+// 16 frames of 4096 octets wrap a 64-bit size to 65536.
+TEST(xdp_config_sizes, a_umem_whose_octets_a_size_does_not_hold_is_refused)
+{
+    using statusbar::net::detail::umem_size_fits;
+    EXPECT_TRUE(umem_size_fits(1024, 4096));
+    EXPECT_TRUE(umem_size_fits(0, 4096));
+    EXPECT_TRUE(umem_size_fits(SIZE_MAX / 4096, 4096));
+    EXPECT_FALSE(umem_size_fits((SIZE_MAX / 4096) + 1, 4096));
+    EXPECT_FALSE(umem_size_fits((size_t{1} << 52) + 16, 4096));
+    EXPECT_FALSE(umem_size_fits(SIZE_MAX, 2048));
+}
+
+// A descriptor is the kernel's word on where a frame lies in the UMEM. It is
+// believed only when the frame stays inside one UMEM frame.
+TEST(xdp_descriptor, a_descriptor_is_taken_only_when_it_lies_in_one_umem_frame)
+{
+    using statusbar::net::detail::desc_lies_in_frame;
+    using statusbar::net::detail::UmemExtent;
+    constexpr UmemExtent UMEM{.frame_size = 4096, .area_size = 4096 * 1024};
+    EXPECT_TRUE(desc_lies_in_frame(256, 1514, UMEM));
+    EXPECT_TRUE(desc_lies_in_frame((4096 * 1023) + 256, 4096 - 256, UMEM));  // to the last octet of the last frame
+    EXPECT_TRUE(desc_lies_in_frame(4096, 0, UMEM));
+    EXPECT_FALSE(desc_lies_in_frame((4096 * 1023) + 256, 4096 - 255, UMEM));  // one octet into the next frame
+    EXPECT_FALSE(desc_lies_in_frame(256, 4096, UMEM));
+    EXPECT_FALSE(desc_lies_in_frame(4096 * 1024, 0, UMEM));  // the address is past the UMEM
+    EXPECT_FALSE(desc_lies_in_frame(uint64_t{1} << 36, 60, UMEM));
+    EXPECT_FALSE(desc_lies_in_frame(UINT64_MAX, UINT32_MAX, UMEM));
+    EXPECT_FALSE(desc_lies_in_frame(0, 0, UmemExtent{}));  // no UMEM
+}
+
+// The refusal for a ring size has a message of its own.
+TEST(xdp_error, a_ring_size_that_does_not_fit_says_so)
+{
+    std::error_code const ec = statusbar::net::XdpError::invalid_ring_size;
+    EXPECT_TRUE(ec.message().find("Unknown") == std::string::npos);
+    EXPECT_TRUE(ec.message() != std::error_code{statusbar::net::XdpError::invalid_umem_geometry}.message());
 }
 
 //

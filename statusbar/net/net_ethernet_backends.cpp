@@ -7,8 +7,23 @@
 
 #include "statusbar/net/net_any_ethernet_port.hpp"
 #include "statusbar/net/net_error.hpp"
+#include "statusbar/safe_arith/safe_arith.hpp"
+
+#include <limits>
 
 namespace statusbar::net {
+
+namespace {
+
+/// Twice @p ring_size, for the fill and completion rings. A ring too large
+/// to double gets the largest size_t: no ring can have that size, so
+/// XdpContext::open() refuses the configuration.
+[[nodiscard]] constexpr auto twice_ring_size(size_t const ring_size) noexcept -> size_t
+{
+    return can_multiply(ring_size, size_t{2}) ? (ring_size * 2) : std::numeric_limits<size_t>::max();
+}
+
+}  // namespace
 
 auto rawnet_config_from(AnyEthernetPortConfig const& config) noexcept -> RawnetPortConfig
 {
@@ -38,8 +53,8 @@ auto xdp_config_from(AnyEthernetPortConfig const& config) noexcept -> XdpConfig
         .queue_id = config.xdp_queue_id,
         .rx_ring_size = config.ring_size,
         .tx_ring_size = config.ring_size,
-        .fill_ring_size = config.ring_size * 2,
-        .completion_ring_size = config.ring_size * 2,
+        .fill_ring_size = twice_ring_size(config.ring_size),
+        .completion_ring_size = twice_ring_size(config.ring_size),
         .tx_launch_time = config.xdp_tx_launch_time,
         .bind_mode = config.xdp_bind_mode,
         .attach_mode = config.xdp_attach_mode,

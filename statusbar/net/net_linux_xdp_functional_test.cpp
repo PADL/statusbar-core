@@ -70,6 +70,29 @@ TEST(xdp_umem_geometry, opening_with_an_impossible_frame_size_says_so)
     }
 }
 
+// A count past what carries it is refused at the same place: a ring size of
+// 2^32 + 256 is not opened as 256, and a UMEM whose octets wrap is not
+// mapped at the wrapped size.
+TEST(xdp_config_sizes, opening_with_a_count_past_what_carries_it_says_so)
+{
+    XdpContext context;
+    XdpConfig wide_ring{.interface_name = "lo"};
+    wide_ring.rx_ring_size = (size_t{1} << 32) + 256;
+    auto const ring = context.open(wide_ring);
+    EXPECT_FALSE(ring.has_value());
+    if (!ring) {
+        EXPECT_EQ(ring.error(), make_error_code(XdpError::invalid_ring_size));
+    }
+
+    XdpConfig wide_umem{.interface_name = "lo"};
+    wide_umem.umem_frame_count = (size_t{1} << 52) + 16;
+    auto const umem = context.open(wide_umem);
+    EXPECT_FALSE(umem.has_value());
+    if (!umem) {
+        EXPECT_EQ(umem.error(), make_error_code(XdpError::invalid_umem_geometry));
+    }
+}
+
 //
 // Bind / attach mode policy
 //
