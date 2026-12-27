@@ -67,4 +67,18 @@ TEST(net_rss, reading_loopbacks_table_reports_no_rss)
     }
 }
 
+// The forms that take the most buckets to read answer as the others do where there is no table.
+TEST(net_rss, the_forms_that_take_a_bucket_limit_report_no_rss_on_loopback)
+{
+    auto const table = rss_indirection("lo", 16);
+    EXPECT_FALSE(table.has_value());
+    if (!table) {
+        EXPECT_TRUE(table.error() == std::errc::operation_not_supported);
+    }
+    EXPECT_FALSE(set_rss_indirection_all("lo", 0, 16).has_value());
+    RssEthtool control{16};
+    EXPECT_FALSE(control.indirection("lo").has_value());
+    EXPECT_FALSE(control.steer_all("lo", 0).has_value());
+}
+
 TEST_MAIN(statusbar_net, net_rss_functional_test)

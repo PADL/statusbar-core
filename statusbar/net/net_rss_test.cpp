@@ -396,4 +396,25 @@ TEST(net_rss, reading_an_unknown_interface_is_told_apart_from_no_rss)
     }
 }
 
+//
+// The bucket count a driver reports is held to a number its reader gives
+//
+
+TEST(net_rss_limits, a_table_up_to_the_most_its_reader_reads_fits)
+{
+    EXPECT_TRUE(detail::rss_entries_fit(1, DefaultMaxRssEntries));
+    EXPECT_TRUE(detail::rss_entries_fit(128, DefaultMaxRssEntries));
+    EXPECT_TRUE(detail::rss_entries_fit(DefaultMaxRssEntries, DefaultMaxRssEntries));
+    EXPECT_FALSE(detail::rss_entries_fit(DefaultMaxRssEntries + 1, DefaultMaxRssEntries));
+    EXPECT_FALSE(detail::rss_entries_fit(0xFFFFFFFFU, DefaultMaxRssEntries));
+}
+
+TEST(net_rss_limits, a_program_names_its_own_number)
+{
+    EXPECT_TRUE(detail::rss_entries_fit(8192, 8192));
+    EXPECT_FALSE(detail::rss_entries_fit(8193, 8192));
+    EXPECT_FALSE(detail::rss_entries_fit(1, 0));
+    EXPECT_TRUE(detail::rss_entries_fit(0xFFFFFFFFU, 0xFFFFFFFFU));
+}
+
 TEST_MAIN(statusbar_net, net_rss_test)

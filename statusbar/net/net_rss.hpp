@@ -42,6 +42,20 @@ using RssIndirection = std::vector<uint32_t>;
 /// @param interface_name The interface to read, 1 to IFNAMSIZ-1 bytes
 [[nodiscard]] auto rss_indirection(std::string_view interface_name) -> StatusValue<RssIndirection>;
 
+/// The most hash buckets a table is read with when its caller names no other number.
+inline constexpr uint32_t DefaultMaxRssEntries{4096};
+
+/// As above, for a table of no more than `max_entries` buckets.
+///
+/// The driver says how many buckets its table has, and room for that many is
+/// made before they are read. The count is the driver's word, so it is held
+/// to a number the caller gives: a driver that reports more fails with
+/// `std::errc::value_too_large`, and no room is made. The form above reads
+/// with DefaultMaxRssEntries.
+/// @param interface_name The interface to read, 1 to IFNAMSIZ-1 bytes
+/// @param max_entries The most buckets the caller will read
+[[nodiscard]] auto rss_indirection(std::string_view interface_name, uint32_t max_entries) -> StatusValue<RssIndirection>;
+
 /// Point every RSS hash bucket of `interface_name` at `queue_id`, and return
 /// the table as it was.
 ///
@@ -62,6 +76,15 @@ using RssIndirection = std::vector<uint32_t>;
 /// @param interface_name The interface to steer, 1 to IFNAMSIZ-1 bytes
 /// @param queue_id The RX queue every bucket should land on
 [[nodiscard]] auto set_rss_indirection_all(std::string_view interface_name, uint32_t queue_id) -> StatusValue<RssIndirection>;
+
+/// As above, for a table of no more than `max_entries` buckets: a driver
+/// that reports more fails with `std::errc::value_too_large` and nothing is
+/// written.
+/// @param interface_name The interface to steer, 1 to IFNAMSIZ-1 bytes
+/// @param queue_id The RX queue every bucket should land on
+/// @param max_entries The most buckets the caller will read
+[[nodiscard]] auto set_rss_indirection_all(std::string_view interface_name, uint32_t queue_id, uint32_t max_entries)
+    -> StatusValue<RssIndirection>;
 
 /// Write `table` as the interface's RSS indirection table: the counterpart of
 /// set_rss_indirection_all, for restoring what it returned. An empty table
@@ -95,6 +118,14 @@ using RssIndirection = std::vector<uint32_t>;
 [[nodiscard]] auto rss_steered_to(std::span<uint32_t const> table, uint32_t queue_id) noexcept -> bool;
 
 namespace detail {
+
+/// Whether a table of the size a driver reports is one its reader will make room for.
+/// @param reported The bucket count the driver gave
+/// @param max_entries The most buckets the reader will read
+[[nodiscard]] constexpr auto rss_entries_fit(uint32_t const reported, uint32_t const max_entries) noexcept -> bool
+{
+    return reported <= max_entries;
+}
 
 /// What set_rss_indirection_all decides once it has the current table. Split
 /// out with no syscall in it so the decision can be tested without a NIC.
@@ -171,9 +202,18 @@ class RssControl
 class RssEthtool final : public RssControl
 {
   public:
+    RssEthtool() = default;
+
+    /// A control that reads tables of no more than `max_entries` buckets. One
+    /// made without the number reads with DefaultMaxRssEntries.
+    /// @param max_entries The most buckets a NIC's table may have
+    explicit RssEthtool(uint32_t const max_entries) noexcept
+        : max_entries_{max_entries}
+    {}
+
     [[nodiscard]] auto indirection(std::string_view interface_name) -> StatusValue<RssIndirection> override
     {
-        return rss_indirection(interface_name);
+        return rss_indirection(interface_name, max_entries_);
     }
 
     [[nodiscard]] auto set_indirection(std::string_view interface_name, std::span<uint32_t const> table) -> Status override
@@ -183,8 +223,11 @@ class RssEthtool final : public RssControl
 
     [[nodiscard]] auto steer_all(std::string_view interface_name, uint32_t queue_id) -> StatusValue<RssIndirection> override
     {
-        return set_rss_indirection_all(interface_name, queue_id);
+        return set_rss_indirection_all(interface_name, queue_id, max_entries_);
     }
+
+  private:
+    uint32_t max_entries_{DefaultMaxRssEntries};
 };
 
 /// Holds an interface steered to one RX queue, and puts the table back.

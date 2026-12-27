@@ -3,6 +3,7 @@
 
 #include "statusbar/net/net_rss.hpp"
 
+#include "statusbar/safe_arith/safe_arith.hpp"
 #include "statusbar/status/catch_or_status.hpp"
 
 #include <algorithm>
@@ -96,9 +97,17 @@ constexpr size_t IndirHeaderWords = 2;
 
 auto rss_indirection(std::string_view const interface_name) -> StatusValue<RssIndirection>
 {
+    return rss_indirection(interface_name, DefaultMaxRssEntries);
+}
+
+auto rss_indirection(std::string_view const interface_name, uint32_t const max_entries) -> StatusValue<RssIndirection>
+{
     auto const entries = read_indirection_size(interface_name);
     if (!entries) {
         return failure(entries.error());
+    }
+    if ((!detail::rss_entries_fit(*entries, max_entries)) || (!can_add(IndirHeaderWords, size_t{*entries}))) {
+        return failure(std::make_error_code(std::errc::value_too_large));
     }
     auto words = indir_request(ETHTOOL_GRXFHINDIR, *entries);
     if (auto const status = ethtool_words(interface_name, words); !status) {
@@ -140,7 +149,13 @@ auto set_rss_indirection(std::string_view const interface_name, std::span<uint32
 
 auto set_rss_indirection_all(std::string_view const interface_name, uint32_t const queue_id) -> StatusValue<RssIndirection>
 {
-    auto current = rss_indirection(interface_name);
+    return set_rss_indirection_all(interface_name, queue_id, DefaultMaxRssEntries);
+}
+
+auto set_rss_indirection_all(std::string_view const interface_name, uint32_t const queue_id, uint32_t const max_entries)
+    -> StatusValue<RssIndirection>
+{
+    auto current = rss_indirection(interface_name, max_entries);
     if (!current) {
         return failure(current.error());
     }
@@ -163,6 +178,11 @@ auto rss_indirection(std::string_view const) -> StatusValue<RssIndirection>
     return failure(std::make_error_code(std::errc::operation_not_supported));
 }
 
+auto rss_indirection(std::string_view const, uint32_t const) -> StatusValue<RssIndirection>
+{
+    return failure(std::make_error_code(std::errc::operation_not_supported));
+}
+
 auto rx_queue_count(std::string_view const) -> StatusValue<uint32_t>
 {
     return failure(std::make_error_code(std::errc::operation_not_supported));
@@ -176,6 +196,11 @@ auto set_rss_indirection(std::string_view const, std::span<uint32_t const>) -> S
 }
 
 auto set_rss_indirection_all(std::string_view const, uint32_t const) -> StatusValue<RssIndirection>
+{
+    return failure(std::make_error_code(std::errc::operation_not_supported));
+}
+
+auto set_rss_indirection_all(std::string_view const, uint32_t const, uint32_t const) -> StatusValue<RssIndirection>
 {
     return failure(std::make_error_code(std::errc::operation_not_supported));
 }
