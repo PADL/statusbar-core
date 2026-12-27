@@ -11,6 +11,7 @@
 #include "statusbar/config/config.hpp"
 #include "statusbar/net/net_address.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <print>
@@ -25,6 +26,53 @@ namespace statusbar::net {
     return (dscp == -1) || ((dscp >= 0) && (dscp <= 63));
 }
 
+/// An integer option of a server: the key it has in a config::Config, which
+/// is also the name an error reports it by, and the range its value has to
+/// lie in.
+struct ServerIntegerOption
+{
+    std::string_view key;
+    int64_t lowest;
+    int64_t highest;
+
+    [[nodiscard]] constexpr auto holds(int64_t const value) const noexcept -> bool
+    {
+        return (value >= lowest) && (value <= highest);
+    }
+};
+
+/// The port to bind: any 16-bit port number.
+inline constexpr ServerIntegerOption SERVER_PORT_OPTION{.key = "port", .lowest = 0, .highest = 65535};
+
+/// How many clients a server holds at once. A server allocates a slot for
+/// each before it starts, so the count has a limit; this one is far more
+/// than a poll() loop serves.
+inline constexpr ServerIntegerOption SERVER_MAX_CLIENTS_OPTION{.key = "max_clients", .lowest = 0, .highest = 65536};
+
+/// The DSCP to mark with, 0 to 63, or -1 for none.
+inline constexpr ServerIntegerOption SERVER_DSCP_OPTION{.key = "dscp", .lowest = -1, .highest = 63};
+
+namespace detail {
+
+/// Set @p field from the integer @p config holds for @p option. A field the
+/// config has no value for keeps what it has.
+/// @return false, with an error that names the option printed, for a value
+///         outside the option's range: it is not cut to fit the field
+template <typename Field>
+[[nodiscard]] auto take_server_option(statusbar::config::Config const& config, ServerIntegerOption const& option, Field& field)
+    -> bool
+{
+    auto const value = config.get_integer(option.key);
+    if (value && (!option.holds(*value))) {
+        std::println(stderr, "Error: {} must be between {} and {}", option.key, option.lowest, option.highest);
+        return false;
+    }
+    field = value ? static_cast<Field>(*value) : field;
+    return true;
+}
+
+}  // namespace detail
+
 /// Common server configuration extracted from config::Config.
 struct ServerConfig
 {
@@ -34,7 +82,8 @@ struct ServerConfig
     int dscp{-1};  // -1 = not set
 
     /// Parse server config from a config::Config.
-    /// Returns nullopt and prints errors if required fields are missing.
+    /// Returns nullopt and prints the error when the port, the client count
+    /// or the DSCP is outside its range.
     [[nodiscard]] static auto from_config(statusbar::config::Config const& config) -> std::optional<ServerConfig>
     {
         ServerConfig sc;
@@ -42,20 +91,20 @@ struct ServerConfig
         if (auto v = config.get_string("bind")) {
             sc.bind_host = std::string{*v};
         }
-        if (auto v = config.get_integer("port")) {
-            sc.port = static_cast<uint16_t>(*v);
-        }
-        if (auto v = config.get_integer("max_clients")) {
-            sc.max_clients = static_cast<size_t>(*v);
-        }
-        sc.dscp = static_cast<int>(config.get_integer("dscp", -1));
-
-        if (!is_valid_dscp(sc.dscp)) {
-            std::println(stderr, "Error: DSCP must be between 0 and 63");
+        if (!sc.take_integers(config)) {
             return std::nullopt;
         }
 
         return sc;
+    }
+
+    /// Take port, max_clients and dscp from @p config where it gives them.
+    /// @return false, with the error printed, at the first one outside its range
+    [[nodiscard]] auto take_integers(statusbar::config::Config const& config) -> bool
+    {
+        return detail::take_server_option(config, SERVER_PORT_OPTION, port) &&
+            detail::take_server_option(config, SERVER_MAX_CLIENTS_OPTION, max_clients) &&
+            detail::take_server_option(config, SERVER_DSCP_OPTION, dscp);
     }
 
     /// Parse bind address into a SocketAddress.

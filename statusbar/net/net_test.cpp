@@ -1855,6 +1855,74 @@ TEST(net_loopback, tx_flush_succeeds)
 }
 
 //
+// ServerConfig: the integers a command line or a config file gives are taken
+// only inside their ranges, never cut to fit the field
+//
+
+TEST(net_server_config, defaults_stand_when_nothing_is_given)
+{
+    statusbar::config::Config const config;
+    auto const sc = ServerConfig::from_config(config);
+    EXPECT_TRUE(sc.has_value());
+    if (sc) {
+        EXPECT_EQ(sc->port, uint16_t{8080});
+        EXPECT_EQ(sc->max_clients, size_t{8});
+        EXPECT_EQ(sc->dscp, -1);
+    }
+}
+
+TEST(net_server_config, values_inside_their_ranges_are_taken)
+{
+    statusbar::config::Config config;
+    config.set("port", int64_t{65535});
+    config.set("max_clients", SERVER_MAX_CLIENTS_OPTION.highest);
+    config.set("dscp", int64_t{63});
+    auto const sc = ServerConfig::from_config(config);
+    EXPECT_TRUE(sc.has_value());
+    if (sc) {
+        EXPECT_EQ(sc->port, uint16_t{65535});
+        EXPECT_EQ(sc->max_clients, static_cast<size_t>(SERVER_MAX_CLIENTS_OPTION.highest));
+        EXPECT_EQ(sc->dscp, 63);
+    }
+}
+
+TEST(net_server_config, a_port_outside_16_bits_is_refused_and_not_wrapped)
+{
+    statusbar::config::Config wide;
+    wide.set("port", int64_t{70000});  // 4464 after a cut to 16 bits
+    EXPECT_FALSE(ServerConfig::from_config(wide).has_value());
+    statusbar::config::Config negative;
+    negative.set("port", int64_t{-1});
+    EXPECT_FALSE(ServerConfig::from_config(negative).has_value());
+}
+
+TEST(net_server_config, a_client_count_below_zero_or_past_the_limit_is_refused)
+{
+    statusbar::config::Config negative;
+    negative.set("max_clients", int64_t{-1});  // every bit set as a size_t
+    EXPECT_FALSE(ServerConfig::from_config(negative).has_value());
+    statusbar::config::Config wide;
+    wide.set("max_clients", SERVER_MAX_CLIENTS_OPTION.highest + 1);
+    EXPECT_FALSE(ServerConfig::from_config(wide).has_value());
+    statusbar::config::Config none;
+    none.set("max_clients", int64_t{0});
+    EXPECT_TRUE(ServerConfig::from_config(none).has_value());
+}
+
+TEST(net_server_config, a_dscp_that_fits_only_after_a_cut_to_an_int_is_refused)
+{
+    statusbar::config::Config wide;
+    wide.set("dscp", (int64_t{1} << 32) + 5);  // 5 as an int
+    EXPECT_FALSE(ServerConfig::from_config(wide).has_value());
+    statusbar::config::Config past;
+    past.set("dscp", int64_t{64});
+    EXPECT_FALSE(ServerConfig::from_config(past).has_value());
+    statusbar::config::Config unset;
+    unset.set("dscp", int64_t{-1});
+    EXPECT_TRUE(ServerConfig::from_config(unset).has_value());
+}
+
+//
 // BpfPortContext Tests (no real hardware — just construction and pool logic)
 //
 
