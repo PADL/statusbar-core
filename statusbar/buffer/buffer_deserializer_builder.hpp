@@ -184,6 +184,7 @@ class BufferDeserializer
         if (next_span_.size() < sizeof(T)) {
             return failure(BufferError::insufficient_data);
         }
+        // NOLINTNEXTLINE(statusbar-unchecked-calls) next_span_ was tested for sizeof(T) octets just above
         parse_unchecked(result);
         return success();
     }
@@ -239,13 +240,13 @@ class BufferDeserializer
         using protocol::can_load;
 
         // Check if we have enough data using protocol function
-        auto const validation = can_load(next_span_, result);
-        if (!validation) {
+        if (auto const validation = can_load(next_span_, result); !validation) {
             return failure(validation.error());
         }
 
         // Parse using protocol function and advance position
         using protocol::load_unchecked;
+        // NOLINTNEXTLINE(statusbar-unchecked-calls) can_load() passed for this span and this item just above
         auto const bytes_read = load_unchecked(next_span_, result);
         next_span_ = next_span_.subspan(bytes_read);
 

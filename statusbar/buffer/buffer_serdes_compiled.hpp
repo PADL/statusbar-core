@@ -297,7 +297,7 @@ class FieldSerializer
     /// \return Status indicating success or write error.
     ///
     [[nodiscard]] auto serialize(MutableBuffer& buffer) const noexcept -> Status
-    {
+    {  // NOLINT(statusbar-block-statements) a long block that waits for a split
         T const value = supplier_();
 
         size_t const required_size = protocol::serialized_size(value);
@@ -310,7 +310,9 @@ class FieldSerializer
 
         // Call protocol function via ADL
         using protocol::store_unchecked;
+        // NOLINTNEXTLINE(statusbar-unchecked-calls) available_span was tested against serialized_size(value) above
         auto const bytes_written = store_unchecked(available_span, value);
+        // NOLINTNEXTLINE(statusbar-unchecked-calls) the octets just written lie in the space the test above found
         (void)buffer.advance_unchecked(bytes_written);
 
         return success();

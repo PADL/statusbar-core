@@ -55,7 +55,7 @@ auto make_ethernet_bytes() -> std::array<uint8_t, 18>
 }
 
 void bench_ethernet_load()
-{
+{  // NOLINT(statusbar-block-statements) a long block that waits for a split
     std::println("=== EthernetFrame load ===\n");
 
     BenchmarkConfig const cfg{.warmup_iterations = 500, .measurement_iterations = 5000, .batch_size = 100};
@@ -69,6 +69,7 @@ void bench_ethernet_load()
             [&](size_t n) {
                 EthernetFrame frame{};
                 for (size_t k = 0; k < n; ++k) {
+                    // NOLINTNEXTLINE(statusbar-unchecked-calls) buf is the 18 octets made above, the most a header takes
                     auto consumed = load_unchecked(buf, &frame);
                     do_not_optimize(consumed);
                     do_not_optimize(frame);
@@ -96,7 +97,7 @@ void bench_ethernet_load()
 }
 
 void bench_ethernet_store()
-{
+{  // NOLINT(statusbar-block-statements) a long block that waits for a split
     std::println("=== EthernetFrame store ===\n");
 
     BenchmarkConfig const cfg{.warmup_iterations = 500, .measurement_iterations = 5000, .batch_size = 100};
@@ -113,6 +114,7 @@ void bench_ethernet_store()
         "ethernet/store_unchecked",
         [&](size_t n) {
             for (size_t k = 0; k < n; ++k) {
+                // NOLINTNEXTLINE(statusbar-unchecked-calls) buf is the 18 octets made above, the most a header takes
                 auto written = store_unchecked(buf, frame);
                 do_not_optimize(written);
                 do_not_optimize(out);

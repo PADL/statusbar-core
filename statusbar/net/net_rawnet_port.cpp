@@ -123,6 +123,7 @@ auto RawnetPort::receive_frame(uint64_t const handle) noexcept -> StatusValue<si
         return nothing ? success(size_t{0}) : failure(received.error());
     }
     header.ethertype = rx_.ethertype();
+    // NOLINTNEXTLINE(statusbar-unchecked-calls) a pool buffer holds a whole frame, and this header has no tag
     return success(ieee::store_unchecked(std::span<uint8_t>{buffer}, header) + static_cast<size_t>(*received));
 }
 

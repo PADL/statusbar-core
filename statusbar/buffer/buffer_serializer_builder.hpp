@@ -76,7 +76,9 @@ class BufferSerializerBuilder
                 error_ = BufferError::insufficient_space;
             } else {
                 using protocol::store_unchecked;
+                // NOLINTNEXTLINE(statusbar-unchecked-calls) available_span was tested against serialized_size(value) above
                 auto const bytes_written = store_unchecked(available_span, value);
+                // NOLINTNEXTLINE(statusbar-unchecked-calls) the octets just written lie in the space the test above found
                 (void)destination_buffer_.advance_unchecked(bytes_written);
             }
         }

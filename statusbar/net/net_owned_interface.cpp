@@ -22,7 +22,8 @@ constexpr uint16_t TPID_8021Q = 0x8100;
 [[nodiscard]] auto doublet_at(std::span<uint8_t const> const octets, size_t const at) noexcept -> uint16_t
 {
     ieee::doublet_t value{};
-    (void)ieee::load_unchecked(octets.subspan(at, 2), &value);  // the caller checked the length
+    // NOLINTNEXTLINE(statusbar-unchecked-calls) deliver() takes no frame shorter than a header; a tag is counted only when held
+    (void)ieee::load_unchecked(octets.subspan(at, 2), &value);
     return static_cast<uint16_t>(value);
 }
 
