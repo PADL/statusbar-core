@@ -44,6 +44,7 @@ via `SerializableStruct` / `SerializableWireFixedStruct`.
 - `fail(std::error_code)` on both builders records a failure of the codec's own - a refused value, a count the bytes cannot hold - as the chain's sticky error, so a codec needs no second error beside the builder's; the first error wins.
 - `write_file_durably(path, bytes)` / `write_file_durably(dir_fd, path, bytes, mode)` (`file_write.hpp`) — a temporary beside the target, synced to the device (F_FULLFSYNC on Darwin), renamed over the target, the directory synced: a reader sees the old file or the new one, never a half-written one, and a failure leaves the target as it was.
 - `BufferError` — `enum class` (`insufficient_space`, `invalid_offset`, `insufficient_data`) registered as `std::is_error_code_enum`; `buffer_error_category()` exposes the `"statusbar.buffer"` category.
+- `ProvenSpan<N>` / `ProvenMutableSpan<N>` (`buffer_proven_span.hpp`) — a view of exactly `N` octets whose length is in its type. `ProvenSpan<N>::of(buffer)` is the one run-time test: it gives nothing for a buffer shorter than `N`. An array states its own length, so `ProvenSpan<N>{array}` is tested by the compiler. `part<Offset, Count>()`, `first<Count>()`, `last<Count>()` and `from<Offset>()` give the parts, and a part that does not fit does not compile. `protocol::load<T>(span)` and `protocol::store(span, value)` take a span of exactly `sizeof(T)` octets and have no precondition.
 - `PlainType`, `PlainElement`, `PlainLinearCollection` — concepts in `statusbar::traits` that classify trivially serializable types (arithmetic, enum, `std::array`/`std::span`/`std::vector` of plain elements, plus extended `__int128` integers when available).
 - `SerializableStruct`, `SerializableFixedStruct`, `SerializableWireFixedStruct` — opt-in traits user types specialize to plug custom wire formats into `append()` / `parse()` via ADL on the `protocol` free functions.
 - `CompiledDeserializer` / `CompiledSerializer` — reusable codecs built from `make_deserializer(field<T>(cb), skip<N>(), …)` / `make_serializer(…)`.
@@ -84,6 +85,7 @@ int main()
 - `statusbar/buffer/buffer_traits.hpp` — `PlainElement`, `PlainType`, `SerializableStruct` and friends; `buffer_base.hpp` re-exports the `Plain*` aliases into `statusbar`.
 - `statusbar/buffer/buffer_mutable_buffer.hpp` — `MutableBuffer`, `MutableBufferWithStorage<N>`.
 - `statusbar/buffer/buffer_protocol.hpp` — `load()`, `load_unchecked()`, `store_unchecked()`, `can_load()`, `wire_size()` in `statusbar::protocol`.
+- `statusbar/buffer/buffer_proven_span.hpp` — `ProvenSpan<N>`, `ProvenMutableSpan<N>`, and the `load<T>()` / `store()` that take them.
 - `statusbar/buffer/buffer_serializer_builder.hpp` / `buffer_deserializer_builder.hpp` — the builder classes plus `Position` / `Length`.
 - `statusbar/buffer/buffer_serdes_compiled.hpp` — `CompiledDeserializer`, `CompiledSerializer`, `make_deserializer`, `make_serializer`, `field`, `skip`.
 - `statusbar/buffer/span_utils.hpp` — `make_span`, `make_const_span`, `octet_range_t`, `span_copy`, `span_load`.
@@ -100,6 +102,7 @@ int main()
 
 - `MutableBuffer` uses **physical const**: `store(offset, …)` is `const` even though it writes through the span. This lets `BufferSerializerBuilder::buffer()` return a `MutableBuffer const&` that permits in-place patching but blocks `append()`.
 - `*_unchecked` variants `assert()` their preconditions and skip the bounds check — only reach for them when the check is provably redundant.
+- For a fixed size at a fixed offset, prefer a `ProvenSpan` to an `*_unchecked` call: the length is tested once, the code is the same as the unchecked form, and a caller cannot skip the test or ask for octets past the end. A length that a frame states about itself is still compared at run time before its octets are taken.
 - Builders are **non-copyable and non-movable**, and errors are sticky: after the first failure subsequent calls are no-ops. Inspect `status()` once at the end rather than after every step.
 - `load()` and friends do **no byte-order conversion**. Network-order types are handled by wrapper structs that opt into `SerializableWireFixedStruct`.
 - `can_store()` short-circuits when `required_length > size()` to avoid underflow in the subsequent subtraction; mirror that pattern in any custom overload.
