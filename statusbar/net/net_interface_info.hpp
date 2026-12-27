@@ -171,6 +171,34 @@ struct RingParams
 ///         write's (`operation_not_permitted` without the capability).
 [[nodiscard]] auto set_rx_ring(std::string_view interface_name, uint32_t rx_pending) -> StatusValue<RingParams>;
 
+/// A NIC's receive interrupt coalescing as ETHTOOL_GCOALESCE reports it: how
+/// long the driver may hold a received frame before its interrupt, and whether
+/// it moves that interval itself.
+struct RxCoalesce
+{
+    uint32_t usecs{0};     ///< rx_coalesce_usecs
+    bool adaptive{false};  ///< use_adaptive_rx_coalesce
+
+    /// Whether the driver may hold a frame at all.
+    [[nodiscard]] constexpr auto on() const noexcept -> bool { return adaptive || usecs != 0; }
+    [[nodiscard]] constexpr auto operator==(RxCoalesce const&) const noexcept -> bool = default;
+};
+
+/// The interface's receive coalescing. Needs no privilege.
+/// @param interface_name Interface name
+/// @return The setting, or `operation_not_supported` for a driver without
+///         coalescing (`lo`, most virtual devices), or `no_such_device` /
+///         `filename_too_long`.
+[[nodiscard]] auto rx_coalesce(std::string_view interface_name) -> StatusValue<RxCoalesce>;
+
+/// Set the receive coalescing alone to @p value (ETHTOOL_SCOALESCE): the
+/// settings are read, the two receive fields changed and the lot written
+/// back, as `ethtool -C <if> adaptive-rx off rx-usecs 0` does over the ioctl.
+/// Needs CAP_NET_ADMIN.
+/// @return rx_coalesce()'s errors, else the write's (`invalid_argument` for
+///         a value the driver cannot do, `operation_not_permitted`).
+[[nodiscard]] auto set_rx_coalesce(std::string_view interface_name, RxCoalesce value) -> Status;
+
 #endif  // __linux__
 
 }  // namespace statusbar::net
