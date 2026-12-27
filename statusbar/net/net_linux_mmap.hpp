@@ -61,11 +61,14 @@ inline constexpr size_t MMAP_TX_MTU_OVERHEAD = 14 + 4;
 /// refuses a longer send with EMSGSIZE and leaves its slot
 /// TP_STATUS_WRONG_FORMAT at the head of the ring, where it stops: nothing
 /// committed after it is sent until the socket closes. So the bound is
-/// applied here, before the kernel sees the frame.
+/// applied here, before the kernel sees the frame. The MTU is compared with
+/// the slot's room before the overhead is added to it: an MTU too large to
+/// add to, as a negative int read as a size is, has the slot's limit.
 [[nodiscard]] constexpr auto mmap_max_tx_frame_length(size_t const mtu) noexcept -> size_t
 {
-    size_t const kernel_limit = mtu + MMAP_TX_MTU_OVERHEAD;
-    return kernel_limit < MMAP_MAX_FRAME_LENGTH ? kernel_limit : MMAP_MAX_FRAME_LENGTH;
+    static_assert(MMAP_MAX_FRAME_LENGTH >= MMAP_TX_MTU_OVERHEAD);
+    size_t const slot_mtu = MMAP_MAX_FRAME_LENGTH - MMAP_TX_MTU_OVERHEAD;
+    return (mtu < slot_mtu) ? (mtu + MMAP_TX_MTU_OVERHEAD) : MMAP_MAX_FRAME_LENGTH;
 }
 
 namespace detail {

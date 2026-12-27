@@ -46,6 +46,19 @@ TEST(mmap_tx_length, a_smaller_mtu_bounds_tighter)
     EXPECT_EQ(mmap_max_tx_frame_length(576), 594U);
 }
 
+// The MTU is the kernel's answer to SIOCGIFMTU, an int that reaches the
+// bound as a size_t: one below zero is a size at the top of the range. The
+// overhead added to it must not wrap to a limit of a few octets.
+TEST(mmap_tx_length, an_mtu_at_the_top_of_the_range_has_the_slot_limit)
+{
+    EXPECT_EQ(mmap_max_tx_frame_length(SIZE_MAX), MMAP_MAX_FRAME_LENGTH);
+    EXPECT_EQ(mmap_max_tx_frame_length(SIZE_MAX - 17), MMAP_MAX_FRAME_LENGTH);
+    EXPECT_EQ(mmap_max_tx_frame_length(static_cast<size_t>(-18)), MMAP_MAX_FRAME_LENGTH);
+    EXPECT_EQ(mmap_max_tx_frame_length(1504), MMAP_MAX_FRAME_LENGTH);
+    EXPECT_EQ(mmap_max_tx_frame_length(1503), size_t{1521});
+    EXPECT_EQ(mmap_max_tx_frame_length(0), MMAP_TX_MTU_OVERHEAD);
+}
+
 TEST(mmap_tx_length, a_context_that_is_not_open_has_the_slot_limit)
 {
     MmapContext ctx;
