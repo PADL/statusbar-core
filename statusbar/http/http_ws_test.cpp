@@ -158,6 +158,16 @@ auto sha1_hex_of_a(size_t const count) -> std::string
     return out;
 }
 
+/// How many times @p needle starts in @p text.
+auto count_of(std::string const& text, std::string_view const needle) -> size_t
+{
+    size_t count = 0;
+    for (size_t at = text.find(needle); at != std::string::npos; at = text.find(needle, at + 1)) {
+        ++count;
+    }
+    return count;
+}
+
 /// A message length and its SHA-1, from a reference implementation.
 struct Sha1Case
 {
@@ -437,6 +447,26 @@ TEST(http_ws, close_handshake_and_protocol_errors)
         EXPECT_TRUE(frames[0].payload == std::string("\x03\xf1", 2));  // 1009
         EXPECT_TRUE(c.at_eof());
     }
+}
+
+// A plain GET on a WebSocket path is one request. It is answered once, and a connection that is kept
+// alive then waits for the next request.
+TEST(http_ws, a_plain_get_on_a_websocket_path_is_answered_once)
+{
+    Fixture fx;
+    ToldClient c{fx.site.wire};
+    c.send_all("GET /ws HTTP/1.1\r\nHost: t\r\n\r\n");
+    size_t answers = 0;
+    for (int round = 0; round < 5; ++round) {
+        fx.pump(1, 1 + round);
+        answers += count_of(c.received(), "HTTP/1.1 426 ");
+    }
+    EXPECT_EQ(answers, size_t{1});
+    EXPECT_FALSE(c.at_eof());
+    // Two more on the same connection, sent together, get one answer each.
+    c.send_all("GET /ws HTTP/1.1\r\nHost: t\r\n\r\nGET /ws HTTP/1.1\r\nHost: t\r\n\r\n");
+    fx.pump();
+    EXPECT_EQ(count_of(c.received(), "HTTP/1.1 426 "), size_t{2});
 }
 
 TEST(http_ws, plain_get_answers_426_and_idle_policy_pings_then_drops)

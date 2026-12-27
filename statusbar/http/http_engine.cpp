@@ -1171,6 +1171,9 @@ void HttpEngine::begin_reading_head(size_t slot, Connection& c, size_t leftover,
 
 void HttpEngine::try_upgrade(size_t slot, HttpRequest const& request, WsRoute const& route, int64_t now_ns)
 {
+    // The request has no body (upgrade_if_websocket): what follows its head in the buffer is the next
+    // request or the first WebSocket frame. Each answer below leaves the head behind.
+    connections_[slot].leftover_at = parsers_[slot].consumed();
     auto const upgrade = request.header("upgrade");
     if (upgrade.empty()) {
         respond_status(slot, 426, !request.keep_alive, now_ns);  // plain GET on a WS path
@@ -1218,7 +1221,6 @@ auto HttpEngine::stage_switching_protocols(size_t slot, HttpRequest const& reque
 void HttpEngine::begin_upgrade(size_t slot, WsRoute const& route, int64_t now_ns)
 {
     auto& c = connections_[slot];
-    c.leftover_at = parsers_[slot].consumed();
     c.ws_endpoint = route.endpoint;
     c.upgrade_pending = true;
     start_sending(slot, false, now_ns);
