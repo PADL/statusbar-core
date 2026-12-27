@@ -135,16 +135,28 @@ void run_worker()
 | Build | What it does |
 |---|---|
 | Debug (no `NDEBUG`) | `assert(expr)`, then `[[assume(expr)]]`. |
-| Release (`NDEBUG`) | `[[assume(expr)]]` only: the compiler may rely on `expr` and never evaluates it. A violation is undefined behaviour. |
+| Release (`NDEBUG`) | Nothing: `expr` is compiled and never evaluated, and the compiler is promised nothing. Code after the assert does what its own statements say. |
 | Hardened (`ENABLE_HARDENING`, which defines `STATUSBAR_HARDENED`) | A real check that calls `__builtin_trap()` on a violation, in every build type. |
 
-The `[[assume]]` in the first two modes makes clang check that `expr`
-has no side effects (`-Wassume`, an error under
-`ENABLE_WARNINGS_AS_ERRORS`), so a predicate cannot change state in debug
-and vanish in release. The macro is variadic, so a predicate with a
+The assert finds a caller that broke a contract while the code is
+tested. It is no guard: a value from outside the program is tested by
+real code before it gets near one. The `[[assume]]` in the debug mode
+makes clang check that `expr` has no side effects (`-Wassume`, an error
+under `ENABLE_WARNINGS_AS_ERRORS`), so a predicate cannot change state in
+debug and vanish in release. The macro is variadic, so a predicate with a
 comma inside template arguments (`STATUSBAR_ASSERT(check<A, B>(x))`)
 works. The "unchecked" helpers across the library use it: their callers
-check first.
+check first, and `statusbar-unchecked-calls` (see BUILD_SYSTEM.md) asks
+each caller to show it.
+
+**`STATUSBAR_ASSUME(expr)`** is the same in debug and hardened builds. In
+a release build it is `[[assume(expr)]]`: the optimizer may rely on
+`expr`, and a violation is undefined behaviour that deletes later tests
+of the same fact. It is for the few places where a fact about the values
+buys better code and no type can carry it, such as a count that is a
+multiple of eight ahead of a loop. Each use needs the fact shown true at
+the call, by a test in the same function or by the type of what is
+passed. Nothing in the library uses it yet.
 
 ## Dependencies
 
