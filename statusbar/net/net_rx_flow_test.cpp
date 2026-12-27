@@ -131,6 +131,32 @@ TEST(net_rx_flow, a_range_contains_its_slots_alone)
     EXPECT_FALSE(empty.contains(3));
 }
 
+// A run of slots ends at or before the last location a uint32_t names.
+
+TEST(net_rx_flow, a_range_may_end_at_the_last_location_and_not_past_it)
+{
+    constexpr RxFlowRange to_the_last{.first = 0xFFFF'FFF0, .count = 0x10};
+    EXPECT_TRUE(to_the_last.valid());
+    EXPECT_TRUE(to_the_last.contains(0xFFFF'FFFF));
+    constexpr RxFlowRange one_past{.first = 0xFFFF'FFF0, .count = 0x11};
+    EXPECT_FALSE(one_past.valid());
+    EXPECT_TRUE((RxFlowRange{.first = 1, .count = UINT32_MAX}).valid());
+    EXPECT_FALSE((RxFlowRange{.first = 2, .count = UINT32_MAX}).valid());
+    EXPECT_TRUE((RxFlowRange{.first = UINT32_MAX, .count = 0}).valid());
+    EXPECT_TRUE((RxFlowRange{.first = UINT32_MAX, .count = 1}).valid());
+    EXPECT_FALSE((RxFlowRange{.first = UINT32_MAX, .count = 2}).valid());
+}
+
+TEST(net_rx_flow, a_plan_whose_range_passes_the_last_location_is_refused)
+{
+    RxFlowPlan const plan{.locations = {.first = 0xFFFF'FFF0, .count = 0x20}, .rules = {}};
+    auto const checked = detail::check_rx_flow_plan(plan, 4);
+    EXPECT_FALSE(checked.has_value());
+    if (!checked) {
+        EXPECT_TRUE(checked.error() == std::errc::invalid_argument);
+    }
+}
+
 // The spec, where there is one
 
 #if defined(__linux__)
@@ -216,6 +242,38 @@ TEST(net_rx_flow, clearing_an_empty_range_touches_nothing)
     EXPECT_TRUE(removed.has_value());
     EXPECT_EQ(*removed, 0U);
     EXPECT_TRUE(nic.calls().empty());
+}
+
+// Slots 16 to 31 of such a walk would be locations 0 to 15, which are not in
+// the range: whoever owns the rules there keeps them.
+TEST(net_rx_flow, clearing_a_range_that_passes_the_last_location_is_refused_and_removes_nothing)
+{
+    RxFlowRecorder nic;
+    nic.place(ethertype_rule(5, 0, AVTP_ETHERTYPE));
+    constexpr RxFlowRange range{.first = 0xFFFF'FFF0, .count = 0x20};
+    EXPECT_FALSE(range.contains(5));
+
+    auto const removed = clear_rx_flow_rules(nic, "eth0", range);
+    EXPECT_FALSE(removed.has_value());
+    if (!removed) {
+        EXPECT_TRUE(removed.error() == std::errc::invalid_argument);
+    }
+    EXPECT_EQ(nic.rules().size(), 1U);
+    EXPECT_TRUE(nic.calls().empty());
+}
+
+TEST(net_rx_flow, clearing_a_range_that_ends_at_the_last_location_reaches_it)
+{
+    RxFlowRecorder nic;
+    nic.place(ethertype_rule(0xFFFF'FFFF, 0, AVTP_ETHERTYPE));
+    nic.place(ethertype_rule(0, 0, AVTP_ETHERTYPE));  // the location a wrapped walk would reach next
+
+    auto const removed = clear_rx_flow_rules(nic, "eth0", RxFlowRange{.first = 0xFFFF'FFFE, .count = 2});
+    EXPECT_TRUE(removed.has_value());
+    if (removed) {
+        EXPECT_EQ(*removed, 1U);
+    }
+    EXPECT_EQ(nic.rules().size(), 1U);
 }
 
 TEST(net_rx_flow, clearing_stops_at_a_nic_without_a_classifier)

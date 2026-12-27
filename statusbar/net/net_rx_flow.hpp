@@ -19,6 +19,7 @@
 /// against a multi-queue NIC with CAP_NET_ADMIN, which no test host has.
 
 #include "statusbar/net/net_rss.hpp"
+#include "statusbar/safe_arith/safe_arith.hpp"
 #include "statusbar/status/status.hpp"
 
 #include <cstddef>
@@ -61,6 +62,10 @@ struct RxFlowRange
     {
         return (location >= first) && ((location - first) < count);
     }
+
+    /// Whether every slot of the run has a location: the run ends at or
+    /// before the last one a uint32_t names.
+    [[nodiscard]] constexpr auto valid() const noexcept -> bool { return (count == 0) || can_add(first, count - 1); }
 };
 
 /// What RxFlowSteering installs: `rules`, each within `locations`, and an RSS
@@ -104,7 +109,8 @@ struct RxFlowPlan
 namespace detail {
 
 /// Whether `plan` can go on a NIC with `rx_queues` RX queues: `invalid_argument`
-/// unless every rule lies in the plan's range at a location of its own, matches
+/// unless the plan's range ends at or before the last location there is
+/// (RxFlowRange::valid), every rule lies in it at a location of its own, matches
 /// on an EtherType or a VLAN priority of 0 to 7 (igc reads a rule on neither as
 /// its default-queue wildcard), and names a queue below `rx_queues`, as every
 /// excluded queue must too.
@@ -190,6 +196,8 @@ class RxFlowEthtool final : public RxFlowControl
 
 /// Remove every rule in `range` - the leftovers of an owner that died before
 /// it could - and say how many there were. Stops at the first refusal.
+/// `invalid_argument`, with nothing read or removed, for a range that is not
+/// valid().
 [[nodiscard]] auto clear_rx_flow_rules(RxFlowControl& control, std::string_view interface_name, RxFlowRange range)
     -> StatusValue<size_t>;
 

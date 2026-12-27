@@ -81,7 +81,7 @@ auto check_rx_flow_plan(RxFlowPlan const& plan, uint32_t const rx_queues) -> Sta
         plan.rules, [&plan, rx_queues](RxFlowRule const& rule) { return rule_fits(rule, plan.locations, rx_queues); });
     bool const excluded_fit =
         std::ranges::all_of(plan.rss_excluded, [rx_queues](uint32_t const queue) { return queue < rx_queues; });
-    if ((!rules_fit) || (!excluded_fit) || locations_collide(plan.rules)) {
+    if ((!plan.locations.valid()) || (!rules_fit) || (!excluded_fit) || locations_collide(plan.rules)) {
         return failure(std::make_error_code(std::errc::invalid_argument));
     }
     return success();
@@ -308,6 +308,11 @@ auto delete_rx_flow_rule(std::string_view const, uint32_t const) -> Status
 auto clear_rx_flow_rules(RxFlowControl& control, std::string_view const interface_name, RxFlowRange const range)
     -> StatusValue<size_t>
 {
+    // A run past the last location would wrap to the first ones, which are
+    // not in the range.
+    if (!range.valid()) {
+        return failure(std::make_error_code(std::errc::invalid_argument));
+    }
     size_t removed = 0;
     for (uint32_t slot = 0; slot < range.count; ++slot) {
         uint32_t const location = range.first + slot;
