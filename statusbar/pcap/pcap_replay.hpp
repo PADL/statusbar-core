@@ -14,6 +14,7 @@
 #include <concepts>
 #include <cstdint>
 #include <memory_resource>
+#include <optional>
 #include <span>
 #include <string>
 #include <type_traits>
@@ -25,6 +26,18 @@ namespace statusbar::pcap {
 /// Matches statusbar::sm::TimePoint so state machines can consume it directly
 /// without depending on the sm module from here.
 using ReplayTime = std::chrono::steady_clock::time_point;
+
+/// The synthetic time of a packet @p ts_us microseconds after the first, or
+/// nothing when that is more than ReplayTime's own count holds: the
+/// microseconds come from a capture file.
+[[nodiscard]] constexpr auto replay_time_at(uint64_t const ts_us) noexcept -> std::optional<ReplayTime>
+{
+    auto const farthest = std::chrono::duration_cast<std::chrono::microseconds>(ReplayTime::duration::max());
+    if (ts_us > static_cast<uint64_t>(farthest.count())) {
+        return std::nullopt;
+    }
+    return ReplayTime{} + std::chrono::microseconds{static_cast<std::chrono::microseconds::rep>(ts_us)};
+}
 
 /// One delivered packet plus its synthetic timestamp. `payload` is a view
 /// into the driver's internal storage; it is invalidated by the next call
@@ -78,6 +91,8 @@ class PcapReplayDriver
 
     /// Read the next packet. On success populates `out` and returns
     /// success(true); returns success(false) at EOF; failure() on read error.
+    /// A packet whose time cannot be given (PcapError::invalid_timestamp)
+    /// is not delivered or counted, and the next call reads the one after it.
     [[nodiscard]] auto next(ReplayEvent& out) -> StatusValue<bool>;
 
     /// Invoke `on_event(ReplayEvent const&)` for every packet in the
@@ -131,7 +146,10 @@ class PcapReplayDriver
     [[nodiscard]] auto read_frame(ReplayEvent& out, uint64_t& ts_us, uint16_t& outer_ethertype) -> StatusValue<bool>;
     /// Count the packet read_frame() read, give `out` its time, payload
     /// and ethertype, and move current_time() to it.
-    auto deliver(ReplayEvent& out, uint64_t ts_us, uint16_t outer_ethertype) -> void;
+    auto deliver(ReplayEvent& out, ReplayTime time, uint16_t outer_ethertype) -> void;
+    /// deliver() the packet at @p time and return success(true), or
+    /// refuse a time that could not be formed with invalid_timestamp.
+    [[nodiscard]] auto deliver_at(ReplayEvent& out, std::optional<ReplayTime> time, uint16_t outer_ethertype) -> StatusValue<bool>;
 
     PcapngReader reader_;
     ReplayTime current_time_{};

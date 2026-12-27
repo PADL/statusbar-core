@@ -14,6 +14,7 @@ statusbar_add_module(
   DEPS
   statusbar-buffer
   statusbar-ieee
+  statusbar-safe_arith
   statusbar-status
   TESTS
   pcap_test.cpp)

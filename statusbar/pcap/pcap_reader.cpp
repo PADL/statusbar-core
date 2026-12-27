@@ -113,7 +113,8 @@ auto FileReader::relative_timestamp_us(uint64_t const timestamp_us) noexcept -> 
         seen_first_timestamp_ = true;
         first_timestamp_us_ = timestamp_us;
     }
-    return timestamp_us - first_timestamp_us_;
+    // A capture is not always in time order: a record stamped before the first is given the first's time.
+    return (timestamp_us < first_timestamp_us_) ? 0 : (timestamp_us - first_timestamp_us_);
 }
 
 auto FileReader::read_packet(uint64_t* timestamp_us, ieee::Eui48& da, ieee::Eui48& sa, uint16_t* ethertype, Packet& payload)

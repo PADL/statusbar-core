@@ -3191,4 +3191,298 @@ TEST(pcapng_reader, stray_bytes_after_the_last_block_end_the_file)
     EXPECT_FALSE(*end);
 }
 
+//
+// PcapngReader: lengths and times of a file that do not add up
+//
+
+namespace {
+
+/// An EPB whose block holds @p held bytes of data and whose captured length
+/// says @p captured, stamped 0 on interface 0.
+[[nodiscard]] auto packet_block_claiming(uint32_t captured, std::vector<uint8_t> const& held) -> std::vector<uint8_t>
+{
+    std::vector<uint8_t> body;
+    put(body, uint32_t{0});
+    put(body, uint32_t{0});
+    put(body, uint32_t{0});
+    put(body, captured);
+    put(body, captured);
+    body.insert(body.end(), held.begin(), held.end());
+    return pcapng_block(PcapngBlockType::EnhancedPacket, body);
+}
+
+/// A Section Header Block whose length field says @p block_length, whatever it holds.
+[[nodiscard]] auto section_header_block_claiming(uint32_t block_length) -> std::vector<uint8_t>
+{
+    auto block = section_header_block();
+    std::memcpy(block.data() + 4, &block_length, sizeof(block_length));
+    return block;
+}
+
+/// The error of the first read of a file made of @p blocks after a section header.
+[[nodiscard]] auto first_read_error(std::string const& path, std::vector<std::vector<uint8_t>> const& blocks) -> std::error_code
+{
+    std::vector<uint8_t> file;
+    append(file, section_header_block());
+    for (auto const& block : blocks) {
+        append(file, block);
+    }
+    EXPECT_TRUE(write_bytes(path, file));
+    auto rdr = PcapngReader::open(path);
+    EXPECT_TRUE(rdr.has_value());
+    uint64_t timestamp = 0;
+    Packet packet;
+    auto const step = rdr->read_packet(&timestamp, packet);
+    return step.has_value() ? std::error_code{} : step.error();
+}
+
+}  // namespace
+
+TEST(pcapng_reader, an_enhanced_packet_longer_than_its_block_is_refused)
+{
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::vector<uint8_t> const frame(64, 0xab);
+    // The block holds no data and claims 100 bytes: they would be the blocks after it.
+    auto const none = first_read_error(
+        (scratch.path() / "epb-none.pcapng").string(),
+        {interface_block(std::nullopt), packet_block_claiming(100, {}), packet_block(1, frame), packet_block(2, frame)});
+    EXPECT_TRUE(none == make_error_code(PcapError::invalid_enhanced_packet));
+    // Five bytes claimed pad to eight; the block holds four.
+    auto const padded = first_read_error(
+        (scratch.path() / "epb-pad.pcapng").string(),
+        {interface_block(std::nullopt), packet_block_claiming(5, {1, 2, 3, 4}), packet_block(1, frame)});
+    EXPECT_TRUE(padded == make_error_code(PcapError::invalid_enhanced_packet));
+    // Five bytes claimed and eight held is a packet.
+    auto const whole = first_read_error(
+        (scratch.path() / "epb-whole.pcapng").string(),
+        {interface_block(std::nullopt), packet_block_claiming(5, {1, 2, 3, 4, 5, 0, 0, 0})});
+    EXPECT_FALSE(static_cast<bool>(whole));
+}
+
+TEST(pcapng_reader, a_section_header_whose_length_does_not_hold_it_is_refused)
+{
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const path = (scratch.path() / "short-section.pcapng").string();
+    // 28 is the least a section header takes: 8 of header, 16 of body, 4 of trailer.
+    for (uint32_t const claimed : {uint32_t{0}, uint32_t{12}, uint32_t{27}, uint32_t{0xFFFFFFF0U}}) {
+        EXPECT_TRUE(write_bytes(path, section_header_block_claiming(claimed)));
+        auto const rdr = PcapngReader::open(path);
+        EXPECT_FALSE(rdr.has_value());
+        EXPECT_TRUE(rdr.error() == make_error_code(PcapError::invalid_section_header));
+    }
+    EXPECT_TRUE(write_bytes(path, section_header_block_claiming(28)));
+    EXPECT_TRUE(PcapngReader::open(path).has_value());
+}
+
+TEST(pcapng_reader, a_block_with_no_body_is_stepped_over)
+{
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const path = (scratch.path() / "empty-block.pcapng").string();
+    std::vector<uint8_t> file;
+    append(file, section_header_block());
+    append(file, pcapng_block(static_cast<PcapngBlockType>(0x00000BAD), {}));
+    append(file, simple_packet_block(4, {1, 2, 3, 4}));
+    EXPECT_TRUE(write_bytes(path, file));
+
+    auto rdr = PcapngReader::open(path);
+    EXPECT_TRUE(rdr.has_value());
+    uint64_t timestamp = 0;
+    Packet packet;
+    auto const first = rdr->read_packet(&timestamp, packet);
+    EXPECT_TRUE(first.has_value() && *first);
+    EXPECT_EQ(packet.size(), 4U);
+    auto const end = rdr->read_packet(&timestamp, packet);
+    EXPECT_TRUE(end.has_value());
+    EXPECT_FALSE(*end);
+}
+
+TEST(pcapng_reader, a_block_longer_than_the_reader_steps_over_is_refused)
+{
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    // A block of no known type that says it is nearly 4 GiB long.
+    std::vector<uint8_t> huge;
+    put(huge, uint32_t{0x00000BAD});
+    put(huge, uint32_t{0xFFFFFFF0U});
+    auto const unknown =
+        first_read_error((scratch.path() / "huge-block.pcapng").string(), {huge, simple_packet_block(4, {1, 2, 3, 4})});
+    EXPECT_TRUE(unknown == make_error_code(PcapError::invalid_block_header));
+    // A second section header that says the same.
+    auto const section = first_read_error(
+        (scratch.path() / "huge-section.pcapng").string(),
+        {section_header_block_claiming(0xFFFFFFF0U), simple_packet_block(4, {1, 2, 3, 4})});
+    EXPECT_TRUE(section == make_error_code(PcapError::invalid_section_header));
+}
+
+TEST(pcapng_reader, simple_packet_data_past_the_wire_length_is_stepped_over)
+{
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const path = (scratch.path() / "long-simple.pcapng").string();
+    std::vector<uint8_t> file;
+    append(file, section_header_block());
+    // Sixteen bytes in the block, four on the wire.
+    append(file, simple_packet_block(4, {10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25}));
+    append(file, simple_packet_block(4, {1, 2, 3, 4}));
+    EXPECT_TRUE(write_bytes(path, file));
+
+    auto rdr = PcapngReader::open(path);
+    EXPECT_TRUE(rdr.has_value());
+    uint64_t timestamp = 0;
+    Packet packet;
+    auto const first = rdr->read_packet(&timestamp, packet);
+    EXPECT_TRUE(first.has_value() && *first);
+    EXPECT_EQ(packet.size(), 4U);
+    EXPECT_EQ(packet[3], 13);
+    auto const second = rdr->read_packet(&timestamp, packet);
+    EXPECT_TRUE(second.has_value() && *second);
+    EXPECT_EQ(packet.size(), 4U);
+    EXPECT_EQ(packet[3], 4);
+    auto const end = rdr->read_packet(&timestamp, packet);
+    EXPECT_TRUE(end.has_value());
+    EXPECT_FALSE(*end);
+}
+
+TEST(pcapng_reader, a_packet_stamped_before_the_first_is_given_the_time_of_the_first)
+{
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const path = (scratch.path() / "backwards.pcapng").string();
+    std::vector<uint8_t> const frame(64, 0xab);
+    std::vector<uint8_t> file;
+    for (auto const& block :
+         {section_header_block(),
+          interface_block(std::nullopt),
+          packet_block(1000, frame),
+          packet_block(999, frame),
+          packet_block(1500, frame)}) {
+        append(file, block);
+    }
+    EXPECT_TRUE(write_bytes(path, file));
+
+    auto rdr = PcapngReader::open(path);
+    EXPECT_TRUE(rdr.has_value());
+    uint64_t timestamp = 77;
+    Packet packet;
+    auto const first = rdr->read_packet(&timestamp, packet);
+    EXPECT_TRUE(first.has_value() && *first);
+    EXPECT_EQ(timestamp, 0U);
+    timestamp = 77;
+    auto const early = rdr->read_packet(&timestamp, packet);
+    EXPECT_TRUE(early.has_value() && *early);
+    EXPECT_EQ(timestamp, 0U);
+    auto const third = rdr->read_packet(&timestamp, packet);
+    EXPECT_TRUE(third.has_value() && *third);
+    EXPECT_EQ(timestamp, 500U);
+}
+
+TEST(pcapng_reader, a_time_that_is_too_many_microseconds_is_refused)
+{
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::vector<uint8_t> const frame(64, 0xab);
+    // One tick a second: 2^45 seconds is more microseconds than 64 bits hold.
+    auto const coarse = first_read_error(
+        (scratch.path() / "coarse.pcapng").string(), {interface_block(uint8_t{0}), packet_block(uint64_t{1} << 45, frame)});
+    EXPECT_TRUE(coarse == make_error_code(PcapError::invalid_timestamp));
+    auto const fine = first_read_error(
+        (scratch.path() / "fine.pcapng").string(), {interface_block(uint8_t{0}), packet_block(uint64_t{1} << 40, frame)});
+    EXPECT_FALSE(static_cast<bool>(fine));
+}
+
+TEST(pcapng_tsresol, the_checked_conversion_gives_what_fits_and_nothing_else)
+{
+    constexpr uint64_t MAX = UINT64_MAX;
+    // The same answers as the unchecked form where it is right.
+    EXPECT_TRUE(pcapng_checked_ticks_to_us(1'780'000'000'000'123'456ULL, 1'000'000'000U) == 1'780'000'000'000'123ULL);
+    EXPECT_TRUE(pcapng_checked_ticks_to_us(2048, 1024) == 2'000'000U);
+    EXPECT_TRUE(pcapng_checked_ticks_to_us(MAX, 1'000'000) == MAX);
+    EXPECT_TRUE(pcapng_checked_ticks_to_us(MAX, 0) == MAX);
+    // One tick a second: the last count that fits, and the first that does not.
+    EXPECT_TRUE(pcapng_checked_ticks_to_us(MAX / 1'000'000, 1) == (MAX / 1'000'000) * 1'000'000);
+    EXPECT_FALSE(pcapng_checked_ticks_to_us((MAX / 1'000'000) + 1, 1).has_value());
+    EXPECT_FALSE(pcapng_checked_ticks_to_us(uint64_t{1} << 45, 1).has_value());
+    // The finest resolution a file can name, and one past it.
+    EXPECT_TRUE(pcapng_checked_ticks_to_us(MAX, PCAPNG_MAX_UNITS_PER_SECOND) == 1'844'674'407'370ULL);
+    EXPECT_FALSE(pcapng_checked_ticks_to_us(1, PCAPNG_MAX_UNITS_PER_SECOND + 1).has_value());
+    EXPECT_EQ(pcapng_units_per_second(13), PCAPNG_MAX_UNITS_PER_SECOND);
+
+    EXPECT_TRUE(pcapng_seconds_to_us(3, 7) == 3'000'007U);
+    EXPECT_TRUE(pcapng_seconds_to_us(MAX / 1'000'000, MAX % 1'000'000) == MAX);
+    EXPECT_FALSE(pcapng_seconds_to_us(MAX / 1'000'000, (MAX % 1'000'000) + 1).has_value());
+    EXPECT_FALSE(pcapng_seconds_to_us((MAX / 1'000'000) + 1, 0).has_value());
+}
+
+TEST(pcap_replay, the_time_of_a_packet_is_given_only_when_it_fits)
+{
+    using std::chrono::duration_cast;
+    using std::chrono::microseconds;
+    auto const farthest = static_cast<uint64_t>(duration_cast<microseconds>(ReplayTime::duration::max()).count());
+    EXPECT_TRUE(replay_time_at(0) == ReplayTime{});
+    EXPECT_TRUE(replay_time_at(2'500'000) == (ReplayTime{} + microseconds{2'500'000}));
+    auto const last = replay_time_at(farthest);
+    EXPECT_TRUE(last.has_value());
+    EXPECT_EQ(duration_cast<microseconds>(last->time_since_epoch()).count(), static_cast<int64_t>(farthest));
+    EXPECT_FALSE(replay_time_at(farthest + 1).has_value());
+    EXPECT_FALSE(replay_time_at(10'000'000'000'000'000ULL).has_value());
+    EXPECT_FALSE(replay_time_at(UINT64_MAX).has_value());
+}
+
+TEST(pcap_reader, a_record_stamped_before_the_first_is_given_the_time_of_the_first)
+{
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const filename = (scratch.path() / "backwards.pcap").string();
+    Packet const frame(15, 0x5a);
+    {
+        auto wtr = FileWriter::open(filename);
+        EXPECT_TRUE(wtr.has_value());
+        EXPECT_TRUE(wtr->write_packet(uint64_t{2'000'000}, frame).has_value());
+        EXPECT_TRUE(wtr->write_packet(uint64_t{1'999'999}, frame).has_value());
+        EXPECT_TRUE(wtr->write_packet(uint64_t{2'000'700}, frame).has_value());
+        wtr->flush();
+    }
+    auto rdr = FileReader::open(filename);
+    EXPECT_TRUE(rdr.has_value());
+    uint64_t timestamp = 77;
+    Packet packet;
+    auto const first = rdr->read_packet(&timestamp, packet);
+    EXPECT_TRUE(first.has_value() && *first);
+    EXPECT_EQ(timestamp, 0U);
+    timestamp = 77;
+    auto const early = rdr->read_packet(&timestamp, packet);
+    EXPECT_TRUE(early.has_value() && *early);
+    EXPECT_EQ(timestamp, 0U);
+    auto const third = rdr->read_packet(&timestamp, packet);
+    EXPECT_TRUE(third.has_value() && *third);
+    EXPECT_EQ(timestamp, 700U);
+}
+
+TEST(pcap_replay, a_time_that_is_too_many_nanoseconds_is_refused)
+{
+    statusbar::test::TempDir const scratch{"pcap-test"};
+    std::string const path = (scratch.path() / "far.pcapng").string();
+    std::vector<uint8_t> const frame(64, 0xab);
+    std::vector<uint8_t> file;
+    // 10^16 microseconds after the first packet is 10^19 ns: more than an int64_t of nanoseconds.
+    for (auto const& block :
+         {section_header_block(),
+          interface_block(std::nullopt),
+          packet_block(0, frame),
+          packet_block(10'000'000'000'000'000ULL, frame),
+          packet_block(2'500'000, frame)}) {
+        append(file, block);
+    }
+    EXPECT_TRUE(write_bytes(path, file));
+
+    auto drv = PcapReplayDriver::open(path);
+    EXPECT_TRUE(drv.has_value());
+    ReplayEvent e{};
+    auto const first = drv->next(e);
+    EXPECT_TRUE(first.has_value() && *first);
+    auto const far = drv->next(e);
+    EXPECT_FALSE(far.has_value());
+    EXPECT_TRUE(far.error() == make_error_code(PcapError::invalid_timestamp));
+    EXPECT_EQ(drv->stats().packets_total, size_t{1});
+    EXPECT_EQ(drv->current_time().time_since_epoch().count(), int64_t{0});
+    auto const third = drv->next(e);
+    EXPECT_TRUE(third.has_value() && *third);
+    EXPECT_EQ(std::chrono::duration_cast<std::chrono::microseconds>(e.timestamp.time_since_epoch()).count(), int64_t{2'500'000});
+}
+
 TEST_MAIN(statusbar_pcap, pcap_test)

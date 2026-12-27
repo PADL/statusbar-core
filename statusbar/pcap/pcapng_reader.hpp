@@ -127,17 +127,40 @@ class PcapngReader
     [[nodiscard]] auto read_option_header(size_t& remaining) -> std::optional<DecodedOption>;
     /// Reads if_tsresol into @p info; any other option's value is skipped.
     [[nodiscard]] auto read_option_value(DecodedOption const& option, InterfaceInfo& info) -> bool;
+    /// Reads an EPB: invalid_enhanced_packet when its lengths do not fit
+    /// its block or a read fails, invalid_timestamp when its time cannot
+    /// be given. The block is stepped over before its time is looked at,
+    /// so the read after a refused time finds the next block.
     [[nodiscard]] auto read_enhanced_packet(size_t body_length, uint64_t* timestamp_us, Packet& packet, uint32_t* original_len)
-        -> bool;
-    /// The EPB's timestamp in microseconds, at its interface's resolution.
-    [[nodiscard]] auto epb_timestamp_us(PcapngEnhancedPacketBody const& epb) const -> uint64_t;
+        -> Status;
+    /// The EPB's timestamp in microseconds, at its interface's resolution;
+    /// nullopt when it is more microseconds than a uint64_t holds.
+    [[nodiscard]] auto epb_timestamp_us(PcapngEnhancedPacketBody const& epb) const -> std::optional<uint64_t>;
+    /// Gives @p timestamp_us the EPB's time relative to the first packet's,
+    /// or fails with invalid_timestamp and leaves it alone.
+    [[nodiscard]] auto tell_epb_time(PcapngEnhancedPacketBody const& epb, uint64_t* timestamp_us) -> Status;
     /// Reads the captured bytes into @p packet, then steps over the padding,
     /// any options and the trailing length; @p after_header is the body
-    /// length left after the fixed EPB fields.
+    /// length left after the fixed EPB fields. False when the captured
+    /// length, padded, is more than @p after_header.
     [[nodiscard]] auto read_captured_bytes(size_t after_header, uint32_t captured_len, Packet& packet) -> bool;
-    void skip_to_next_block(size_t remaining, uint32_t padding);
-    /// Timestamps are reported relative to the first packet's.
+    /// Steps over the @p remaining bytes of a block's body and its
+    /// trailing length. False, with nothing stepped over, when @p remaining
+    /// is @p limit or more.
+    [[nodiscard]] auto skip_to_next_block(size_t remaining, size_t limit) -> bool;
+    /// Timestamps are reported relative to the first packet's; 0 for one
+    /// before it, since a capture is not always in time order.
     [[nodiscard]] auto relative_timestamp_us(uint64_t timestamp) -> uint64_t;
+    /// Reads the file's first block, which has to be a section header,
+    /// takes its byte order and steps over the rest of it.
+    [[nodiscard]] auto read_first_section_header() -> Status;
+    /// Takes the byte order a section header's magic names; false for a
+    /// value that is neither order.
+    [[nodiscard]] auto set_byte_order(uint32_t byte_order_magic) -> bool;
+    /// Takes the byte order of the section header just read, then steps
+    /// over what follows its fixed fields; @p raw_block_length is its
+    /// length field as read, before the byte order is known.
+    [[nodiscard]] auto begin_section(uint32_t byte_order_magic, uint32_t raw_block_length) -> Status;
     [[nodiscard]] auto read_simple_packet(size_t body_length, uint64_t* timestamp_us, Packet& packet, uint32_t* original_len)
         -> bool;
     /// Reads the SPB's fixed part and returns the packet's length on the
@@ -146,9 +169,10 @@ class PcapngReader
     /// The number of packet bytes an SPB holds: what its body has room
     /// for, cut to the first interface's snap length and to @p wire_len.
     [[nodiscard]] auto spb_captured_length(size_t body_length, uint32_t wire_len) const -> uint32_t;
-    /// Reads an SPB's packet bytes into @p packet, then steps over the
-    /// padding and the trailing length.
-    [[nodiscard]] auto read_spb_bytes(uint32_t captured_len, Packet& packet) -> bool;
+    /// Reads @p captured_len of an SPB's @p data_length bytes of packet
+    /// data into @p packet, then steps over the rest of them and the
+    /// trailing length.
+    [[nodiscard]] auto read_spb_bytes(size_t data_length, uint32_t captured_len, Packet& packet) -> bool;
 
     FilePtr file_{nullptr, [](FILE*) -> void {}};
     std::string filename_;

@@ -40,6 +40,8 @@ auto PcapErrorCategory::message(int ev) const -> std::string
             return "Truncated or invalid pcapng Simple Packet Block";
         case PcapError::invalid_original_length:
             return "Original (wire) length is smaller than the captured bytes";
+        case PcapError::invalid_timestamp:
+            return "Packet timestamp is out of range";
     }
     return "Unknown pcap error";
 }

@@ -3,7 +3,10 @@
 // Copyright 2026 Jeff Koftinoff <jeff.koftinoff@statusbar.com>
 // SPDX-License-Identifier: MIT
 
+#include "statusbar/safe_arith/safe_arith.hpp"
+
 #include <cstdint>
+#include <optional>
 
 namespace statusbar::pcap {
 
@@ -117,7 +120,9 @@ enum class PcapngIdbOption : uint16_t
 
 /// A tick count at @p units_per_second as microseconds. Whole seconds and
 /// the remainder are converted apart, so a nanosecond count since the
-/// epoch does not overflow the way (ticks * 10^6) / units would.
+/// epoch does not overflow the way (ticks * 10^6) / units would. The
+/// result is not tested: pcapng_checked_ticks_to_us() is the form for a
+/// count read from a file.
 [[nodiscard]] constexpr auto pcapng_ticks_to_us(uint64_t ticks, uint64_t units_per_second) noexcept -> uint64_t
 {
     constexpr uint64_t us_per_second = 1'000'000;
@@ -127,6 +132,44 @@ enum class PcapngIdbOption : uint16_t
     uint64_t const whole_seconds = ticks / units_per_second;
     uint64_t const rest = ticks % units_per_second;
     return (whole_seconds * us_per_second) + ((rest * us_per_second) / units_per_second);
+}
+
+/// The most units per second pcapng_units_per_second() gives: below it, a
+/// remainder of ticks times 10^6 fits in 64 bits.
+inline constexpr uint64_t PCAPNG_MAX_UNITS_PER_SECOND = 10'000'000'000'000;
+
+/// Whole seconds and a count of microseconds as microseconds, or nothing
+/// when the sum is more than a uint64_t holds.
+[[nodiscard]] constexpr auto pcapng_seconds_to_us(uint64_t whole_seconds, uint64_t rest_us) noexcept -> std::optional<uint64_t>
+{
+    constexpr uint64_t us_per_second = 1'000'000;
+    if (!can_multiply(whole_seconds, us_per_second)) {
+        return std::nullopt;
+    }
+    uint64_t const whole_us = whole_seconds * us_per_second;
+    if (!can_add(whole_us, rest_us)) {
+        return std::nullopt;
+    }
+    return whole_us + rest_us;
+}
+
+/// A tick count from a file at @p units_per_second as microseconds, split
+/// as pcapng_ticks_to_us() splits it. Nothing when the microseconds are
+/// more than a uint64_t holds, which a resolution coarser than a
+/// microsecond allows, or when @p units_per_second is above
+/// PCAPNG_MAX_UNITS_PER_SECOND.
+[[nodiscard]] constexpr auto pcapng_checked_ticks_to_us(uint64_t ticks, uint64_t units_per_second) noexcept
+    -> std::optional<uint64_t>
+{
+    constexpr uint64_t us_per_second = 1'000'000;
+    if ((units_per_second == 0) || (units_per_second == us_per_second)) {
+        return ticks;
+    }
+    if (units_per_second > PCAPNG_MAX_UNITS_PER_SECOND) {
+        return std::nullopt;
+    }
+    uint64_t const rest = ticks % units_per_second;
+    return pcapng_seconds_to_us(ticks / units_per_second, (rest * us_per_second) / units_per_second);
 }
 
 /// Swap bytes of a 16-bit value (for endian conversion)

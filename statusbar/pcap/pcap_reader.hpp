@@ -88,7 +88,8 @@ class FileReader
     /// into @p packet. success(false) on a clean EOF.
     [[nodiscard]] auto read_record(RecordHeader& rec, Packet& packet) -> StatusValue<bool>;
     /// @p timestamp_us relative to the first record's, which this call makes
-    /// it when there has been none.
+    /// it when there has been none. 0 for a time before the first: a
+    /// capture is not always in time order.
     [[nodiscard]] auto relative_timestamp_us(uint64_t timestamp_us) noexcept -> uint64_t;
 
     FilePtr file_{nullptr, [](FILE*) -> void {}};

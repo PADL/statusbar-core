@@ -48,13 +48,21 @@ auto PcapReplayDriver::next(ReplayEvent& out) -> StatusValue<bool>
     uint64_t ts_us = 0;
     uint16_t outer_ethertype = 0;
     auto step = read_frame(out, ts_us, outer_ethertype);
-    if (!step) {
-        return forward_failure(step);
+    if ((!step) || (!*step)) {
+        // An error, or the end of the capture.
+        return step;
     }
-    if (*step) {
-        deliver(out, ts_us, outer_ethertype);
+    return deliver_at(out, replay_time_at(ts_us), outer_ethertype);
+}
+
+auto PcapReplayDriver::deliver_at(ReplayEvent& out, std::optional<ReplayTime> const time, uint16_t const outer_ethertype)
+    -> StatusValue<bool>
+{
+    if (!time.has_value()) {
+        return failure(PcapError::invalid_timestamp);
     }
-    return step;
+    deliver(out, *time, outer_ethertype);
+    return success(true);
 }
 
 auto PcapReplayDriver::read_frame(ReplayEvent& out, uint64_t& ts_us, uint16_t& outer_ethertype) -> StatusValue<bool>
@@ -63,10 +71,10 @@ auto PcapReplayDriver::read_frame(ReplayEvent& out, uint64_t& ts_us, uint16_t& o
     return reader_.read_packet(&ts_us, out.frame.dest_mac, out.frame.src_mac, &outer_ethertype, payload_storage_);
 }
 
-auto PcapReplayDriver::deliver(ReplayEvent& out, uint64_t ts_us, uint16_t outer_ethertype) -> void
+auto PcapReplayDriver::deliver(ReplayEvent& out, ReplayTime const time, uint16_t outer_ethertype) -> void
 {
     ++stats_.packets_total;
-    out.timestamp = ReplayTime{} + std::chrono::microseconds{ts_us};
+    out.timestamp = time;
     out.payload = std::span<uint8_t const>(payload_storage_);
     current_time_ = out.timestamp;
     set_ethertype(out, outer_ethertype);

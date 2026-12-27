@@ -52,6 +52,9 @@ enum class PcapError
     /// being written, which would describe a frame shorter than its own
     /// capture.
     invalid_original_length,
+    /// A packet's time in a file cannot be given: it is more than the count
+    /// it is reported in holds.
+    invalid_timestamp,
 };
 
 class PcapErrorCategory : public std::error_category
