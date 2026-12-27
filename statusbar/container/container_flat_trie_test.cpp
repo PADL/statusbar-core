@@ -221,6 +221,10 @@ TEST(container_flat_trie, attach_rejects_a_broken_structure)
     EXPECT_FALSE(attaches_with(image, written, kids_begin(3), std::uint32_t{1}));
     // A range runs backwards.
     EXPECT_FALSE(attaches_with(image, written, kids_begin(2), std::uint32_t{1}));
+    // A range runs past the edge count: by one, and by far.
+    EXPECT_FALSE(attaches_with(image, written, kids_begin(1), std::uint32_t{3}));
+    EXPECT_FALSE(attaches_with(image, written, kids_begin(1), std::uint32_t{1'000'000}));
+    EXPECT_FALSE(attaches_with(image, written, kids_begin(2), std::uint32_t{0xffffffffU}));
     // A child is the root, or past the last node.
     EXPECT_FALSE(attaches_with(image, written, at.edge_child, std::uint32_t{0}));
     EXPECT_FALSE(attaches_with(image, written, at.edge_child, std::uint32_t{3}));

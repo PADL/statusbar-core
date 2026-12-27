@@ -645,11 +645,13 @@ class FlatTrieView
     }
 
     /// Whether a node's range of the edge arrays is sound: it does not run
-    /// backwards, no child is the root or out of bounds, and the keys are
-    /// strictly sorted.
+    /// backwards or past the edge count, no child is the root or out of
+    /// bounds, and the keys are strictly sorted. The range's end is tested
+    /// before an edge is read through it: with the first range starting at
+    /// 0, every edge read is then one the image holds.
     [[nodiscard]] auto is_node_well_formed(uint32_t node) const noexcept -> bool
     {
-        if (kids_begin_[node] > kids_begin_[node + 1]) {
+        if ((kids_begin_[node] > kids_begin_[node + 1]) || (kids_begin_[node + 1] > edge_count_)) {
             return false;
         }
         for (auto i = kids_begin_[node]; i < kids_begin_[node + 1]; ++i) {
