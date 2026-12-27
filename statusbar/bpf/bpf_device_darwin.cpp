@@ -256,8 +256,10 @@ auto BpfDeviceDarwin::deliver_batch(char const* const buffer, ssize_t const byte
     return success(packet_count);
 }
 
+// A filter whose buffer size no device can be given opens nothing: the
+// device is then not valid, as it is when the open fails.
 BpfDeviceDarwin::BpfDeviceDarwin(std::string const& network_device, FilterParams filter)
-    : BpfDeviceBase{network_device, filter, open_bpf_device(network_device, filter)}
+    : BpfDeviceBase{network_device, filter, buffer_size_is_valid(filter) ? open_bpf_device(network_device, filter) : -1}
 {}
 
 BpfDeviceDarwin::~BpfDeviceDarwin() noexcept

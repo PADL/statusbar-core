@@ -29,7 +29,8 @@ class BpfDeviceLinux final : public BpfDeviceBase
   public:
     /// Construct Linux BPF device
     /// @param network_device Network interface name (e.g., "eth0")
-    /// @param filter Filter configuration parameters
+    /// @param filter Filter configuration parameters. A buffer size past
+    ///        bpf_buffer_size_max is refused: the device is not valid.
     BpfDeviceLinux(std::string const& network_device, FilterParams filter);
 
     ~BpfDeviceLinux() noexcept override;

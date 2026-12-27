@@ -441,6 +441,19 @@ TEST(bpf_filter_edge, large_buffer_size)
     EXPECT_EQ(params.buffer_size.value(), 1024U * 1024U);
 }
 
+// The buffer size goes to the kernel in an int (SO_RCVBUF) or an unsigned
+// int (BIOCSBLEN). One past what an int holds would be cut to another size.
+TEST(bpf_filter_edge, a_buffer_size_past_what_the_device_takes_is_not_valid)
+{
+    EXPECT_TRUE(buffer_size_is_valid(FilterParams{.ethertype = 0x0800}));
+    EXPECT_TRUE(buffer_size_is_valid(FilterParams{.ethertype = 0x0800, .buffer_size = 1024 * 1024}));
+    EXPECT_TRUE(buffer_size_is_valid(FilterParams{.ethertype = 0x0800, .buffer_size = bpf_buffer_size_max}));
+    EXPECT_FALSE(buffer_size_is_valid(FilterParams{.ethertype = 0x0800, .buffer_size = bpf_buffer_size_max + 1}));
+    EXPECT_FALSE(buffer_size_is_valid(FilterParams{.ethertype = 0x0800, .buffer_size = (size_t{1} << 32) + 16384}));
+    EXPECT_FALSE(buffer_size_is_valid(FilterParams{.ethertype = 0x0800, .buffer_size = SIZE_MAX}));
+    static_assert(bpf_buffer_size_max == 0x7FFF'FFFF);
+}
+
 //
 // BpfStatistics Edge Cases
 //

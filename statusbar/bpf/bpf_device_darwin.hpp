@@ -33,7 +33,8 @@ class BpfDeviceDarwin final : public BpfDeviceBase
   public:
     /// Construct Darwin BPF device
     /// @param network_device Network interface name (e.g., "en0")
-    /// @param filter Filter configuration parameters
+    /// @param filter Filter configuration parameters. A buffer size past
+    ///        bpf_buffer_size_max is refused: the device is not valid.
     BpfDeviceDarwin(std::string const& network_device, FilterParams filter);
 
     ~BpfDeviceDarwin() noexcept override;

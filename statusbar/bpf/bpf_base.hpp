@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <span>
 #include <string>
@@ -28,6 +29,10 @@ inline constexpr size_t ETHERNET_HEADER_MIN_SIZE = 14;
 
 /// Default BPF buffer size (16 KB)
 inline constexpr size_t bpf_buffer_size = 16384;
+
+/// The largest buffer a filter may ask for: the size goes to the kernel in an
+/// int (SO_RCVBUF) or an unsigned int (BIOCSBLEN), and an int holds this.
+inline constexpr size_t bpf_buffer_size_max = std::numeric_limits<int>::max();
 
 /// Maximum BPF device number to try on Darwin
 inline constexpr int bpf_max_device_num = 255;
@@ -128,6 +133,13 @@ struct FilterParams
     /// Read timeout (if not set, uses blocking reads)
     std::optional<std::chrono::milliseconds> read_timeout;
 };
+
+/// Whether the buffer size @p filter asks for is one a device can be given:
+/// none asked for, or one of at most bpf_buffer_size_max.
+[[nodiscard]] constexpr auto buffer_size_is_valid(FilterParams const& filter) noexcept -> bool
+{
+    return (!filter.buffer_size.has_value()) || (*filter.buffer_size <= bpf_buffer_size_max);
+}
 
 //
 // RAII File Descriptor

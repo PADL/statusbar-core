@@ -160,8 +160,11 @@ auto BpfDeviceLinux::deliver_frame(std::span<uint8_t const> const frame) -> Stat
     return success();
 }
 
+// A filter whose buffer size no device can be given opens nothing: the
+// device is then not valid, as it is when the open fails.
 BpfDeviceLinux::BpfDeviceLinux(std::string const& network_device, FilterParams filter)
-    : BpfDeviceLinux{network_device, filter, open_bpf_device(network_device, filter)}
+    : BpfDeviceLinux{
+          network_device, filter, buffer_size_is_valid(filter) ? open_bpf_device(network_device, filter) : OpenedDevice{}}
 {}
 
 BpfDeviceLinux::BpfDeviceLinux(std::string const& network_device, FilterParams filter, OpenedDevice opened)
