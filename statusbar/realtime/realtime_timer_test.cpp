@@ -108,6 +108,23 @@ TEST(realtime_timer_validate, invalid_negative_period)
     EXPECT_FALSE(validate_timer_config(config));
 }
 
+TEST(realtime_timer_validate, a_histogram_range_wider_than_an_int64_is_refused)
+{
+    constexpr int64_t FAR = 5'000'000'000'000'000'000;
+    TimerConfig wide_error;
+    wide_error.error_histogram = {.low_ns = -FAR, .high_ns = FAR, .bin_width_ns = 1000};
+    EXPECT_FALSE(validate_timer_config(wide_error, "timer."));
+
+    TimerConfig wide_duration;
+    wide_duration.duration_histogram = {.low_ns = -FAR, .high_ns = FAR, .bin_width_ns = 1000};
+    EXPECT_FALSE(validate_timer_config(wide_duration));
+
+    // A histogram that is switched off by its bin width is still accepted.
+    TimerConfig off;
+    off.error_histogram.bin_width_ns = 0;
+    EXPECT_TRUE(validate_timer_config(off));
+}
+
 TEST(realtime_timer_validate, valid_with_error_prefix)
 {
     TimerConfig config;

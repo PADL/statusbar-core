@@ -76,6 +76,21 @@ auto build_histogram_arg_specs(stats::AtomicHistogramConfig& config) -> args::Ar
 /// @param config TimerConfig to bind argument specs to
 auto build_timer_arg_specs(TimerConfig& config) -> args::ArgumentSpecs;
 
+/// Validate the range of one of a TimerConfig's histograms
+/// @param config The histogram configuration to validate
+/// @param error_prefix Prefix of the timer's options in error messages (e.g., "timer.")
+/// @param name The histogram's own prefix (e.g., "error_histogram")
+/// @return true if high_ns - low_ns can be formed, false if not (error printed to stderr)
+inline auto validate_histogram_range(
+    stats::AtomicHistogramConfig const& config, std::string_view error_prefix, std::string_view name) -> bool
+{
+    if (!config.range_fits()) {
+        std::println(stderr, "Error: --{0}{1}.low_ns and --{0}{1}.high_ns are too far apart", error_prefix, name);
+        return false;
+    }
+    return true;
+}
+
 /// Validate a TimerConfig
 /// @param config The configuration to validate
 /// @param error_prefix Optional prefix for error messages (e.g., "timer.")
@@ -86,7 +101,8 @@ inline auto validate_timer_config(TimerConfig const& config, std::string_view er
         std::println(stderr, "Error: --{}period_ns must be positive", error_prefix);
         return false;
     }
-    return true;
+    return validate_histogram_range(config.error_histogram, error_prefix, "error_histogram") &&
+        validate_histogram_range(config.duration_histogram, error_prefix, "duration_histogram");
 }
 
 /// Log a TimerConfig summary, through the console logger

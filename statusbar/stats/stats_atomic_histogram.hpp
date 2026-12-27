@@ -7,6 +7,8 @@
 /// Designed for realtime use — all operations are lock-free using atomic int64_t.
 /// Uniform bins with configurable range, plus underflow/overflow tracking.
 
+#include "statusbar/safe_arith/safe_arith.hpp"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -26,20 +28,40 @@ struct AtomicHistogramConfig
     int64_t high_ns{50'000};     ///< High end of range (values above go to overflow bin)
     int64_t bin_width_ns{1000};  ///< Width of each bin
 
-    /// Calculate number of bins (excluding underflow/overflow)
+    /// Whether the width of the range, high_ns - low_ns, is a value an
+    /// int64_t holds. The three values can come from a command line.
+    [[nodiscard]] constexpr auto range_fits() const noexcept -> bool { return can_subtract(high_ns, low_ns); }
+
+    /// Whether the three values give a range to cut into bins: a positive
+    /// bin width, and a high end above the low end by a width that fits.
+    [[nodiscard]] constexpr auto has_range() const noexcept -> bool
+    {
+        return (bin_width_ns > 0) && (high_ns > low_ns) && range_fits();
+    }
+
+    /// Calculate number of bins (excluding underflow/overflow): 0 for a
+    /// configuration that has no range.
     [[nodiscard]] constexpr auto num_bins() const noexcept -> int64_t
     {
-        if ((bin_width_ns <= 0) || (high_ns <= low_ns)) {
+        if (!has_range()) {
             return 0;
         }
         return (high_ns - low_ns) / bin_width_ns;
     }
 
-    /// Check if configuration is valid
-    [[nodiscard]] constexpr auto is_valid() const noexcept -> bool
+    /// The number of bins a histogram of @p max_bins bins keeps for this
+    /// configuration: never below 0 and never above @p max_bins.
+    [[nodiscard]] constexpr auto num_bins_held(size_t const max_bins) const noexcept -> size_t
     {
-        return (bin_width_ns > 0) && (high_ns > low_ns) && (num_bins() > 0);
+        int64_t const wanted = num_bins();
+        if (wanted <= 0) {
+            return 0;
+        }
+        return std::min(max_bins, static_cast<size_t>(wanted));
     }
+
+    /// Check if configuration is valid
+    [[nodiscard]] constexpr auto is_valid() const noexcept -> bool { return has_range() && (num_bins() > 0); }
 };
 
 /// Non-template base class for AtomicHistogram.
@@ -231,7 +253,7 @@ class AtomicHistogram : public AtomicHistogramBase
 
     explicit AtomicHistogram(AtomicHistogramConfig config) noexcept
         : config_{config}
-        , num_bins_{static_cast<size_t>(std::min(static_cast<int64_t>(MaxBins), config.num_bins()))}
+        , num_bins_{config.num_bins_held(MaxBins)}
     {
         reset();
     }
@@ -248,7 +270,7 @@ class AtomicHistogram : public AtomicHistogramBase
         // gets the resolution they asked for; values beyond the
         // shrunken range route to the overflow bin. Snapshot's
         // (low_ns, high_ns, bin_width_ns) reflects the actual storage.
-        num_bins_ = static_cast<size_t>(std::min(static_cast<int64_t>(MaxBins), config_.num_bins()));
+        num_bins_ = config_.num_bins_held(MaxBins);
         if (num_bins_ > 0) {
             config_.high_ns = config_.low_ns + static_cast<int64_t>(num_bins_) * config_.bin_width_ns;
         }

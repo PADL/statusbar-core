@@ -362,6 +362,62 @@ TEST(stats_atomic_histogram, underflow_routed)
     EXPECT_EQ(snap.overflow, int64_t{0});
 }
 
+TEST(stats_atomic_histogram, a_range_wider_than_an_int64_is_not_a_histogram)
+{
+    // high - low is 10^19, which no int64_t holds.
+    AtomicHistogramConfig const cfg{
+        .low_ns = -5'000'000'000'000'000'000, .high_ns = 5'000'000'000'000'000'000, .bin_width_ns = 1000};
+    EXPECT_FALSE(cfg.range_fits());
+    EXPECT_FALSE(cfg.has_range());
+    EXPECT_EQ(cfg.num_bins(), int64_t{0});
+    EXPECT_EQ(cfg.num_bins_held(16), size_t{0});
+    EXPECT_FALSE(cfg.is_valid());
+
+    AtomicHistogram<16> const built{cfg};
+    EXPECT_EQ(built.num_bins(), size_t{0});
+    EXPECT_FALSE(built.is_configured());
+
+    AtomicHistogram<16> h;
+    h.configure(cfg);
+    EXPECT_EQ(h.num_bins(), size_t{0});
+    h.update(0);
+    auto const snap = h.snapshot();
+    EXPECT_EQ(snap.num_bins, size_t{0});
+    EXPECT_EQ(snap.total_count(), int64_t{0});
+}
+
+TEST(stats_atomic_histogram, the_widest_range_an_int64_holds_is_a_histogram)
+{
+    constexpr int64_t MAX = std::numeric_limits<int64_t>::max();
+    AtomicHistogramConfig const cfg{.low_ns = -1, .high_ns = MAX - 1, .bin_width_ns = MAX / 4};
+    EXPECT_TRUE(cfg.range_fits());
+    EXPECT_EQ(cfg.num_bins(), int64_t{4});
+    EXPECT_TRUE(cfg.is_valid());
+    EXPECT_FALSE((AtomicHistogramConfig{.low_ns = -2, .high_ns = MAX, .bin_width_ns = 1}).range_fits());
+    EXPECT_EQ(cfg.num_bins_held(16), size_t{4});
+    EXPECT_EQ(cfg.num_bins_held(3), size_t{3});
+
+    AtomicHistogram<16> h;
+    h.configure(cfg);
+    EXPECT_EQ(h.num_bins(), size_t{4});
+    h.update(MAX - 5);
+    EXPECT_EQ(h.snapshot().bins[3], int64_t{1});
+}
+
+TEST(stats_atomic_histogram, a_range_needs_a_positive_bin_width_and_a_high_end_above_the_low_end)
+{
+    EXPECT_TRUE((AtomicHistogramConfig{.low_ns = 0, .high_ns = 10, .bin_width_ns = 1}).has_range());
+    EXPECT_FALSE((AtomicHistogramConfig{.low_ns = 0, .high_ns = 10, .bin_width_ns = 0}).has_range());
+    EXPECT_FALSE((AtomicHistogramConfig{.low_ns = 0, .high_ns = 10, .bin_width_ns = -1}).has_range());
+    EXPECT_FALSE((AtomicHistogramConfig{.low_ns = 10, .high_ns = 10, .bin_width_ns = 1}).has_range());
+    EXPECT_FALSE((AtomicHistogramConfig{.low_ns = 11, .high_ns = 10, .bin_width_ns = 1}).has_range());
+    // A range with no whole bin in it is a range, and not a valid histogram.
+    AtomicHistogramConfig const narrow{.low_ns = 0, .high_ns = 10, .bin_width_ns = 11};
+    EXPECT_TRUE(narrow.has_range());
+    EXPECT_EQ(narrow.num_bins_held(16), size_t{0});
+    EXPECT_FALSE(narrow.is_valid());
+}
+
 TEST(stats_atomic_histogram, format_to_draws_a_row_for_each_displayed_bin)
 {
     AtomicHistogram<8> h;
