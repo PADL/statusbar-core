@@ -562,6 +562,25 @@ TEST(vlan_link, a_truncated_or_wrong_typed_reply_is_refused)
     EXPECT_FALSE(vlan::parse_ack(reply).has_value());
 }
 
+TEST(vlan_link, a_reply_whose_errno_or_echoed_length_cannot_be_computed_with_is_refused)
+{
+    std::array<std::uint8_t, vlan::MAX_REQUEST_SIZE> request{};
+    auto const length = vlan::build_new_vlan(request, 2, "dummy0.2", AVB_VID, 100);
+    EXPECT_TRUE(length.has_value());
+
+    // The echoed header states less than its own length.
+    auto short_echo = make_error_reply(EEXIST, {request.data(), *length}, /*capped=*/false, "");
+    std::uint32_t const no_length = 0;
+    std::memcpy(short_echo.data() + sizeof(nlmsghdr) + offsetof(nlmsgerr, msg), &no_length, sizeof(no_length));
+    EXPECT_FALSE(vlan::parse_ack(short_echo).has_value());
+
+    // The errno is INT_MIN, which is minus no errno.
+    auto no_errno = make_error_reply(EEXIST, {request.data(), *length}, /*capped=*/true, "");
+    std::int32_t const worst = INT32_MIN;
+    std::memcpy(no_errno.data() + sizeof(nlmsghdr), &worst, sizeof(worst));
+    EXPECT_FALSE(vlan::parse_ack(no_errno).has_value());
+}
+
 // ===========================================================================
 // read_vlan_link — unprivileged, on whatever this host has
 // ===========================================================================

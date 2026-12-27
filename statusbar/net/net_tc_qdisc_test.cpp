@@ -933,6 +933,37 @@ TEST(tc_qdisc, parse_ack_refuses_a_truncated_error)
     }
 }
 
+TEST(tc_qdisc, parse_ack_refuses_an_echoed_header_shorter_than_itself)
+{
+    // The header echoed behind the errno states the request's length, never
+    // less than a header. Zeroed, there is no telling where the TLVs start.
+    auto reply = make_error_reply(EINVAL, /*capped=*/false, "Specified qdisc kind is unknown");
+    constexpr std::size_t ECHOED_LENGTH = NLMSGHDR_SIZE + 4;  // after nlmsgerr.error
+    for (std::size_t i = 0; i < 4; ++i) {
+        reply[ECHOED_LENGTH + i] = 0;
+    }
+
+    auto const ack = tc::parse_ack(reply);
+    EXPECT_FALSE(ack.has_value());
+    if (!ack) {
+        EXPECT_EQ(ack.error(), make_error_code(NetError::invalid_argument));
+    }
+}
+
+TEST(tc_qdisc, parse_ack_refuses_an_errno_that_cannot_be_negated)
+{
+    auto reply = make_error_reply(EPERM, /*capped=*/true, "");
+    // nlmsgerr.error = INT_MIN, which is minus no errno.
+    std::int32_t const no_errno = INT32_MIN;
+    std::memcpy(reply.data() + NLMSGHDR_SIZE, &no_errno, sizeof(no_errno));
+
+    auto const ack = tc::parse_ack(reply);
+    EXPECT_FALSE(ack.has_value());
+    if (!ack) {
+        EXPECT_EQ(ack.error(), make_error_code(NetError::invalid_argument));
+    }
+}
+
 TEST(tc_qdisc, parse_ack_ignores_a_tlv_whose_rta_len_runs_past_the_message)
 {
     auto reply = make_error_reply(EINVAL, /*capped=*/true, "Offload not supported");

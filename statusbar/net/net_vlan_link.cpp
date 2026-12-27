@@ -6,6 +6,7 @@
 #if defined(__linux__)
 
 #    include "statusbar/buffer/file_descriptor.hpp"
+#    include "statusbar/net/net_netlink.hpp"
 
 // <net/if.h> must precede the kernel headers: glibc's compatibility guards
 // only suppress the duplicate IFF_* and ifreq definitions in <linux/if.h>,
@@ -385,6 +386,11 @@ auto parse_ack(std::span<std::uint8_t const> message) -> StatusValue<AckResult>
     auto const reply = read_error_reply(message);
     if (!reply) {
         return forward_failure(reply);
+    }
+    // An errno that cannot be negated, or an echoed request shorter than its
+    // own header, is a damaged reply.
+    if (!netlink::error_payload_is_sound(reply->error.error, reply->error.msg.nlmsg_len)) {
+        return failure(NetError::invalid_argument);
     }
     // The kernel reports a negative errno, and 0 for a plain acknowledgement.
     AckResult result{.error = -reply->error.error, .message = {}};

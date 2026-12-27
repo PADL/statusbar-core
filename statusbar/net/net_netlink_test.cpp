@@ -281,6 +281,39 @@ TEST(netlink_framing, a_truncated_ack_a_done_and_the_end_of_a_request)
     EXPECT_FALSE(netlink::end_status(ACK, netlink::TYPE_MIN_FAMILY, 0, 20, text).has_value());
 }
 
+// The kernel carries minus an errno. The most negative int is minus nothing,
+// and negating it is not defined.
+TEST(netlink_framing, an_errno_that_cannot_be_negated_is_a_bad_message)
+{
+    if (!LITTLE) {
+        SKIP("the vectors are little-endian");
+    }
+    std::string text;
+    auto worst = ACK;
+    worst[19] = 0x80;  // nlmsgerr.error = INT32_MIN
+    auto const acked = netlink::ack_status(worst, netlink::FLAG_CAPPED, 20, text);
+    EXPECT_TRUE((!acked) && (acked.error() == std::errc::bad_message));
+    auto done = DONE;
+    done[19] = 0x80;
+    auto const ended = netlink::dump_status(done);
+    EXPECT_TRUE((!ended) && (ended.error() == std::errc::bad_message));
+    auto next = DONE;
+    next[16] = 0x01;
+    next[19] = 0x80;  // INT32_MIN + 1 is still negated
+    auto const large = netlink::dump_status(next);
+    EXPECT_TRUE((!large) && (large.error() == std::error_code{INT32_MAX, std::system_category()}));
+}
+
+TEST(netlink_framing, an_error_payload_is_sound_when_its_errno_and_echoed_length_can_be_computed_with)
+{
+    EXPECT_TRUE(netlink::error_payload_is_sound(0, 16));
+    EXPECT_TRUE(netlink::error_payload_is_sound(-22, 20));
+    EXPECT_TRUE(netlink::error_payload_is_sound(INT32_MIN + 1, UINT32_MAX));
+    EXPECT_FALSE(netlink::error_payload_is_sound(-22, 15));
+    EXPECT_FALSE(netlink::error_payload_is_sound(0, 0));
+    EXPECT_FALSE(netlink::error_payload_is_sound(INT32_MIN, 20));
+}
+
 TEST(netlink_framing, trailing_nuls_are_dropped_and_only_those)
 {
     constexpr std::array<uint8_t, 6> padded{'l', 'o', 0x00, 0x00, 0x00, 0x00};

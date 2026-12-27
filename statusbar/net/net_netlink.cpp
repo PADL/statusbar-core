@@ -32,11 +32,15 @@ static_assert((ERROR_ATTR_MSG == NLMSGERR_ATTR_MSG) && (align4(5) == NLMSG_ALIGN
 namespace {
 
 /// The errno `error` carries (a negative errno, as struct nlmsgerr stores it)
-/// as a system error; success when it is 0.
+/// as a system error; success when it is 0. The most negative int is minus
+/// no errno and cannot be negated: bad_message.
 [[nodiscard]] auto status_of(int32_t const error) noexcept -> Status
 {
     if (error == 0) {
         return success();
+    }
+    if (error == std::numeric_limits<int32_t>::min()) {
+        return failure(bad_message());
     }
     return failure(std::error_code{-error, std::system_category()});
 }

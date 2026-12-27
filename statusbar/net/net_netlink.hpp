@@ -23,6 +23,7 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <span>
 #include <string>
@@ -86,6 +87,16 @@ using RequestBuffer = std::array<uint8_t, MAX_REQUEST_SIZE>;
 [[nodiscard]] inline auto bad_message() noexcept -> std::error_code
 {
     return std::make_error_code(std::errc::bad_message);
+}
+
+/// Whether the two fields of a struct nlmsgerr that are computed with are
+/// ones the kernel sends: `error` can be negated (it is 0 or minus an errno,
+/// never the most negative int), and `echoed_length`, the nlmsg_len of the
+/// request header echoed behind it, is at least that header. A reply that
+/// fails either is damaged.
+[[nodiscard]] constexpr auto error_payload_is_sound(int32_t const error, uint32_t const echoed_length) noexcept -> bool
+{
+    return (error != std::numeric_limits<int32_t>::min()) && (echoed_length >= MESSAGE_HEADER);
 }
 
 /// Whether `error` (an errno from the socket) is momentary, so the request is
