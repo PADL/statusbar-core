@@ -9,6 +9,7 @@ statusbar_add_module(
   toml_parser.cpp
   toml_value.cpp
   DEPS
+  statusbar-buffer
   statusbar-status
   TESTS
   toml_test.cpp)

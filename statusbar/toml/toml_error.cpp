@@ -59,6 +59,10 @@ auto TomlErrorCategory::message(int ev) const -> std::string
             return "integer overflow";
         case TomlError::invalid_unicode_codepoint:
             return "invalid unicode codepoint (surrogate not allowed)";
+        case TomlError::key_too_deep:
+            return "TOML key has more segments than the parser's limit";
+        case TomlError::file_too_large:
+            return "TOML file is larger than the parser's limit";
         case TomlError::nesting_too_deep:
             return "TOML nesting exceeds maximum supported depth";
         default:

@@ -7,6 +7,7 @@
 
 #include <cctype>
 #include <cerrno>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <optional>
@@ -299,7 +300,8 @@ auto parse_value_string(std::string_view s) -> Value
         std::string const str{s};
         char* end = nullptr;
         double const float_val = std::strtod(str.c_str(), &end);
-        if (end == (str.c_str() + str.size())) {
+        // A text whose digits pass what a double holds is not taken as a number.
+        if ((end == (str.c_str() + str.size())) && std::isfinite(float_val)) {
             return Value{float_val};
         }
     }

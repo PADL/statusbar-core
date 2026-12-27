@@ -25,6 +25,27 @@
 namespace statusbar::toml {
 
 /// TOML Parser
+/// How much a text may ask of the parser.
+///
+/// A text comes from outside the program: a file, a command line, a request.
+/// Each level of a table or an array is one level of recursion when the
+/// document is copied, walked or destroyed, and a file is read whole into
+/// memory, so both have a limit that the text cannot move. A program with
+/// other needs gives its own values where it starts a parse; nothing here is
+/// fixed when the library is built.
+struct ParseLimits
+{
+    /// The most arrays and inline tables, one inside another.
+    size_t nesting_depth{64};
+    /// The most segments one dotted key or one table header may have.
+    size_t key_segments{16};
+    /// The most key segments above any one value: those of its table's
+    /// header, of its own key, and of the keys of the inline tables it is in.
+    size_t table_depth{64};
+    /// The most octets a file may hold.
+    size_t file_octets{size_t{1024} * 1024};
+};
+
 /// Parses TOML v1.0 format (subset - most common features)
 class Parser
 {
@@ -37,9 +58,25 @@ class Parser
         return parser.parse_document();
     }
 
+    /// Parse TOML from a string, within limits the caller gives
+    /// @param input TOML text to parse
+    /// @param limits How much the text may ask
+    [[nodiscard]] static auto parse(std::string_view input, ParseLimits const& limits) -> StatusValue<Table>
+    {
+        Parser parser{input, limits};
+        return parser.parse_document();
+    }
+
     /// Parse TOML from a file
     /// @param path Filesystem path to the TOML file
     [[nodiscard]] static auto parse_file(std::string_view path) -> StatusValue<Table>;
+
+    /// Parse TOML from a file, within limits the caller gives. A file that
+    /// holds more than limits.file_octets fails with file_too_large and is
+    /// not read past that many octets.
+    /// @param path Filesystem path to the TOML file
+    /// @param limits How much the file may ask
+    [[nodiscard]] static auto parse_file(std::string_view path, ParseLimits const& limits) -> StatusValue<Table>;
 
     /// Get the line number of the last error
     [[nodiscard]] auto error_line() const noexcept -> size_t { return line_; }
@@ -53,6 +90,14 @@ class Parser
     /// for one-shot parsing.
     explicit Parser(std::string_view input)
         : input_{input}
+    {}
+
+    /// As above, within limits the caller gives.
+    /// @param input TOML text to parse
+    /// @param limits How much the text may ask
+    Parser(std::string_view input, ParseLimits const& limits)
+        : input_{input}
+        , limits_{limits}
     {}
 
     /// Parse the document held by this Parser. After a failure,
@@ -101,7 +146,21 @@ class Parser
     /// Parse a key path into one string per segment. Segments, not a joined
     /// dotted string: a quoted segment may contain a dot of its own, and
     /// joining would make `["a.b"]` and `[a.b]` the same key path.
+    /// No more than limits_.key_segments segments are taken: one more fails
+    /// with key_too_deep.
     [[nodiscard]] auto parse_key_path() -> StatusValue<std::vector<std::string>>;
+    /// Skip to what follows a key segment, and over the dot that leads to
+    /// another segment when there is one.
+    /// @return true if another segment follows
+    [[nodiscard]] auto another_segment_follows() -> bool;
+    /// Parse the key path of a table header. The entries that follow the
+    /// header start their depth at its number of segments.
+    [[nodiscard]] auto parse_header_path() -> StatusValue<std::vector<std::string>>;
+    /// Parse the value of a key of this many segments. Fails with
+    /// key_too_deep, and reads nothing, when the value would have more than
+    /// limits_.table_depth segments above it.
+    /// @param segments The number of segments of the value's key
+    [[nodiscard]] auto parse_value_under(size_t segments) -> StatusValue<Value>;
 
     [[nodiscard]] auto parse_key() -> StatusValue<std::string>;
 
@@ -191,7 +250,7 @@ class Parser
 
     /// Go one level deeper into arrays and inline tables. Guards against
     /// stack exhaustion on hostile deeply-nested input: fails with
-    /// nesting_too_deep at max_nesting_depth and then changes nothing.
+    /// nesting_too_deep at limits_.nesting_depth and then changes nothing.
     /// The caller takes one off nesting_depth_ when it leaves the level.
     [[nodiscard]] auto enter_nesting() -> Status;
 
@@ -244,13 +303,15 @@ class Parser
         return (std::isalpha(static_cast<unsigned char>(c)) != 0) || (c == '_') || (c == '"') || (c == '\'');
     }
 
-    /// Maximum array / inline-table nesting depth. The recursive descent in
-    /// parse_array / parse_inline_table / parse_value bounces back through
-    /// parse_value each level, so unbounded nesting on attacker-controlled
-    /// input would blow the stack. 64 is far beyond any sensible config file.
-    static constexpr size_t max_nesting_depth = 64;
-
     std::string_view input_;
+    /// What the text may ask. The recursive descent in parse_array /
+    /// parse_inline_table / parse_value goes back through parse_value at each
+    /// level, and a table is copied and destroyed one level of recursion per
+    /// level of the document, so no depth is left to the text.
+    ParseLimits limits_{};
+    /// The key segments above the value being parsed; never more than
+    /// limits_.table_depth.
+    size_t open_segments_{0};
     size_t pos_{0};
     size_t line_{1};
     size_t column_{1};
@@ -264,11 +325,27 @@ class Parser
     return Parser::parse(input);
 }
 
+/// Parse TOML from a string, within limits the caller gives
+/// @param input TOML text to parse
+/// @param limits How much the text may ask
+[[nodiscard]] inline auto parse(std::string_view input, ParseLimits const& limits) -> StatusValue<Table>
+{
+    return Parser::parse(input, limits);
+}
+
 /// Parse TOML from a file
 /// @param path Filesystem path to the TOML file
 [[nodiscard]] inline auto parse_file(std::string_view path) -> StatusValue<Table>
 {
     return Parser::parse_file(path);
+}
+
+/// Parse TOML from a file, within limits the caller gives
+/// @param path Filesystem path to the TOML file
+/// @param limits How much the file may ask
+[[nodiscard]] inline auto parse_file(std::string_view path, ParseLimits const& limits) -> StatusValue<Table>
+{
+    return Parser::parse_file(path, limits);
 }
 
 }  // namespace statusbar::toml

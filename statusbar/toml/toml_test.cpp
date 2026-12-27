@@ -2039,4 +2039,128 @@ TEST(toml_get_list, a_number_fits_a_type_that_holds_it)
     EXPECT_TRUE(scalar_fits<std::string>(Value{1e300}));
 }
 
+//
+// Limits on what a text may ask of the parser
+//
+
+namespace {
+
+// A dotted key of `segments` segments.
+auto dotted_key(size_t const segments) -> std::string
+{
+    std::string key = "a";
+    for (size_t i = 1; i < segments; ++i) {
+        key += ".a";
+    }
+    return key;
+}
+
+// A dotted key of `segments` segments given the value 1.
+auto dotted_key_line(size_t const segments) -> std::string
+{
+    return dotted_key(segments) + " = 1\n";
+}
+
+// A table header of `segments` segments.
+auto header_line(size_t const segments) -> std::string
+{
+    return "[" + dotted_key(segments) + "]\nx = 1\n";
+}
+
+}  // namespace
+
+TEST(toml_limits, a_dotted_key_of_the_most_segments_is_taken_and_one_more_is_refused)
+{
+    EXPECT_TRUE(parse(dotted_key_line(ParseLimits{}.key_segments)).has_value());
+    auto const refused = parse(dotted_key_line(ParseLimits{}.key_segments + 1));
+    EXPECT_FALSE(refused.has_value());
+    EXPECT_TRUE(refused.error() == make_error_code(TomlError::key_too_deep));
+}
+
+TEST(toml_limits, a_table_header_is_held_to_the_same_number_of_segments)
+{
+    EXPECT_TRUE(parse(header_line(ParseLimits{}.key_segments)).has_value());
+    auto const refused = parse(header_line(ParseLimits{}.key_segments + 1));
+    EXPECT_FALSE(refused.has_value());
+    EXPECT_TRUE(refused.error() == make_error_code(TomlError::key_too_deep));
+}
+
+TEST(toml_limits, a_key_of_fifty_thousand_segments_is_refused_and_the_parser_returns)
+{
+    auto const refused = parse(dotted_key_line(50'000));
+    EXPECT_FALSE(refused.has_value());
+    EXPECT_TRUE(refused.error() == make_error_code(TomlError::key_too_deep));
+    EXPECT_FALSE(parse(header_line(50'000)).has_value());
+}
+
+TEST(toml_limits, a_program_gives_its_own_limits)
+{
+    ParseLimits const shallow{.nesting_depth = 2, .key_segments = 3};
+    EXPECT_TRUE(parse(dotted_key_line(3), shallow).has_value());
+    EXPECT_FALSE(parse(dotted_key_line(4), shallow).has_value());
+    EXPECT_TRUE(parse("a = [[1]]\n", shallow).has_value());
+    EXPECT_FALSE(parse("a = [[[1]]]\n", shallow).has_value());
+
+    ParseLimits const deep{.key_segments = 40};
+    EXPECT_TRUE(parse(dotted_key_line(40), deep).has_value());
+    EXPECT_FALSE(parse(dotted_key_line(41), deep).has_value());
+}
+
+TEST(toml_limits, the_keys_above_a_value_count_toward_one_total_depth)
+{
+    std::string const key = dotted_key(16);
+    // 16 segments of header, then three keys of 16: the 64 a document may have above a value.
+    std::string const at_the_total = "[" + key + "]\n" + key + " = { " + key + " = { " + key + " = 1 } }\n";
+    EXPECT_TRUE(parse(at_the_total).has_value());
+    std::string const one_past = "[" + key + "]\n" + key + " = { " + key + " = { " + key + " = { z = 1 } } }\n";
+    auto const refused = parse(one_past);
+    EXPECT_FALSE(refused.has_value());
+    EXPECT_TRUE(refused.error() == make_error_code(TomlError::key_too_deep));
+}
+
+TEST(toml_limits, a_new_header_starts_the_depth_from_its_own_segments)
+{
+    std::string const key = dotted_key(16);
+    std::string const text = "[" + key + "]\nx = 1\n[b]\n" + key + " = { " + key + " = { " + key + " = 1 } }\ny = 2\n";
+    EXPECT_TRUE(parse(text).has_value());
+    EXPECT_FALSE(parse("x = 1\n", ParseLimits{.table_depth = 0}).has_value());
+    EXPECT_TRUE(parse("a.b = 1\n[c]\nd = 2\n", ParseLimits{.table_depth = 2}).has_value());
+    EXPECT_FALSE(parse("[a.b.c]\n", ParseLimits{.table_depth = 2}).has_value());
+}
+
+TEST(toml_limits, a_file_larger_than_its_ceiling_is_refused)
+{
+    statusbar::test::TempDir const dir{"statusbar-toml-limits"};
+    std::string const path = (dir.path() / "config.toml").string();
+    {
+        std::ofstream out{path};
+        out << "x = 1\n# " << std::string(200, 'c') << "\n";
+    }
+    EXPECT_TRUE(parse_file(path).has_value());
+    EXPECT_TRUE(parse_file(path, ParseLimits{.file_octets = 209}).has_value());
+    auto const refused = parse_file(path, ParseLimits{.file_octets = 208});
+    EXPECT_FALSE(refused.has_value());
+    EXPECT_TRUE(refused.error() == make_error_code(TomlError::file_too_large));
+    EXPECT_TRUE(parse_file((dir.path() / "absent.toml").string()).error() == make_error_code(TomlError::file_not_found));
+}
+
+TEST(toml_limits, a_real_number_too_large_for_a_double_is_refused)
+{
+    auto const refused = parse("x = 1e999\n");
+    EXPECT_FALSE(refused.has_value());
+    EXPECT_TRUE(refused.error() == make_error_code(TomlError::number_overflow));
+    EXPECT_FALSE(parse("x = -1e999\n").has_value());
+    EXPECT_FALSE(parse("x = [1.0, 2e400]\n").has_value());
+    EXPECT_TRUE(parse("x = 1e308\n").has_value());
+    EXPECT_TRUE(parse("x = inf\ny = -inf\nz = nan\n").has_value());
+}
+
+TEST(toml_limits, a_value_text_too_large_for_a_double_is_not_a_number)
+{
+    EXPECT_TRUE(parse_value_string("1e999").is_string());
+    EXPECT_TRUE(parse_value_string("-1e999").is_string());
+    EXPECT_TRUE(parse_value_string("1e308").as_float().has_value());
+    EXPECT_TRUE(parse_value_string("1.5").as_float().has_value());
+}
+
 TEST_MAIN(statusbar_toml, toml_test)

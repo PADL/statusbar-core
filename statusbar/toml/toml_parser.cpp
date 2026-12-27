@@ -3,6 +3,9 @@
 
 #include "statusbar/toml/toml_parser.hpp"
 
+#include "statusbar/buffer/file_read.hpp"
+
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <string>
@@ -87,20 +90,31 @@ auto set_inline_entry(Table& table, std::vector<std::string> segments, Value val
 
 }  // namespace
 
+namespace {
+
+/// The parser's error for a file that could not be read whole.
+[[nodiscard]] auto file_error_of(std::error_code const& refusal) noexcept -> TomlError
+{
+    if (refusal == std::errc::no_such_file_or_directory) {
+        return TomlError::file_not_found;
+    }
+    return (refusal == std::errc::file_too_large) ? TomlError::file_too_large : TomlError::file_read_error;
+}
+
+}  // namespace
+
 auto Parser::parse_file(std::string_view path) -> StatusValue<Table>
 {
-    std::ifstream file{std::string{path}};  // NOLINT(misc-const-correctness) — stream is read from
-    if (!file.is_open()) {
-        return failure(TomlError::file_not_found);
-    }
+    return parse_file(path, ParseLimits{});
+}
 
-    std::stringstream buffer;
-    buffer << file.rdbuf();
-    if (file.fail() && (!file.eof())) {
-        return failure(TomlError::file_read_error);
+auto Parser::parse_file(std::string_view path, ParseLimits const& limits) -> StatusValue<Table>
+{
+    auto const text = read_file_bounded(std::string{path}, limits.file_octets);
+    if (!text) {
+        return failure(file_error_of(text.error()));
     }
-
-    return parse(buffer.str());
+    return parse(*text, limits);
 }
 
 auto Parser::parse_table_header(Table& root) -> StatusValue<Table*>
@@ -115,7 +129,7 @@ auto Parser::parse_table_header(Table& root) -> StatusValue<Table*>
 
     skip_whitespace();
 
-    auto key_result = parse_key_path();
+    auto key_result = parse_header_path();
     if (!key_result) {
         return forward_failure(key_result);
     }
@@ -306,11 +320,34 @@ auto Parser::parse_key_and_value() -> StatusValue<std::pair<std::vector<std::str
     if (auto const equals = expect_equals(); !equals) {
         return failure(equals.error());
     }
-    auto value_result = parse_value();
+    auto value_result = parse_value_under(key_result->size());
     if (!value_result) {
         return failure(value_result.error());
     }
     return success(std::make_pair(std::move(*key_result), std::move(*value_result)));
+}
+
+auto Parser::parse_value_under(size_t const segments) -> StatusValue<Value>
+{
+    // open_segments_ is never more than the limit, so the room left does not wrap.
+    size_t const room = limits_.table_depth - open_segments_;
+    if (segments > room) {
+        return failure(TomlError::key_too_deep);
+    }
+    open_segments_ += segments;
+    auto value = parse_value();
+    open_segments_ -= segments;
+    return value;
+}
+
+auto Parser::parse_header_path() -> StatusValue<std::vector<std::string>>
+{
+    auto path = parse_key_path();
+    if (path && (path->size() > limits_.table_depth)) {
+        return failure(TomlError::key_too_deep);
+    }
+    open_segments_ = path ? path->size() : 0;
+    return path;
 }
 
 auto Parser::parse_key_value() -> StatusValue<std::pair<std::vector<std::string>, Value>>
@@ -330,23 +367,29 @@ auto Parser::parse_key_path() -> StatusValue<std::vector<std::string>>
 {
     std::vector<std::string> segments;
 
-    while (true) {
+    do {
+        if (segments.size() >= limits_.key_segments) {
+            return failure(TomlError::key_too_deep);
+        }
         auto key_result = parse_key();
         if (!key_result) {
             return forward_failure(key_result);
         }
-
         segments.push_back(std::move(*key_result));
-
-        skip_whitespace();
-        if (peek() != '.') {
-            break;
-        }
-        advance();
-        skip_whitespace();
-    }
+    } while (another_segment_follows());
 
     return success(std::move(segments));
+}
+
+auto Parser::another_segment_follows() -> bool
+{
+    skip_whitespace();
+    if (peek() != '.') {
+        return false;
+    }
+    advance();
+    skip_whitespace();
+    return true;
 }
 
 auto Parser::parse_key() -> StatusValue<std::string>
@@ -750,6 +793,10 @@ auto Parser::parse_float_literal(std::string const& num_str) -> StatusValue<Valu
     if (end != (num_str.c_str() + num_str.size())) {
         return failure(TomlError::invalid_number);
     }
+    // Digits that name a number past what a double holds are not the `inf` a text may write.
+    if (!std::isfinite(value)) {
+        return failure(TomlError::number_overflow);
+    }
     return success(Value{value});
 }
 
@@ -824,7 +871,7 @@ auto Parser::parse_number() -> StatusValue<Value>
 
 auto Parser::enter_nesting() -> Status
 {
-    if (nesting_depth_ >= max_nesting_depth) {
+    if (nesting_depth_ >= limits_.nesting_depth) {
         return failure(TomlError::nesting_too_deep);
     }
     ++nesting_depth_;
@@ -913,7 +960,7 @@ auto Parser::parse_inline_table() -> StatusValue<Table>
     advance();
 
     // Same guard as parse_array: parse_inline_table -> parse_value ->
-    // parse_inline_table recursion is bounded to max_nesting_depth.
+    // parse_inline_table recursion is bounded to limits_.nesting_depth.
     if (auto const entered = enter_nesting(); !entered) {
         return failure(entered.error());
     }

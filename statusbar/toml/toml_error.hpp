@@ -39,6 +39,8 @@ enum class TomlError
     number_overflow,
     invalid_unicode_codepoint,
     nesting_too_deep,
+    key_too_deep,
+    file_too_large,
 };
 
 /// Error category for TOML errors

@@ -51,6 +51,13 @@ binding live in other modules.
 - `Parser` — TOML v1.0 parser. Static `parse()` / `parse_file()`
   cover one-shot use; the explicit constructor plus
   `parse_document_public()` exposes `error_line()` / `error_column()`.
+- `ParseLimits` — how much a text may ask of the parser: arrays and
+  inline tables one inside another (64), segments of one dotted key or
+  table header (16), key segments above any one value (64), and the
+  octets of a file (1 MiB). The numbers are defaults. `parse()`,
+  `parse_file()` and the `Parser` constructor each have a form that
+  takes a `ParseLimits`, so a program sets its own where it starts a
+  parse and the library is not rebuilt.
 - `TomlError` — enumeration of parsing and lookup errors;
   `make_error_code()` adapts it to `std::error_code` via
   `TomlErrorCategory` (category name `"statusbar.toml"`).
@@ -102,7 +109,8 @@ int main()
 
 ## Dependencies
 
-- **Statusbar modules:** [`status`](STATUS_MODULE.md) (the module
+- **Statusbar modules:** [`buffer`](BUFFER_MODULE.md)
+  (`read_file_bounded()` reads the file); [`status`](STATUS_MODULE.md) (the module
   returns `StatusValue<Table>` from parsing and `StatusValue<T>` from
   `get_*` accessors; `failure(TomlError::…)` produces the error half).
 - **System / external:** `<variant>`, `<map>`, `<vector>`,
@@ -112,6 +120,17 @@ int main()
 
 ## Notes & caveats
 
+- **A text cannot make the document deeper or the file larger than
+  the limits.** A document is copied, walked and destroyed one level
+  of recursion per level of table or array, so depth a text could
+  choose would be stack a text could take. A dotted key or header past
+  `key_segments`, or a value with more than `table_depth` key segments
+  above it, fails with `TomlError::key_too_deep`; nesting past
+  `nesting_depth` fails with `nesting_too_deep`; a file past
+  `file_octets` fails with `file_too_large` and is not read further.
+- **Digits past what a `double` holds are refused.** `x = 1e999` fails
+  with `number_overflow`; it is not read as infinity. A text that means
+  infinity writes `inf`. `parse_value_string("1e999")` gives a string.
 - `Value`, `Array`, and `Table` form a recursive structure. The
   containers store `std::unique_ptr<Value>` internally to break the
   cycle, so the copy constructor / copy-assign perform a deep copy;
