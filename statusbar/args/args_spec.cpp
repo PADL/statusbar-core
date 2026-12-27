@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <exception>
 #include <filesystem>
 #include <format>
 #include <functional>
@@ -121,7 +122,15 @@ auto report_unlisted_choice(ArgumentSpec const& spec) -> Status
     return failure(std::errc::invalid_argument);
 }
 
-// One option's value handed to its setter.
+// Says on stderr which option's setter threw, and what the exception says of itself.
+auto report_thrown(ArgumentSpec const& spec, std::string_view const what) -> Status
+{
+    std::println(stderr, "Error: Value of option '--{}' was refused: {}", spec.name, what);
+    return failure(std::errc::invalid_argument);
+}
+
+// One option's value handed to its setter. Whatever the setter throws ends
+// here as a failure: a Status as it is, anything else named with its option.
 auto apply_binding_of(ArgumentSpec const& spec, toml::Table const& root) -> Status
 {
 #if __cpp_exceptions
@@ -132,6 +141,10 @@ auto apply_binding_of(ArgumentSpec const& spec, toml::Table const& root) -> Stat
 #if __cpp_exceptions
     } catch (Status const& status) {
         return status;
+    } catch (std::exception const& thrown) {
+        return report_thrown(spec, thrown.what());
+    } catch (...) {
+        return report_thrown(spec, "its setter threw");
     }
 #endif
 }

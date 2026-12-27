@@ -759,4 +759,48 @@ TEST(args_choices, a_merged_choice_is_held_to_its_list_under_its_new_name)
     EXPECT_EQ(inner.mode, "slow");
 }
 
+#if __cpp_exceptions
+
+//
+// A setter that throws
+//
+
+TEST(args_setters, a_setter_that_throws_stops_apply_with_a_failure)
+{
+    bool later = false;
+    ArgumentSpecs specs;
+    specs.add<std::string>("rate", "test", std::string{}, [](std::string const& v) { (void)std::stoul(v); });
+    specs.add_flag("later", "test", [&](bool) { later = true; });
+
+    toml::Table root;
+    root.set("rate", toml::Value{std::string{"abc"}});
+    EXPECT_FALSE(specs.apply(root).has_value());
+    EXPECT_FALSE(later);
+
+    root.set("rate", toml::Value{std::string{"48000"}});
+    EXPECT_TRUE(specs.apply(root).has_value());
+    EXPECT_TRUE(later);
+}
+
+TEST(args_setters, a_setter_that_throws_what_is_no_exception_type_stops_apply_with_a_failure)
+{
+    bool later = false;
+    ArgumentSpecs specs;
+    specs.add_flag("first", "test", [](bool) { throw 7; });
+    specs.add_flag("later", "test", [&](bool) { later = true; });
+    EXPECT_FALSE(specs.apply(toml::Table{}).has_value());
+    EXPECT_FALSE(later);
+}
+
+TEST(args_setters, a_status_a_setter_throws_is_given_back_as_it_is)
+{
+    ArgumentSpecs specs;
+    specs.add_flag("first", "test", [](bool) { throw Status{failure(std::errc::no_such_device)}; });
+    auto const applied = specs.apply(toml::Table{});
+    EXPECT_FALSE(applied.has_value());
+    EXPECT_TRUE(applied.error() == std::make_error_code(std::errc::no_such_device));
+}
+
+#endif
+
 TEST_MAIN(statusbar_args, args_test)

@@ -617,8 +617,10 @@ class ArgumentSpecs
     /// named on stderr, its setter and those of the options after it are not called.
     /// So does a choice given a value that is not on its list, with or without a
     /// setter: the option and its list are named on stderr.
+    /// No exception leaves apply(): a Status a setter throws is the failure given
+    /// back, and for anything else a setter throws the option is named on stderr.
     /// @param root The parsed configuration table
-    /// @return Status - success or failure with error code (a value out of range, or from thrown Status exception)
+    /// @return Status - success or failure with error code (a value out of range or off its list, or what a setter threw)
     [[nodiscard]] auto apply(toml::Table const& root) const -> Status;
 
     /// Get all specs
