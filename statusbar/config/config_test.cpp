@@ -1383,6 +1383,44 @@ TEST(config_cli_parse, parse_cli_args_fails_on_a_config_file_that_does_not_load)
     EXPECT_TRUE(statusbar::config::parse_cli_args(3, const_cast<char**>(without), specs2, nullptr).has_value());
 }
 
+// A number on the command line that the option's type does not hold fails the parse: the tool
+// does not run on a value cut to fit.
+TEST(config_cli_parse, parse_cli_args_fails_on_a_number_outside_the_options_type)
+{
+    uint16_t vlan_id = 2;
+    uint32_t count = 9;
+    ArgumentSpecs specs;
+    specs.add<uint16_t>("vlan_id", "VLAN", uint16_t{2}, [&](uint16_t v) { vlan_id = v; });
+    specs.add<uint32_t>("count", "count", uint32_t{9}, [&](uint32_t v) { count = v; });
+
+    // NOLINTBEGIN(cppcoreguidelines-pro-type-const-cast)
+    char const* above[] = {"prog", "--no-default-config", "--vlan_id=65538"};
+    auto const too_high = statusbar::config::parse_cli_args(3, const_cast<char**>(above), specs, nullptr);
+    EXPECT_FALSE(too_high.has_value());
+    EXPECT_FALSE(statusbar::config::handled_builtin_command(too_high));
+    EXPECT_EQ(vlan_id, uint16_t{2});
+
+    char const* below[] = {"prog", "--no-default-config", "--count=-1"};
+    auto const negative = statusbar::config::parse_cli_args(3, const_cast<char**>(below), specs, nullptr);
+    EXPECT_FALSE(negative.has_value());
+    EXPECT_EQ(count, uint32_t{9});
+
+    char const* inside[] = {"prog", "--no-default-config", "--vlan_id=4094", "--count=4294967295"};
+    EXPECT_TRUE(statusbar::config::parse_cli_args(4, const_cast<char**>(inside), specs, nullptr).has_value());
+    // NOLINTEND(cppcoreguidelines-pro-type-const-cast)
+    EXPECT_EQ(vlan_id, uint16_t{4094});
+    EXPECT_EQ(count, uint32_t{4294967295});
+}
+
+TEST(config_list, the_checked_list_refuses_a_number_outside_the_element_type)
+{
+    Config cfg;
+    (void)cfg.load_string("ports = [70000, -1, 80]");  // the refusals below are what is tested
+    EXPECT_FALSE(cfg.get_list_checked<uint16_t>("ports").has_value());
+    EXPECT_TRUE(cfg.get_list_checked<int64_t>("ports")->size() == size_t{3});
+    EXPECT_EQ(cfg.get_list<uint16_t>("ports").size(), size_t{1});
+}
+
 TEST(config_cli_parse, parse_cli_args_help_is_handled_builtin)
 {
     ArgumentSpecs specs;

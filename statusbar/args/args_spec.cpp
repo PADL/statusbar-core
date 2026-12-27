@@ -59,6 +59,18 @@ void ArgumentSpecs::add_choice(
     });
 }
 
+namespace {
+
+// Says on stderr which option's value its binding refused, the way the
+// other command line errors are said, and gives the refusal back.
+auto report_refused(ArgumentSpec const& spec, Status const& refused) -> Status
+{
+    std::println(stderr, "Error: Value of option '--{}' is out of range", spec.name);
+    return refused;
+}
+
+}  // namespace
+
 auto ArgumentSpecs::apply(toml::Table const& root) const -> Status
 {
     for (auto const& spec : specs_) {
@@ -66,7 +78,9 @@ auto ArgumentSpecs::apply(toml::Table const& root) const -> Status
 #if __cpp_exceptions
             try {
 #endif
-                spec.apply_binding(root);
+                if (auto const applied = spec.apply_binding(root); !applied) {
+                    return report_refused(spec, applied);
+                }
 #if __cpp_exceptions
             } catch (Status const& status) {
                 return status;
@@ -145,12 +159,12 @@ void ArgumentSpecs::merge(ArgumentSpecs const& other, std::string_view prefix)
             if (static_cast<bool>(spec.apply_binding)) {
                 auto original_binding = std::make_shared<decltype(spec.apply_binding)>(spec.apply_binding);
                 auto old_name = spec.name;
-                new_spec.apply_binding = [original_binding, old_name, prefixed_name](toml::Table const& root) -> void {
+                new_spec.apply_binding = [original_binding, old_name, prefixed_name](toml::Table const& root) -> Status {
                     toml::Table temp;
                     if (auto const* val = root.get_path(prefixed_name); val != nullptr) {
                         temp.set(old_name, *val);
                     }
-                    (*original_binding)(temp);
+                    return (*original_binding)(temp);
                 };
             }
         }

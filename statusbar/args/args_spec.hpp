@@ -187,7 +187,10 @@ struct ArgTypeTraits<T>
         if (v == nullptr) {
             return def;
         }
-        return static_cast<T>(v->as_integer().value_or(static_cast<int64_t>(def)));
+        // A value outside T is not cut to fit: like a value of another kind,
+        // it gives the default. ArgumentSpecs::apply() refuses it before this.
+        auto const n = v->as_integer();
+        return (n.has_value() && toml::integer_fits<T>(*n)) ? static_cast<T>(*n) : def;
     }
 };
 
@@ -202,7 +205,9 @@ struct ArgTypeTraits<T>
         if (v == nullptr) {
             return def;
         }
-        return static_cast<T>(v->as_float().value_or(static_cast<double>(def)));
+        // As for an integer: a value outside T gives the default.
+        auto const f = v->as_float();
+        return (f.has_value() && toml::float_fits<T>(*f)) ? static_cast<T>(*f) : def;
     }
 };
 
@@ -241,6 +246,19 @@ struct ArgTypeTraits<T>
         return config_parse(std::type_identity<T>{}, *s).value_or(def);
     }
 };
+
+/// Whether the value an option holds in @p root can be given as a T without
+/// being cut: false for an integer outside an integer T and for a number
+/// outside a floating point T. A missing value fits, and so does a value of
+/// another kind than T: the default is used for those.
+/// @param root The parsed configuration table
+/// @param name Argument name
+template <typename T>
+[[nodiscard]] auto option_value_fits(toml::Table const& root, std::string_view name) -> bool
+{
+    auto const* v = root.get_path(name);
+    return (v == nullptr) || toml::scalar_fits<T>(*v);
+}
 
 /// Helper to convert default value to string for storage
 /// @param value The default value to convert
@@ -294,8 +312,9 @@ struct ArgumentSpec
     bool is_list{false};               ///< Whether this is a comma-separated list argument
 
     /// Optional binding function that applies config value to a destination
-    /// Throws Status on validation failure
-    statusbar::sg14::inplace_function<void(toml::Table const&), 96> apply_binding;
+    /// Returns a failure for a value outside the option's type; the setter
+    /// it calls throws Status on validation failure
+    statusbar::sg14::inplace_function<Status(toml::Table const&), 96> apply_binding;
 };
 
 /// Collection of argument specifications with completion script generation
@@ -346,6 +365,7 @@ class ArgumentSpecs
     /// Add a typed argument with binding lambda
     /// Type T determines the ArgType automatically via ArgTypeTraits
     /// Lambda receives the parsed value as type T, throws Status on validation failure
+    /// A number outside what T holds is not given to the lambda: apply() fails on it
     /// @param name Argument name (without --)
     /// @param description Help text
     /// @param default_value Default value of type T
@@ -365,7 +385,13 @@ class ArgumentSpecs
         // Create binding that retrieves value as type T and calls setter
         auto& spec = specs_.back();
         spec.apply_binding = [setter = std::forward<Func>(setter), name_str = std::string{name}, def = default_value](
-                                 toml::Table const& root) -> void { setter(ArgTypeTraits<T>::get_value(root, name_str, def)); };
+                                 toml::Table const& root) -> Status {
+            if (!option_value_fits<T>(root, name_str)) {
+                return failure(toml::TomlError::number_overflow);
+            }
+            setter(ArgTypeTraits<T>::get_value(root, name_str, def));
+            return success();
+        };
     }
 
     /// Add a choice argument with binding lambda
@@ -394,17 +420,18 @@ class ArgumentSpecs
 
         auto& spec = specs_.back();
         spec.apply_binding = [setter = std::forward<Func>(setter), name_str = std::string{name}, def = std::string{default_value}](
-                                 toml::Table const& root) -> void {
+                                 toml::Table const& root) -> Status {
             auto const* v = root.get_path(name_str);
             if (v == nullptr) {
                 setter(def);
-                return;
+                return success();
             }
             if (auto s = v->as_string(); s.has_value()) {
                 setter(*s);
-                return;
+                return success();
             }
             setter(def);
+            return success();
         };
     }
 
@@ -448,13 +475,15 @@ class ArgumentSpecs
         });
 
         auto& spec = specs_.back();
-        spec.apply_binding = [setter = std::forward<Func>(setter), name_str = std::string{name}](toml::Table const& root) -> void {
+        spec.apply_binding = [setter = std::forward<Func>(setter),
+                              name_str = std::string{name}](toml::Table const& root) -> Status {
             auto const* v = root.get_path(name_str);
             if (v == nullptr) {
                 setter(false);
-                return;
+                return success();
             }
             setter(v->as_boolean().value_or(false));
+            return success();
         };
     }
 
@@ -477,17 +506,18 @@ class ArgumentSpecs
 
         auto& spec = specs_.back();
         spec.apply_binding = [setter = std::forward<Func>(setter), name_str = std::string{name}, def = std::string{default_value}](
-                                 toml::Table const& root) -> void {
+                                 toml::Table const& root) -> Status {
             auto const* v = root.get_path(name_str);
             if (v == nullptr) {
                 setter(def);
-                return;
+                return success();
             }
             if (auto s = v->as_string(); s.has_value()) {
                 setter(*s);
-                return;
+                return success();
             }
             setter(def);
+            return success();
         };
     }
 
@@ -510,17 +540,18 @@ class ArgumentSpecs
 
         auto& spec = specs_.back();
         spec.apply_binding = [setter = std::forward<Func>(setter), name_str = std::string{name}, def = std::string{default_value}](
-                                 toml::Table const& root) -> void {
+                                 toml::Table const& root) -> Status {
             auto const* v = root.get_path(name_str);
             if (v == nullptr) {
                 setter(def);
-                return;
+                return success();
             }
             if (auto s = v->as_string(); s.has_value()) {
                 setter(*s);
-                return;
+                return success();
             }
             setter(def);
+            return success();
         };
     }
 
@@ -545,7 +576,8 @@ class ArgumentSpecs
     /// Comma-separated values on CLI: `--name=V1,V2,V3`
     /// The binding receives std::vector<T> const& with parsed elements.
     /// Elements are split on commas, parsed via parse_value_string(), stored as
-    /// an Array in config, then retrieved via get_list<T>().
+    /// an Array in config, then retrieved via get_list_checked<T>(): a number
+    /// outside what T holds is not given to the lambda, and apply() fails on it.
     /// @param name Argument name (without --)
     /// @param description Help text
     /// @param setter Lambda: void(std::vector<T> const&)
@@ -562,14 +594,22 @@ class ArgumentSpecs
 
         auto& spec = specs_.back();
         spec.is_list = true;
-        spec.apply_binding = [setter = std::forward<Func>(setter), name_str = std::string{name}](toml::Table const& root) -> void {
-            setter(list_value<T>(root, name_str));
+        spec.apply_binding = [setter = std::forward<Func>(setter),
+                              name_str = std::string{name}](toml::Table const& root) -> Status {
+            auto const list = list_value<T>(root, name_str);
+            if (!list) {
+                return failure(list.error());
+            }
+            setter(*list);
+            return success();
         };
     }
 
     /// Apply all bindings from config to bound destinations
+    /// A number outside the type of its option stops the walk: the option is
+    /// named on stderr, its setter and those of the options after it are not called.
     /// @param root The parsed configuration table
-    /// @return Status - success or failure with error code (from thrown Status exception)
+    /// @return Status - success or failure with error code (a value out of range, or from thrown Status exception)
     [[nodiscard]] auto apply(toml::Table const& root) const -> Status;
 
     /// Get all specs
@@ -670,35 +710,36 @@ class ArgumentSpecs
     }
 
     /// Parse a comma-separated CLI string as a list of T. The parsed array
-    /// is stored in a temporary table so that get_list<T>() converts it.
+    /// is stored in a temporary table so that get_list_checked<T>() converts it.
     /// @param raw The comma-separated text
     /// @param name Argument name, used as the key in the temporary table
     template <typename T>
-    [[nodiscard]] static auto list_from_string(std::string_view raw, std::string const& name) -> std::vector<T>
+    [[nodiscard]] static auto list_from_string(std::string_view raw, std::string const& name) -> StatusValue<std::vector<T>>
     {
         toml::Table temp;
         temp.set(name, toml::Value{split_list(raw)});
-        return toml::get_list<T>(temp, name);
+        return toml::get_list_checked<T>(temp, name);
     }
 
     /// The list a list argument holds in the configuration. An array (from
     /// a TOML file) and a non-string scalar (integer, float, bool; a
-    /// single-element list) go through get_list<T>(); a CLI string is split
-    /// on commas; a missing value or an empty string is an empty list.
+    /// single-element list) go through get_list_checked<T>(); a CLI string
+    /// is split on commas; a missing value or an empty string is an empty
+    /// list. A failure when a number in the list is outside what T holds.
     /// @param root The parsed configuration table
     /// @param name Argument name
     template <typename T>
-    [[nodiscard]] static auto list_value(toml::Table const& root, std::string const& name) -> std::vector<T>
+    [[nodiscard]] static auto list_value(toml::Table const& root, std::string const& name) -> StatusValue<std::vector<T>>
     {
         auto const* v = root.get_path(name);
         if (v == nullptr) {
-            return {};
+            return std::vector<T>{};
         }
         auto const raw = v->as_string();
         if ((v->as_array() != nullptr) || (!raw.has_value())) {
-            return toml::get_list<T>(root, name);
+            return toml::get_list_checked<T>(root, name);
         }
-        return raw->empty() ? std::vector<T>{} : list_from_string<T>(*raw, name);
+        return list_from_string<T>(*raw, name);
     }
 
     /// Format the first help line of an option: its name with the type

@@ -372,31 +372,139 @@ TEST(args_type_traits, int8_get)
     EXPECT_EQ(out, int8_t{-50});
 }
 
-// Error-path coverage for ArgTypeTraits<integral T>: the implementation does
-// a plain `static_cast<T>(...)` after pulling an `int64_t` out of the toml
-// node, so values outside T's range silently wrap. These tests pin down that
-// behaviour so any future "reject on overflow" change is intentional.
+// An integer outside the option's type is refused by apply(): the setter is
+// not called, with the value cut to fit or with anything else.
 
-TEST(args_type_traits, uint8_overflow_wraps)
+namespace {
+
+/// What apply() does with @p value given to an option of type T: the Status,
+/// and the value the setter was called with, if it was.
+template <typename T>
+struct Applied
+{
+    Status status;
+    std::optional<T> set;
+};
+
+template <typename T, typename V>
+[[nodiscard]] auto apply_value(V value) -> Applied<T>
 {
     toml::Table root;
-    root.set("val", toml::Value{int64_t{300}});  // > UINT8_MAX
+    root.set("val", toml::Value{value});
     ArgumentSpecs specs;
-    uint8_t out = 0;
-    specs.add<uint8_t>("val", "test", uint8_t{0}, [&](uint8_t v) { out = v; });
-    (void)specs.apply(root);
-    EXPECT_EQ(out, static_cast<uint8_t>(300));  // 300 & 0xFF == 44
+    std::optional<T> set;
+    specs.add<T>("val", "test", T{}, [&](T v) { set = v; });
+    auto const status = specs.apply(root);
+    return {.status = status, .set = set};
 }
 
-TEST(args_type_traits, int16_overflow_wraps)
+}  // namespace
+
+TEST(args_type_traits, an_integer_above_the_options_type_is_refused)
 {
-    toml::Table root;
-    root.set("val", toml::Value{int64_t{100000}});  // > INT16_MAX
+    auto const applied = apply_value<uint8_t>(int64_t{300});
+    EXPECT_FALSE(applied.status.has_value());
+    EXPECT_TRUE(applied.status.error() == make_error_code(toml::TomlError::number_overflow));
+    EXPECT_FALSE(applied.set.has_value());
+
+    EXPECT_FALSE(apply_value<int16_t>(int64_t{100000}).status.has_value());
+    EXPECT_FALSE(apply_value<uint16_t>(int64_t{65538}).status.has_value());
+    EXPECT_FALSE(apply_value<uint16_t>(int64_t{65538}).set.has_value());
+    EXPECT_FALSE(apply_value<int32_t>(int64_t{2147483648}).status.has_value());
+    EXPECT_FALSE(apply_value<uint32_t>(int64_t{4294967296}).status.has_value());
+}
+
+TEST(args_type_traits, an_integer_below_the_options_type_is_refused)
+{
+    auto const applied = apply_value<uint32_t>(int64_t{-1});
+    EXPECT_FALSE(applied.status.has_value());
+    EXPECT_FALSE(applied.set.has_value());
+
+    EXPECT_FALSE(apply_value<uint64_t>(int64_t{-1}).status.has_value());
+    EXPECT_FALSE(apply_value<uint8_t>(int64_t{-1}).status.has_value());
+    EXPECT_FALSE(apply_value<int8_t>(int64_t{-129}).status.has_value());
+    EXPECT_FALSE(apply_value<int32_t>(int64_t{-2147483649}).status.has_value());
+}
+
+TEST(args_type_traits, the_ends_of_the_options_type_are_taken)
+{
+    EXPECT_TRUE(apply_value<uint8_t>(int64_t{255}).set == uint8_t{255});
+    EXPECT_TRUE(apply_value<uint8_t>(int64_t{0}).set == uint8_t{0});
+    EXPECT_TRUE(apply_value<int8_t>(int64_t{-128}).set == int8_t{-128});
+    EXPECT_TRUE(apply_value<int8_t>(int64_t{127}).set == int8_t{127});
+    EXPECT_TRUE(apply_value<uint16_t>(int64_t{65535}).set == uint16_t{65535});
+    EXPECT_TRUE(apply_value<int32_t>(int64_t{-2147483648}).set == std::numeric_limits<int32_t>::min());
+    EXPECT_TRUE(apply_value<uint32_t>(int64_t{4294967295}).set == uint32_t{4294967295});
+    EXPECT_TRUE(apply_value<int64_t>(std::numeric_limits<int64_t>::min()).set == std::numeric_limits<int64_t>::min());
+    EXPECT_TRUE(apply_value<uint64_t>(std::numeric_limits<int64_t>::max()).status.has_value());
+}
+
+TEST(args_type_traits, a_float_outside_the_options_type_is_refused)
+{
+    auto const applied = apply_value<float>(1e300);
+    EXPECT_FALSE(applied.status.has_value());
+    EXPECT_TRUE(applied.status.error() == make_error_code(toml::TomlError::number_overflow));
+    EXPECT_FALSE(applied.set.has_value());
+    EXPECT_FALSE(apply_value<float>(-1e300).status.has_value());
+
+    // A value a float holds, an infinity, and any double for a double option.
+    EXPECT_TRUE(apply_value<float>(2.5).set == 2.5F);
+    EXPECT_TRUE(apply_value<float>(std::numeric_limits<double>::infinity()).set == std::numeric_limits<float>::infinity());
+    EXPECT_TRUE(apply_value<double>(1e300).set == 1e300);
+    // An integer given to a float option is converted, as before.
+    EXPECT_TRUE(apply_value<float>(int64_t{3}).set == 3.0F);
+}
+
+TEST(args_type_traits, a_refused_value_stops_apply_and_a_merged_option_is_refused_the_same)
+{
+    uint16_t vlan = 7;
+    bool later = false;
+    ArgumentSpecs inner;
+    inner.add<uint16_t>("vlan_id", "test", uint16_t{2}, [&](uint16_t v) { vlan = v; });
     ArgumentSpecs specs;
-    int16_t out = 0;
-    specs.add<int16_t>("val", "test", int16_t{0}, [&](int16_t v) { out = v; });
-    (void)specs.apply(root);
-    EXPECT_EQ(out, static_cast<int16_t>(100000));
+    specs.merge(inner, "stream.");
+    specs.add_flag("later", "test", [&](bool) { later = true; });
+
+    toml::Table root;
+    root.get_or_create_table("stream")->set("vlan_id", toml::Value{int64_t{65538}});
+    auto const refused = specs.apply(root);
+    EXPECT_FALSE(refused.has_value());
+    EXPECT_EQ(vlan, uint16_t{7});
+    EXPECT_FALSE(later);
+
+    root.get_or_create_table("stream")->set("vlan_id", toml::Value{int64_t{100}});
+    EXPECT_TRUE(specs.apply(root).has_value());
+    EXPECT_EQ(vlan, uint16_t{100});
+    EXPECT_TRUE(later);
+}
+
+TEST(args_type_traits, a_list_with_a_number_outside_the_element_type_is_refused)
+{
+    std::vector<uint16_t> out{9};
+    ArgumentSpecs specs;
+    specs.add_list<uint16_t>("ports", "test", [&](std::vector<uint16_t> const& v) { out = v; });
+
+    // As a command line gives it, and as a file's array gives it.
+    toml::Table from_cli;
+    from_cli.set("ports", toml::Value{std::string{"80,70000,443"}});
+    EXPECT_FALSE(specs.apply(from_cli).has_value());
+    toml::Array array;
+    array.push_back(toml::Value{int64_t{80}});
+    array.push_back(toml::Value{int64_t{-1}});
+    toml::Table from_file;
+    from_file.set("ports", toml::Value{array});
+    EXPECT_FALSE(specs.apply(from_file).has_value());
+    toml::Table scalar;
+    scalar.set("ports", toml::Value{int64_t{65536}});
+    EXPECT_FALSE(specs.apply(scalar).has_value());
+    EXPECT_EQ(out.size(), size_t{1});
+    EXPECT_EQ(out[0], uint16_t{9});
+
+    toml::Table good;
+    good.set("ports", toml::Value{std::string{"80,65535"}});
+    EXPECT_TRUE(specs.apply(good).has_value());
+    EXPECT_EQ(out.size(), size_t{2});
+    EXPECT_EQ(out[1], uint16_t{65535});
 }
 
 TEST(args_type_traits, integer_get_falls_back_to_default_on_string_value)
@@ -498,6 +606,17 @@ TEST(args_type_traits, stream_id_get)
 //
 // CLI arg type direct get_value
 //
+
+TEST(args_cli_types, get_value_gives_the_default_for_a_value_outside_the_type)
+{
+    toml::Table root;
+    root.set("count", toml::Value{int64_t{65538}});
+    root.set("rate", toml::Value{1e300});
+    EXPECT_EQ(ArgTypeTraits<uint16_t>::get_value(root, "count", uint16_t{5}), uint16_t{5});
+    EXPECT_EQ(ArgTypeTraits<int32_t>::get_value(root, "count", int32_t{5}), int32_t{65538});
+    EXPECT_EQ(ArgTypeTraits<float>::get_value(root, "rate", 1.5F), 1.5F);
+    EXPECT_EQ(ArgTypeTraits<double>::get_value(root, "rate", 1.5), 1e300);
+}
 
 TEST(args_cli_types, long_get_value)
 {
