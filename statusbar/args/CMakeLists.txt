@@ -8,6 +8,7 @@ statusbar_add_module(
   args_spec.cpp
   DEPS
   statusbar-status
+  statusbar-text
   statusbar-toml
   TESTS
   args_test.cpp)

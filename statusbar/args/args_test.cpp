@@ -803,4 +803,29 @@ TEST(args_setters, a_status_a_setter_throws_is_given_back_as_it_is)
 
 #endif
 
+//
+// A default read back from its text
+//
+
+TEST(args_defaults, a_default_is_read_back_from_its_text)
+{
+    EXPECT_EQ(parse_default<int>(default_to_string(-42)), -42);
+    EXPECT_EQ(
+        parse_default<uint64_t>(default_to_string(std::numeric_limits<uint64_t>::max())), std::numeric_limits<uint64_t>::max());
+    EXPECT_TRUE(parse_default<double>(default_to_string(1.5)) == 1.5);
+    EXPECT_TRUE(parse_default<bool>("true"));
+    EXPECT_EQ(parse_default<std::string>("text"), "text");
+}
+
+TEST(args_defaults, a_default_text_that_is_no_number_reads_as_zero)
+{
+    EXPECT_EQ(parse_default<int>(""), 0);
+    EXPECT_EQ(parse_default<int>("abc"), 0);
+    EXPECT_EQ(parse_default<int>("12x"), 0);
+    EXPECT_EQ(parse_default<uint8_t>("256"), uint8_t{0});
+    EXPECT_EQ(parse_default<uint32_t>("-1"), 0U);
+    EXPECT_TRUE(parse_default<double>("abc") == 0.0);
+    EXPECT_TRUE(parse_default<float>("1e999") == 0.0F);
+}
+
 TEST_MAIN(statusbar_args, args_test)

@@ -22,6 +22,7 @@
 
 #include "statusbar/sg14/inplace_function.h"
 #include "statusbar/status/status.hpp"
+#include "statusbar/text/text_number.hpp"
 #include "statusbar/toml/toml_value.hpp"
 
 #include <algorithm>
@@ -296,6 +297,7 @@ auto default_to_string(T const& value) -> std::string
 }
 
 /// Helper to parse default value from string
+/// A text that is not wholly a number T holds reads as zero.
 /// @param str The string representation to parse into type T
 template <typename T>
 auto parse_default(std::string const& str) -> T
@@ -305,9 +307,10 @@ auto parse_default(std::string const& str) -> T
     } else if constexpr (std::is_same_v<T, bool>) {
         return (str == "true") || (str == "1");
     } else if constexpr (std::is_floating_point_v<T>) {
-        return str.empty() ? T{0} : static_cast<T>(std::stod(str));
+        auto const real = text::real_number(str);
+        return (real.has_value() && toml::float_fits<T>(*real)) ? static_cast<T>(*real) : T{0};
     } else if constexpr (std::is_integral_v<T>) {
-        return str.empty() ? T{0} : static_cast<T>(std::stoll(str));
+        return text::whole_number<T>(str).value_or(T{0});
     } else {
         return T{};
     }
