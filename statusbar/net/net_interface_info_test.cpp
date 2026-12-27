@@ -306,6 +306,28 @@ TEST(interface_info, parse_link_speed_refuses_a_value_too_large_for_uint32)
     }
 }
 
+TEST(interface_info, receive_coalescing_is_on_while_the_driver_may_hold_a_frame)
+{
+    EXPECT_FALSE(RxCoalesce{}.on());
+    EXPECT_TRUE((RxCoalesce{.usecs = 50, .adaptive = true}.on()));
+    EXPECT_TRUE(RxCoalesce{.usecs = 3}.on());  // igb's conservative dynamic mode
+    EXPECT_TRUE(RxCoalesce{.adaptive = true}.on());
+}
+
+TEST(interface_info, lo_has_no_receive_coalescing_and_refuses_both_requests)
+{
+    auto const read = rx_coalesce("lo");
+    EXPECT_FALSE(read.has_value());
+    if (!read) {
+        EXPECT_EQ(read.error(), std::make_error_code(std::errc::operation_not_supported));
+    }
+    auto const written = set_rx_coalesce("lo", RxCoalesce{});
+    EXPECT_FALSE(written.has_value());
+    if (!written) {
+        EXPECT_EQ(written.error(), std::make_error_code(std::errc::operation_not_supported));
+    }
+}
+
 #endif  // __linux__
 
 TEST_MAIN(statusbar_net, net_interface_info_test)
