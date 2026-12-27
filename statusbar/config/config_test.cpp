@@ -8,6 +8,8 @@
 #include "statusbar/ieee/ieee.hpp"
 #include "statusbar/test/test.hpp"
 #include "statusbar/test/test_temp_dir.hpp"
+#include "statusbar/toml/toml_error.hpp"
+#include "statusbar/toml/toml_parser.hpp"
 #include "statusbar/tsn/tsn.hpp"
 
 #include <array>
@@ -15,6 +17,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <span>
 #include <string>
 #include <system_error>
@@ -1783,6 +1786,114 @@ TEST(config_serialize, without_specs_unchanged)
 
     auto toml = config.to_toml_string();
     EXPECT_TRUE(toml.find('#') == std::string::npos);
+}
+
+//
+// Limits on what a file or a command line may ask
+//
+
+namespace {
+
+// A dotted key of `segments` segments.
+auto deep_key(size_t const segments) -> std::string
+{
+    std::string key = "a";
+    for (size_t i = 1; i < segments; ++i) {
+        key += ".a";
+    }
+    return key;
+}
+
+}  // namespace
+
+TEST(config_limits, a_text_is_held_to_the_default_limits)
+{
+    Config config;
+    EXPECT_TRUE(config.load_string(deep_key(16) + " = 1\n").has_value());
+    auto const refused = config.load_string("b." + deep_key(16) + " = 1\n");
+    EXPECT_FALSE(refused.has_value());
+    EXPECT_TRUE(refused.error() == make_error_code(statusbar::toml::TomlError::key_too_deep));
+    EXPECT_FALSE(config.contains("b"));
+}
+
+TEST(config_limits, a_program_gives_the_store_its_own_limits)
+{
+    Config shallow{statusbar::toml::ParseLimits{.key_segments = 3}};
+    EXPECT_TRUE(shallow.load_string("a.b.c = 1\n").has_value());
+    EXPECT_FALSE(shallow.load_string("d.e.f.g = 1\n").has_value());
+
+    Config deep{statusbar::toml::ParseLimits{.key_segments = 20}};
+    EXPECT_TRUE(deep.load_string(deep_key(20) + " = 1\n").has_value());
+    EXPECT_FALSE(deep.load_string("b." + deep_key(20) + " = 1\n").has_value());
+}
+
+TEST(config_limits, a_file_past_the_store_s_ceiling_is_refused)
+{
+    statusbar::test::TempDir const dir{"statusbar-config-limits"};
+    std::string const path = (dir.path() / "config.toml").string();
+    {
+        std::ofstream out{path};
+        out << "x = 1\n# " << std::string(500, 'c') << "\n";
+    }
+    Config small{statusbar::toml::ParseLimits{.file_octets = 100}};
+    auto const refused = small.load_file(path);
+    EXPECT_FALSE(refused.has_value());
+    EXPECT_TRUE(refused.error() == make_error_code(statusbar::toml::TomlError::file_too_large));
+    EXPECT_TRUE(small.loaded_files().empty());
+
+    Config config;
+    EXPECT_TRUE(config.load_file(path).has_value());
+    EXPECT_EQ(config.get_integer("x", 0), 1);
+}
+
+TEST(config_limits, a_key_deeper_than_the_limit_sets_nothing)
+{
+    Config config;
+    config.set_from_string(deep_key(16), "1");
+    EXPECT_TRUE(config.contains(deep_key(16)));
+
+    config.set_from_string("b." + deep_key(16), "1");
+    config.set_string("c." + deep_key(16), "text");
+    config.set("d." + deep_key(16), int64_t{5});
+    EXPECT_FALSE(config.contains("b"));
+    EXPECT_FALSE(config.contains("c"));
+    EXPECT_FALSE(config.contains("d"));
+}
+
+TEST(config_limits, a_command_line_key_of_fifty_thousand_segments_is_handed_back)
+{
+    std::string const option = "--" + deep_key(50'000) + "=1";
+    char const* const argv[] = {"program", option.c_str(), "--port=8080", "file.txt"};
+    Config config;
+    auto const remaining = config.apply_cli_overrides(4, argv);
+    EXPECT_EQ(remaining.size(), size_t{3});
+    EXPECT_TRUE(remaining[1] == option);
+    EXPECT_FALSE(config.contains("a"));
+    EXPECT_EQ(config.get_integer("port", 0), 8080);
+}
+
+TEST(config_limits, a_deep_command_line_key_given_its_value_apart_is_handed_back_whole)
+{
+    std::string const option = "--" + deep_key(17);
+    char const* const argv[] = {"program", option.c_str(), "value", "--port=8080"};
+    Config config;
+    auto const remaining = config.apply_cli_overrides(4, argv);
+    EXPECT_EQ(remaining.size(), size_t{3});
+    EXPECT_TRUE(remaining[1] == option);
+    EXPECT_TRUE(remaining[2] == "value");
+    EXPECT_FALSE(config.contains("a"));
+    EXPECT_EQ(config.get_integer("port", 0), 8080);
+}
+
+TEST(config_limits, the_same_holds_with_option_specs)
+{
+    statusbar::args::ArgumentSpecs specs;
+    std::string const option = "--" + deep_key(50'000) + "=1";
+    char const* const argv[] = {"program", option.c_str()};
+    Config config;
+    auto const remaining = config.apply_cli_overrides(2, argv, specs);
+    EXPECT_EQ(remaining.size(), size_t{2});
+    EXPECT_FALSE(config.contains("a"));
 }
 
 TEST_MAIN(statusbar_config, config_test)

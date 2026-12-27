@@ -80,6 +80,7 @@ int main(int argc, char* argv[])
 
 ## Notes & caveats
 
+- **A file and a command line are held to limits.** A `Config` made with a `toml::ParseLimits` holds what it loads to them; one made without has the defaults (16 segments in a key, 1 MiB in a file). `load_file()` and `load_string()` fail for a text past them and merge none of it. A command-line option whose key has more segments than the limit is not set: `apply_cli_overrides()` hands it back with the arguments it did not take, and `set_from_string()` / `set_string()` set nothing for it. `parse_cli_args()` then refuses it as an unknown option.
 - `apply_cli_overrides()` returns the remaining (non-override) arguments including `argv[0]` — that's where positional arguments surface.
 - The spec-less `apply_cli_overrides(argc, argv)` auto-types via TOML rules; strings of pure octal-looking digits get coerced to integers. Pass `ArgumentSpecs` to the three-arg overload to keep string-shaped values verbatim.
 - `load_file()` treats a missing file as an error; `load_file_if_exists()` does not. `parse_cli_args()` uses the latter for the default user config — missing is silent.

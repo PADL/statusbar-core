@@ -53,6 +53,13 @@ class Config
   public:
     Config() = default;
 
+    /// A store that holds what it loads to limits its program gives: how deep a file's keys may go,
+    /// how large a file may be. A store made without them has the defaults of toml::ParseLimits.
+    /// @param limits How much a file or a command line may ask
+    explicit Config(toml::ParseLimits const& limits)
+        : limits_{limits}
+    {}
+
     /// Load configuration from a TOML file (merges with existing)
     /// @param path Path to the TOML file
     /// @return Success or error (file_not_found is not an error if file doesn't exist)
@@ -90,7 +97,8 @@ class Config
     [[nodiscard]] auto apply_cli_overrides(int argc, char const* const* argv, args::ArgumentSpecs const& specs)
         -> std::vector<std::string>;
 
-    /// Set a value from a string (auto-detects type)
+    /// Set a value from a string (auto-detects type). A key of more segments than the store's
+    /// limits allow sets nothing: the store holds no table deeper than a file could give it.
     /// @param key Dotted key path
     /// @param value_str String representation of value
     void set_from_string(std::string_view key, std::string_view value_str);
@@ -362,6 +370,7 @@ class Config
     [[nodiscard]] static auto parse_value_string(std::string_view s) -> toml::Value { return toml::parse_value_string(s); }
 
   private:
+    /// Sets nothing for a key of more segments than limits_.key_segments.
     void set_value(std::string_view key, toml::Value value);
 
     /// A `--config` option's file, loaded where it stands among the overrides. The first one that
@@ -380,6 +389,7 @@ class Config
     static void write_table(
         std::ostream& out, toml::Table const& table, std::string_view prefix, args::ArgumentSpecs const* specs = nullptr);
 
+    toml::ParseLimits limits_{};
     toml::Table root_;
     std::vector<std::string> loaded_files_;
     Status cli_config_status_{};

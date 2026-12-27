@@ -25,7 +25,7 @@ namespace statusbar::config {
 
 auto Config::load_file(std::string_view path) -> Status
 {
-    auto result = toml::parse_file(path);
+    auto result = toml::parse_file(path, limits_);
     if (!result) {
         return forward_failure(result);
     }
@@ -44,7 +44,7 @@ auto Config::load_file_if_exists(std::string_view path) -> Status
 
 auto Config::load_string(std::string_view toml) -> Status
 {
-    auto result = toml::parse(toml);
+    auto result = toml::parse(toml, limits_);
     if (!result) {
         return forward_failure(result);
     }
@@ -81,6 +81,13 @@ struct CliOption
     return (!arg.starts_with("-")) || ((arg.size() > 1) && (std::isdigit(static_cast<unsigned char>(arg[1])) != 0));
 }
 
+/// Whether a dotted key has no more than @p max_segments segments. Each segment is one table
+/// inside another, so a key is held to what a file's keys are held to.
+[[nodiscard]] auto key_fits(std::string_view const key, size_t const max_segments) noexcept -> bool
+{
+    return static_cast<size_t>(std::ranges::count(key, '.')) < max_segments;
+}
+
 /// The option at argv[i], or nothing when argv[i] is not one. `--key=value` and `--key value` both
 /// give the value; a value taken from the next argument moves @p i onto it. A flag with no value
 /// is "true".
@@ -113,9 +120,10 @@ auto Config::apply_cli_overrides(int argc, char const* const* argv) -> std::vect
 {
     std::vector<std::string> remaining;
     for (int i = 0; i < argc; ++i) {
+        int const first = i;
         auto const option = cli_option_at(argc, argv, i);
-        if (!option) {
-            remaining.emplace_back(argv[i]);
+        if ((!option) || (!key_fits(option->key, limits_.key_segments))) {
+            remaining.insert(remaining.end(), argv + first, argv + i + 1);  // not an option this store takes
         } else if (option->key == "config") {
             load_cli_config(option->value);  // one more file, where it stands among the overrides
         } else {
@@ -148,9 +156,10 @@ auto Config::apply_cli_overrides(int argc, char const* const* argv, args::Argume
 {
     std::vector<std::string> remaining;
     for (int i = 0; i < argc; ++i) {
+        int const first = i;
         auto const option = cli_option_at(argc, argv, i);
-        if (!option) {
-            remaining.emplace_back(argv[i]);
+        if ((!option) || (!key_fits(option->key, limits_.key_segments))) {
+            remaining.insert(remaining.end(), argv + first, argv + i + 1);  // not an option this store takes
         } else if (option->key == "config") {
             load_cli_config(option->value);  // one more file, where it stands among the overrides
         } else if (auto const type = find_spec_type(specs, option->key); type.has_value() && args::is_string_shaped(*type)) {
@@ -162,31 +171,14 @@ auto Config::apply_cli_overrides(int argc, char const* const* argv, args::Argume
     return remaining;
 }
 
-namespace {
-
-void set_value_at(toml::Table& root, std::string_view key, toml::Value value)
-{
-    size_t const dot = key.rfind('.');
-    if (dot != std::string_view::npos) {
-        toml::Table* parent = root.get_or_create_table(key.substr(0, dot));
-        if (parent != nullptr) {
-            parent->set(std::string{key.substr(dot + 1)}, std::move(value));
-        }
-        return;
-    }
-    root.set(std::string{key}, std::move(value));
-}
-
-}  // namespace
-
 void Config::set_from_string(std::string_view key, std::string_view value_str)
 {
-    set_value_at(root_, key, parse_value_string(value_str));
+    set_value(key, parse_value_string(value_str));
 }
 
 void Config::set_string(std::string_view key, std::string_view value_str)
 {
-    set_value_at(root_, key, toml::Value{std::string{value_str}});
+    set_value(key, toml::Value{std::string{value_str}});
 }
 
 auto Config::get_value_as_string(std::string_view key) const -> std::optional<std::string>
@@ -255,6 +247,9 @@ auto Config::to_toml_string(args::ArgumentSpecs const& specs) const -> std::stri
 
 void Config::set_value(std::string_view key, toml::Value value)
 {
+    if (!key_fits(key, limits_.key_segments)) {
+        return;
+    }
     size_t const dot = key.rfind('.');
     if (dot != std::string_view::npos) {
         toml::Table* parent = root_.get_or_create_table(key.substr(0, dot));
