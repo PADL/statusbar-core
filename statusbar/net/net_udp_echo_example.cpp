@@ -176,8 +176,9 @@ auto echo_options(statusbar::config::Config const& config, char const* program_n
         .dscp = static_cast<int>(config.get_integer("dscp", -1)),
     };
 
-    // Validate DSCP if specified
-    if (!is_valid_dscp(options.dscp)) {
+    // Validate DSCP if specified: the integer as given, which the int in
+    // the options is only when it lies in the range
+    if (!SERVER_DSCP_OPTION.holds(config.get_integer("dscp", -1))) {
         std::println(stderr, "Error: DSCP must be between 0 and 63");
         return std::nullopt;
     }
