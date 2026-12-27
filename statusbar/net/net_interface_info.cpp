@@ -385,6 +385,41 @@ auto set_rx_ring(std::string_view const interface_name, uint32_t const rx_pendin
     return ring_params(interface_name);
 }
 
+namespace {
+
+/// ETHTOOL_GCOALESCE for `interface_name`, the kernel's struct as it came back.
+[[nodiscard]] auto read_coalesce(std::string_view const interface_name) -> StatusValue<ethtool_coalesce>
+{
+    ethtool_coalesce coalesce{};
+    coalesce.cmd = ETHTOOL_GCOALESCE;
+    if (auto status = info_ethtool_ioctl(interface_name, coalesce); !status) {
+        return forward_failure(status);
+    }
+    return coalesce;
+}
+
+}  // namespace
+
+auto rx_coalesce(std::string_view const interface_name) -> StatusValue<RxCoalesce>
+{
+    return read_coalesce(interface_name).transform([](ethtool_coalesce const& coalesce) {
+        return RxCoalesce{.usecs = coalesce.rx_coalesce_usecs, .adaptive = coalesce.use_adaptive_rx_coalesce != 0};
+    });
+}
+
+auto set_rx_coalesce(std::string_view const interface_name, RxCoalesce const value) -> Status
+{
+    auto coalesce = read_coalesce(interface_name);
+    if (!coalesce) {
+        return forward_failure(coalesce);
+    }
+    // The struct the kernel filled, the receive fields changed: the rest goes back as it came.
+    coalesce->cmd = ETHTOOL_SCOALESCE;
+    coalesce->rx_coalesce_usecs = value.usecs;
+    coalesce->use_adaptive_rx_coalesce = value.adaptive ? 1 : 0;
+    return info_ethtool_ioctl(interface_name, *coalesce);
+}
+
 auto parse_link_speed(std::string_view const text) -> StatusValue<uint32_t>
 {
     // Split out as a pure function on purpose: it is what makes the
