@@ -128,6 +128,22 @@ TEST(stats_percentile, hundredth_percentile)
     EXPECT_EQ(percentile(data, 1.0), 50.0);
 }
 
+TEST(stats_percentile, a_fraction_outside_zero_to_one_has_no_percentile)
+{
+    std::vector<double> data{10.0, 20.0, 30.0, 40.0, 50.0};
+    EXPECT_TRUE(std::isnan(percentile(data, -0.5)));
+    EXPECT_TRUE(std::isnan(percentile(data, -1e300)));
+    EXPECT_TRUE(std::isnan(percentile(data, 1.5)));
+    EXPECT_TRUE(std::isnan(percentile(data, 1e300)));
+    EXPECT_TRUE(std::isnan(percentile(data, std::numeric_limits<double>::infinity())));
+    EXPECT_TRUE(std::isnan(percentile(data, std::numeric_limits<double>::quiet_NaN())));
+    EXPECT_TRUE(is_fraction(0.0));
+    EXPECT_TRUE(is_fraction(1.0));
+    EXPECT_FALSE(is_fraction(-0.001));
+    EXPECT_FALSE(is_fraction(1.001));
+    EXPECT_FALSE(is_fraction(std::numeric_limits<double>::quiet_NaN()));
+}
+
 TEST(stats_percentile, small_dataset)
 {
     std::vector<double> data{5.0};

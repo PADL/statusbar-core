@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 
 namespace statusbar::stats {
 
@@ -13,6 +14,10 @@ auto percentile(std::span<double const> sorted, double p) -> double
 {
     if (sorted.empty()) {
         return 0.0;
+    }
+    if (!is_fraction(p)) {
+        // The index below can be formed only from a fraction.
+        return std::numeric_limits<double>::quiet_NaN();
     }
     auto const idx = static_cast<size_t>(static_cast<double>(sorted.size()) * p);
     return sorted[std::min(idx, sorted.size() - 1)];
