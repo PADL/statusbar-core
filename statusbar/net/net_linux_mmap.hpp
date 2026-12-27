@@ -30,6 +30,7 @@
 #include "statusbar/buffer/buffer.hpp"
 #include "statusbar/ieee/ieee.hpp"
 #include "statusbar/net/net_ethernet_port.hpp"
+#include "statusbar/safe_arith/safe_arith.hpp"
 #include "statusbar/status/status.hpp"
 #include "statusbar/status/throw_or_abort.hpp"
 
@@ -37,6 +38,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <limits>
 #include <optional>
 #include <span>
 #include <string>
@@ -64,6 +66,53 @@ inline constexpr size_t MMAP_TX_MTU_OVERHEAD = 14 + 4;
 {
     size_t const kernel_limit = mtu + MMAP_TX_MTU_OVERHEAD;
     return kernel_limit < MMAP_MAX_FRAME_LENGTH ? kernel_limit : MMAP_MAX_FRAME_LENGTH;
+}
+
+namespace detail {
+
+/// Whether @p count things of @p each come to a total an unsigned int holds,
+/// which is what every field of a tpacket_req is.
+[[nodiscard]] constexpr auto mmap_total_fits(size_t const count, size_t const each) noexcept -> bool
+{
+    return can_multiply(count, each) && ((count * each) <= std::numeric_limits<unsigned int>::max());
+}
+
+}  // namespace detail
+
+/// The blocks a ring of whole blocks takes to hold at least @p queue_size
+/// frames, @p frames_per_block to a block of @p block_size octets. Nothing
+/// for a queue of no frames: the kernel reads a request of no blocks as "no
+/// ring" and succeeds, and the ring is then not in the mapping. Nothing
+/// either when the frames or the ring's octets come to more than the
+/// unsigned int the request carries each in; the kernel takes no ring
+/// longer than that.
+[[nodiscard]] constexpr auto mmap_ring_blocks(
+    size_t const queue_size, size_t const frames_per_block, size_t const block_size) noexcept -> std::optional<unsigned int>
+{
+    if ((queue_size == 0) || (frames_per_block == 0)) {
+        return std::nullopt;
+    }
+    size_t const blocks = ((queue_size - 1) / frames_per_block) + 1;
+    if ((!detail::mmap_total_fits(blocks, frames_per_block)) || (!detail::mmap_total_fits(blocks, block_size))) {
+        return std::nullopt;
+    }
+    return static_cast<unsigned int>(blocks);
+}
+
+/// The octets of the one mapping that holds an RX ring of @p rx_octets and a
+/// TX ring of @p tx_octets; nothing when a size_t does not hold their sum.
+[[nodiscard]] constexpr auto mmap_rings_octets(size_t const rx_octets, size_t const tx_octets) noexcept -> std::optional<size_t>
+{
+    return can_add(rx_octets, tx_octets) ? std::optional<size_t>{rx_octets + tx_octets} : std::nullopt;
+}
+
+/// Whether the frame a ring slot's header describes lies in the slot: it
+/// starts @p mac_offset octets into a slot of @p slot_size octets and
+/// @p captured octets of it are there.
+[[nodiscard]] constexpr auto mmap_frame_lies_in_slot(
+    size_t const mac_offset, size_t const captured, size_t const slot_size) noexcept -> bool
+{
+    return (mac_offset <= slot_size) && (captured <= (slot_size - mac_offset));
 }
 
 /// Error codes specific to MMAP operations

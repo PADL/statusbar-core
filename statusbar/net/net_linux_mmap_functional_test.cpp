@@ -59,6 +59,42 @@ TEST(mmap_tx_length, a_frame_past_the_limit_is_refused_and_its_slot_comes_back)
     port.close();
 }
 
+//
+// The ring request. The kernel takes a request of no blocks as "no ring" and
+// succeeds, and a queue size past 32 bits narrows to a smaller one; neither
+// reaches the kernel.
+//
+
+TEST(mmap_ring_request, a_queue_size_no_ring_can_have_is_refused_at_open)
+{
+    MmapContext probe;
+    if (!probe.open({.interface_name = "lo", .ethertype = ieee::protocols::ETHERTYPE_AVTP, .tx_queue_size = 4}).has_value()) {
+        SKIP("needs CAP_NET_RAW (AF_PACKET open refused)");
+    }
+    probe.close();
+
+    MmapContext port;
+    auto const no_tx = port.open({.interface_name = "lo", .ethertype = ieee::protocols::ETHERTYPE_AVTP, .tx_queue_size = 0});
+    EXPECT_FALSE(no_tx.has_value());
+    if (!no_tx) {
+        EXPECT_EQ(no_tx.error(), make_error_code(MmapError::allocate_ring_failed));
+    }
+    EXPECT_FALSE(port.valid());
+
+    auto const no_rx = port.open({.interface_name = "lo", .ethertype = ieee::protocols::ETHERTYPE_AVTP, .rx_queue_size = 0});
+    EXPECT_FALSE(no_rx.has_value());
+    EXPECT_FALSE(port.valid());
+
+    constexpr size_t PAST_32_BITS = (size_t{1} << 33) + 256;
+    auto const wide =
+        port.open({.interface_name = "lo", .ethertype = ieee::protocols::ETHERTYPE_AVTP, .rx_queue_size = PAST_32_BITS});
+    EXPECT_FALSE(wide.has_value());
+    if (!wide) {
+        EXPECT_EQ(wide.error(), make_error_code(MmapError::allocate_ring_failed));
+    }
+    EXPECT_FALSE(port.valid());
+}
+
 #endif  // __linux__
 
 TEST_MAIN(statusbar_net, net_linux_mmap_functional_test)

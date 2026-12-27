@@ -69,6 +69,7 @@ statusbar_add_module(
   statusbar-logging
   statusbar-pcap
   statusbar-realtime
+  statusbar-safe_arith
   statusbar-status
   statusbar-itc
   statusbar-mem

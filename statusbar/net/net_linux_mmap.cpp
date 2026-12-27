@@ -152,17 +152,45 @@ make_nonblocking(int const fd) -> Status
 }
 
 /// The request for a ring of whole blocks, at the runtime page size, that
-/// holds at least @p queue_size frames.
-[[nodiscard]] auto ring_request(size_t const queue_size) noexcept -> tpacket_req
+/// holds at least @p queue_size frames; nothing for a queue size no ring
+/// can be asked for (mmap_ring_blocks).
+[[nodiscard]] auto ring_request(size_t const queue_size) noexcept -> std::optional<tpacket_req>
 {
     size_t const frames_per_block = get_frames_per_block();
-    size_t const blocks = (queue_size + frames_per_block - 1) / frames_per_block;
+    auto const blocks = mmap_ring_blocks(queue_size, frames_per_block, get_mmap_block_size());
+    if (!blocks) {
+        return std::nullopt;
+    }
     return tpacket_req{
         .tp_block_size = static_cast<unsigned int>(get_mmap_block_size()),
-        .tp_block_nr = static_cast<unsigned int>(blocks),
+        .tp_block_nr = *blocks,
         .tp_frame_size = MMAP_FRAME_SIZE,
-        .tp_frame_nr = static_cast<unsigned int>(blocks * frames_per_block),
+        .tp_frame_nr = static_cast<unsigned int>(*blocks * frames_per_block),
     };
+}
+
+/// Ask the kernel for the ring @p option names (PACKET_RX_RING or
+/// PACKET_TX_RING) on @p fd, sized for @p queue_size frames, and leave the
+/// request made in @p request. A queue size no ring can be asked for is
+/// refused here and the kernel is not asked.
+[[nodiscard]] auto request_ring(int const fd, int const option, size_t const queue_size, tpacket_req& request) -> Status
+{
+    auto const wanted = ring_request(queue_size);
+    if (!wanted) {
+        return failure(MmapError::allocate_ring_failed);
+    }
+    request = *wanted;
+    if (::setsockopt(fd, SOL_PACKET, option, &request, sizeof(request)) < 0) {
+        return failure(MmapError::allocate_ring_failed);
+    }
+    return success();
+}
+
+/// The octets of the ring @p request asks for. ring_request() made the
+/// request, so the product is no more than an unsigned int holds.
+[[nodiscard]] auto ring_octets(tpacket_req const& request) noexcept -> size_t
+{
+    return static_cast<size_t>(request.tp_block_size) * request.tp_block_nr;
 }
 
 /// Read one byte in every 4096 of the @p size bytes at @p memory, so that
@@ -274,28 +302,25 @@ auto MmapContext::read_link_properties(ifreq& ifr) -> Status
 auto MmapContext::request_rings(MmapConfig const& config) -> Status
 {
     // Setup RX ring
-    rx_req_ = ring_request(config.rx_queue_size);
-    if (::setsockopt(fd_, SOL_PACKET, PACKET_RX_RING, &rx_req_, sizeof(rx_req_)) < 0) {
-        return failure(MmapError::allocate_ring_failed);
+    if (auto const status = request_ring(fd_, PACKET_RX_RING, config.rx_queue_size, rx_req_); !status) {
+        return status;
     }
 
     // Setup TX ring
-    tx_req_ = ring_request(config.tx_queue_size);
-    if (::setsockopt(fd_, SOL_PACKET, PACKET_TX_RING, &tx_req_, sizeof(tx_req_)) < 0) {
-        return failure(MmapError::allocate_ring_failed);
-    }
-    return success();
+    return request_ring(fd_, PACKET_TX_RING, config.tx_queue_size, tx_req_);
 }
 
 auto MmapContext::map_rings() -> Status
 {
-    // Memory map both rings
-    ring_memory_size_ = (rx_req_.tp_block_size * rx_req_.tp_block_nr) + (tx_req_.tp_block_size * tx_req_.tp_block_nr);
-    ring_memory_ = ::mmap(nullptr, ring_memory_size_, PROT_READ | PROT_WRITE, MAP_SHARED, fd_, 0);
+    // Memory map both rings, in one mapping as long as the two together. A
+    // sum a size_t does not hold cannot be mapped.
+    auto const size = mmap_rings_octets(ring_octets(rx_req_), ring_octets(tx_req_));
+    ring_memory_ = size ? ::mmap(nullptr, *size, PROT_READ | PROT_WRITE, MAP_SHARED, fd_, 0) : MAP_FAILED;
     if (ring_memory_ == MAP_FAILED) {
         ring_memory_ = nullptr;
         return failure(MmapError::mmap_failed);
     }
+    ring_memory_size_ = *size;
     adopt_ring_memory();
     return success();
 }
@@ -507,6 +532,15 @@ auto MmapContext::rx_start(RxTimePoint const now) -> StatusValue<std::optional<E
     // there.
     if ((load_status(hdr) & TP_STATUS_USER) == 0) {
         // No frame ready
+        return success(std::optional<EthernetRxSlot>{});
+    }
+
+    // tp_mac and tp_snaplen are the kernel's word on where the frame lies. A
+    // slot whose frame would leave the slot is given back unread, and this
+    // call delivers nothing.
+    if (!mmap_frame_lies_in_slot(hdr->tp_mac, hdr->tp_snaplen, rx_req_.tp_frame_size)) {
+        // The context is open and rx_index_ is a slot of the ring, so the release is not refused.
+        (void)rx_release(static_cast<uint64_t>(rx_index_));
         return success(std::optional<EthernetRxSlot>{});
     }
 
