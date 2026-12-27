@@ -283,10 +283,23 @@ void HttpParser::reset() noexcept
     phase_ = Phase::request_line;
     state_ = ParseState::need_more;
     error_status_ = 0;
+    reset_counts();
+    reset_seen();
+}
+
+/// Start the counts of what has been read of a request again.
+void HttpParser::reset_counts() noexcept
+{
     scanned_ = 0;
     consumed_ = 0;
     header_count_ = 0;
     head_bytes_after_line_ = 0;
+    blank_bytes_before_line_ = 0;
+}
+
+/// Forget the header fields seen in the last request.
+void HttpParser::reset_seen() noexcept
+{
     seen_host_ = false;
     seen_connection_close_ = false;
     seen_connection_keep_alive_ = false;
@@ -337,7 +350,7 @@ auto HttpParser::next_line_end(std::span<uint8_t const> buffer) const noexcept -
 auto HttpParser::incomplete_line(size_t scanned) noexcept -> ParseState
 {
     scanned_ = scanned;
-    if ((phase_ == Phase::request_line) && ((scanned - consumed_) > limits_.max_request_line)) {
+    if ((phase_ == Phase::request_line) && ((scanned - consumed_) > (limits_.max_request_line - blank_bytes_before_line_))) {
         return fail(414);
     }
     if ((phase_ == Phase::headers) && ((head_bytes_after_line_ + (scanned - consumed_)) > limits_.max_header_block)) {
@@ -357,11 +370,14 @@ auto HttpParser::take_line(std::string_view line, size_t line_total) noexcept ->
 
 auto HttpParser::take_request_line(std::string_view line, size_t line_total) noexcept -> bool
 {
-    if (line_total > limits_.max_request_line) {
+    // The blank lines before the request line share its limit, so they
+    // cannot fill a receive buffer on their own.
+    if (line_total > (limits_.max_request_line - blank_bytes_before_line_)) {
         return fail(414), false;
     }
     if (line.empty()) {
         // RFC 9112 §2.2: ignore blank line(s) before the request line.
+        blank_bytes_before_line_ += line_total;
         return true;
     }
     if (!parse_request_line(line)) {

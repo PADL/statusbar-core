@@ -19,7 +19,8 @@ struct HttpLimits
     /// accepts are closed immediately.
     size_t max_connections = 8;
 
-    /// Request line bytes (method + target + version + line end) -> 414.
+    /// Request line bytes (method + target + version + line end), and
+    /// those of any blank lines before it -> 414.
     size_t max_request_line = 2048;
 
     /// Total header block bytes after the request line -> 431.

@@ -119,6 +119,9 @@ class HttpParser
         done,
     };
 
+    void reset_counts() noexcept;
+    void reset_seen() noexcept;
+
     // Not [[nodiscard]]: used both as `return fail(s);` and in the
     // `return fail(s), false;` comma idiom inside bool helpers.
     auto fail(uint16_t status) noexcept -> ParseState;
@@ -152,6 +155,7 @@ class HttpParser
     size_t consumed_{0};  ///< bytes owned by the head (line starts here)
     size_t header_count_{0};
     size_t head_bytes_after_line_{0};
+    size_t blank_bytes_before_line_{0};  ///< blank lines before the request line; at most max_request_line
     bool seen_host_{false};
     bool seen_connection_close_{false};
     bool seen_connection_keep_alive_{false};

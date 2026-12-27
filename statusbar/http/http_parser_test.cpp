@@ -185,6 +185,38 @@ TEST(http_parser, rejections_carry_specific_statuses)
     EXPECT_EQ(status_of("GET /caf\xc3\xa9 HTTP/1.1\r\nHost: h\r\n\r\n"), 400);  // raw non-ASCII in the target
 }
 
+TEST(http_parser, blank_lines_before_the_request_line_count_against_its_limit)
+{
+    auto small = limits();
+    small.max_request_line = 32;
+    HttpParser p{small};
+    std::string const request = "GET / HTTP/1.1\r\nHost: h\r\n\r\n";  // a request line of 16 bytes
+
+    // 16 bytes of blank lines and the request line are 32 bytes: taken.
+    std::string blank_lines;
+    for (int i = 0; i < 8; ++i) {
+        blank_lines += "\r\n";
+    }
+    EXPECT_TRUE(parse_whole(p, blank_lines + request) == ParseState::complete);
+    EXPECT_TRUE(parse_split(p, blank_lines + request) == ParseState::complete);
+
+    // One blank line more is one too many, with the request line whole or not yet ended.
+    EXPECT_TRUE(parse_whole(p, blank_lines + "\n" + request) == ParseState::failed);
+    EXPECT_EQ(p.error_status(), 414);
+    EXPECT_TRUE(parse_split(p, blank_lines + "\n" + request) == ParseState::failed);
+    EXPECT_EQ(p.error_status(), 414);
+    EXPECT_TRUE(parse_whole(p, blank_lines + "\nGET /abc HTTP/1.1") == ParseState::failed);
+    EXPECT_EQ(p.error_status(), 414);
+
+    // Blank lines alone, without end, are refused once they pass the limit.
+    EXPECT_TRUE(parse_whole(p, std::string(32, '\n')) == ParseState::need_more);
+    EXPECT_TRUE(parse_whole(p, std::string(33, '\n')) == ParseState::failed);
+    EXPECT_EQ(p.error_status(), 414);
+
+    // The count starts again with each request.
+    EXPECT_TRUE(parse_whole(p, blank_lines + request) == ParseState::complete);
+}
+
 TEST(http_parser, limits_are_enforced_even_mid_line)
 {
     auto small = limits();
