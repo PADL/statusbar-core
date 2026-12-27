@@ -1885,6 +1885,18 @@ TEST(net_bpf_port, move_assignment)
     EXPECT_FALSE(b.valid());
 }
 
+// A read of one 60-octet frame is 78 octets (an 18-octet header, the frame,
+// no padding), and the walk leaves the offset at the next word, 80.
+TEST(net_bpf_port, a_walk_that_ends_past_the_read_has_nothing_unread)
+{
+    EXPECT_EQ(detail::bpf_unread_octets(80, 78), size_t{0});
+    EXPECT_EQ(detail::bpf_unread_octets(78, 78), size_t{0});
+    EXPECT_EQ(detail::bpf_unread_octets(SIZE_MAX, 0), size_t{0});
+    EXPECT_EQ(detail::bpf_unread_octets(0, 78), size_t{78});
+    EXPECT_EQ(detail::bpf_unread_octets(60, 78), size_t{18});
+    static_assert(detail::bpf_unread_octets(160, 158) == 0);
+}
+
 TEST(net_bpf_port, tx_start_fails_when_not_open)
 {
     // Pool is empty when not opened, so tx_start should fail

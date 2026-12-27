@@ -622,7 +622,7 @@ auto BpfPortContext::write_frame(uint64_t const handle, size_t const len) const 
 /// ends the buffer rather than spinning the walk forever.
 auto BpfPortContext::buffered_bpf_header() const -> struct bpf_hdr const*
 {
-    size_t const remaining = bpf_read_length_ - bpf_read_offset_;
+    size_t const remaining = detail::bpf_unread_octets(bpf_read_offset_, bpf_read_length_);
     if (remaining < sizeof(struct bpf_hdr)) {
         return nullptr;
     }

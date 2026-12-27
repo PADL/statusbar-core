@@ -59,6 +59,19 @@ struct BpfPortConfig
     size_t frame_pool_size{256};  ///< Number of internal frame buffers
 };
 
+namespace detail {
+
+/// How many octets of a BPF read of @p length octets are still unread at
+/// @p offset: none once the offset has reached the length or passed it. A
+/// walk steps by whole words (BPF_WORDALIGN) and the kernel does not pad the
+/// last record of a read, so the offset ends up to 3 octets past the length.
+[[nodiscard]] constexpr auto bpf_unread_octets(size_t const offset, size_t const length) noexcept -> size_t
+{
+    return (offset < length) ? (length - offset) : 0;
+}
+
+}  // namespace detail
+
 /// Cross-platform copy-based EthernetPort using BPF (macOS) or AF_PACKET (Linux).
 ///
 /// Implements direct raw socket I/O with internal frame buffer pooling.
