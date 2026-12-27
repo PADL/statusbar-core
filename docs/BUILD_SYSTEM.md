@@ -386,8 +386,9 @@ one from another LLVM generation gives noisy findings) and `python3`.
 root picks the checks.
 
 The same file builds the house checks, `statusbar-block-statements`,
-`statusbar-discarded-status`, `statusbar-explicit-parentheses` and
-`statusbar-condition-terms`, as one clang-tidy plugin (the
+`statusbar-discarded-status`, `statusbar-explicit-parentheses`,
+`statusbar-condition-terms` and `statusbar-unchecked-calls`, as one
+clang-tidy plugin (the
 `statusbar-tidy-block-statements` target, not built by default; the
 aggregate target depends on it). It is compiled
 against the headers of the very clang-tidy that will load it, found from
@@ -571,6 +572,82 @@ To list them for a build:
 run-clang-tidy -p <build> -load <build>/statusbar-tidy-block-statements.so \
     -checks='-*,statusbar-condition-terms' -header-filter='.*/statusbar/.*'
 ```
+
+## The unchecked-calls check
+
+A function whose name ends in `_unchecked` tests nothing: its caller
+promised that the buffer holds the octets the call takes. In a release
+build nothing looks at that promise again. `statusbar-unchecked-calls`,
+in the same plugin, asks each caller to show the promise kept where the
+call stands, and reports the call when nothing there shows it. A call is
+shown in one of five ways:
+
+- Its caller is an `_unchecked` function too. That function's own caller
+  made the promise and is asked in turn.
+- The buffer's size is in its type and is enough: an array of octets, a
+  `std::array`, a `std::span` of a fixed extent, a `ProvenSpan`.
+- The buffer is a span variable, and a test of its size against a
+  constant stands on every way to the call, with the span not written to
+  between the test and the call:
+
+  ```cpp
+  if (buf.size() < Header::LENGTH) {
+      return failure(BufferError::insufficient_data);
+  }
+  (void)load_unchecked(buf, &header);
+  ```
+
+  An enclosing `if`, the right side of `&&`, an arm of `?:` and the
+  condition of a `while` or a `for` count the same way. A
+  `buf.subspan(4)` or `buf.first(8)` is read with its constants, so the
+  test has to cover the octets skipped too.
+- The buffer is a span variable, and the library's own test for the call
+  passed for the same span and the same item: `can_load(buf, &header)`
+  for a `load_unchecked(buf, &header)`, at the call or in a result that
+  is not changed after it is made.
+- A `NOLINT(statusbar-unchecked-calls)` on the line says how the buffer
+  is known to hold the octets.
+
+The check fails closed. A test it cannot read is no test: a bound that
+is not a constant, a size kept in another variable, a helper that tests
+for the caller, a test in the function that calls this one, a test
+outside a lambda. A fixed extent written over a span of any length
+(`std::span<uint8_t const, 8>{buf}`, `buf.first<8>()`) shows nothing. A
+test made before a loop is good only while nothing in the function
+writes to the span after it, and the same holds in a function with a
+`goto`. A test before a `case` or a label does not count after it.
+
+How many octets a call takes is read from the type of its value: the
+type's `LENGTH` constant, `sizeof` for a number or an enum, `sizeof` and
+no less than `LENGTH` for a type the generic `load_unchecked` or
+`store_unchecked` is called for, and `sizeof` for the types the
+`SizeofTypes` option names. In a template, a test against `sizeof(T)`
+for the same `T` is read. A proof is read only for the functions the
+`ValueCalls` option names (`load_unchecked` and `store_unchecked` by
+default), which take a buffer and a value. What another `_unchecked`
+function takes of its arguments the check does not know, so its call is
+reported wherever it is not inside an `_unchecked` function. Member
+calls are reported the same way. `*_test.cpp` and `*_fuzzer.cpp` are
+left alone.
+
+Where the test is not in the same function, the better answer is a span
+that carries its proof: make a `ProvenSpan<N>` where the length is
+tested and hand it down, so the compiler holds the callee to it and
+there is no `_unchecked` call left to show.
+
+No gate runs the check yet. To list what it finds in a build:
+
+```sh
+run-clang-tidy -p <build> -load <build>/statusbar-tidy-block-statements.so \
+    -checks='-*,statusbar-unchecked-calls' -header-filter='.*/statusbar/.*'
+```
+
+With `ReportAccepted: true` it also says how each accepted call is
+shown, with a note at the test when a test shows it. That gives two ways
+to look for gaps in the check itself. The count of calls it has seen can
+be compared with a text search for `_unchecked(`. And each test it
+accepted can be changed so that it shows nothing (negated, or joined
+with `&& false`), after which the check has to report the call.
 
 ## Deprecation
 

@@ -420,6 +420,78 @@ expect "a _test.cpp file is exempt from it entirely" "" "$(terms_findings "$TMP/
 expect "MaxTerms is honoured" "21 36" \
     "$(terms_findings "$TERMS_FIXTURE" '{CheckOptions: {statusbar-condition-terms.MaxTerms: 3}}')"
 
+# statusbar-unchecked-calls: a call of an _unchecked function is reported
+# unless something the check can read shows its buffer holds what it takes.
+UNCHECKED_FIXTURE="$DIR/tests/unchecked_calls_fixture.cc"
+
+# What the check says of @p 1, one line a call; @p 2 is a --config, or empty.
+unchecked_output() {
+    "$CLANG_TIDY" -load="$PLUGIN" --checks='-*,statusbar-unchecked-calls' ${2:+--config="$2"} \
+        --quiet "$1" -- -std=c++23 2>/dev/null |
+        grep "statusbar-unchecked-calls"
+}
+
+# The lines the check reports in @p 1 as not shown, in order.
+unchecked_findings() {
+    unchecked_output "$1" "${2:-}" |
+        grep "nothing here shows" |
+        sed 's|^[^:]*:\([0-9]*\):.*|\1|' |
+        tr '\n' ' ' | sed 's/ $//'
+}
+
+# The fixture is in two parts. Every call above its "Reported:" line is
+# shown: by a test that leaves, with the size on either side, joined with ||,
+# by a call that does not return, by an else that leaves; by an enclosing if,
+# an else, the right of && and of ||, an arm of ?:; a part of the span with
+# constants the test covers; a bound in a named constant; an array, a
+# std::array, a fixed extent, a proven span and a part of one; an _unchecked
+# caller; sizeof for a number and for the T of a template; a loop that tests
+# each time round; reads of the span between its test and the call; the
+# library's own can_load in an if, in a const result, in a condition and in a
+# template; a guard after its own case label; sizeof for a type the generic
+# load takes whole; a NOLINT.
+# Every call below it is reported: no test at 284, a bound one short at 292,
+# another span's test at 301, a test that does not leave at 310, the wrong
+# way round at 318, a bound that is a variable at 326, an offset the test
+# does not cover at 334, a part shorter than the value at 342, last() at 350,
+# a fixed extent written over a span of any length at 355 and 360, a span
+# assigned to after its test at 369 and handed out by reference at 378, a
+# test outside a loop that moves the span at 388, a do that tests after the
+# call at 398, an array too small at 406, a type of no known length at 414,
+# a test outside a lambda at 422, a member call at 428, a template with no
+# test at 435 and with a test for another type at 446; can_load for another
+# item at 455, for another span at 464, for the whole when a part is loaded
+# at 472, with its result changed at 482, with the span changed after it at
+# 492, and failed at 500; a guard before another case at 512, before a label
+# at 525, and in a function with a goto round the call at 542; a generic
+# load tested for the LENGTH of a type whose sizeof is more at 556; and a
+# call of an _unchecked function the ValueCalls option does not name at 564.
+UNCHECKED_LINES="284 292 301 310 318 326 334 342 350 355 360 369 378 388 398 406 414 422 428 435 446"
+UNCHECKED_LINES="$UNCHECKED_LINES 455 464 472 482 492 500 512 525 542 556 564"
+expect "every unchecked call nothing shows is reported, and no other" "$UNCHECKED_LINES" \
+    "$(unchecked_findings "$UNCHECKED_FIXTURE")"
+cp "$UNCHECKED_FIXTURE" "$TMP/unchecked_calls_fixture_test.cpp"
+expect "a _test.cpp file is exempt from it entirely" "" "$(unchecked_findings "$TMP/unchecked_calls_fixture_test.cpp")"
+# A type the option names takes sizeof octets: the call at 414 is then shown
+# by its test against 4.
+expect "SizeofTypes is honoured" "$(echo "$UNCHECKED_LINES" | sed 's/ 414//')" \
+    "$(unchecked_findings "$UNCHECKED_FIXTURE" '{CheckOptions: {statusbar-unchecked-calls.SizeofTypes: Unsized}}')"
+# With ReportAccepted every call is accounted for: the 32 above and the 31
+# shown, each with the way it is shown.
+unchecked_ways() {
+    unchecked_output "$UNCHECKED_FIXTURE" '{CheckOptions: {statusbar-unchecked-calls.ReportAccepted: true}}' |
+        sed -n "s|^.*is shown: \([a-z' ]*[a-z]\).*$|\1|p" | sort | uniq -c |
+        sed 's/^ *//' | tr '\n' ';' | sed 's/;$//'
+}
+# A function the option names has its proof read: the call at 564 is then
+# shown by its test, which is why the option names only functions that take
+# a buffer and a value.
+expect "ValueCalls is honoured" "$(echo "$UNCHECKED_LINES" | sed 's/ 564//')" \
+    "$(unchecked_findings "$UNCHECKED_FIXTURE" \
+        '{CheckOptions: {statusbar-unchecked-calls.ValueCalls: "load_unchecked;store_unchecked;peek_unchecked"}}')"
+expect "ReportAccepted says how each accepted call is shown" \
+    "1 its caller is asked;24 its size is tested;6 the buffer's type holds enough" "$(unchecked_ways)"
+
 if [ "$fail" -ne 0 ]; then
     echo "" >&2
     echo "run-tidy-tests: FAILED" >&2
