@@ -59,6 +59,22 @@ inline constexpr size_t MAX_ETHERNET_PAYLOAD = 1500;
 /// in the payload depending on configuration
 inline constexpr size_t MAX_ETHERNET_PAYLOAD_WITH_VLAN = 1504;
 
+namespace detail {
+
+/// The payload octets a send of @p sent_len octets carried behind a header
+/// of @p header_size octets; nothing when fewer octets than the header went
+/// out, or the count is below zero.
+[[nodiscard]] constexpr auto payload_octets_sent(ssize_t const sent_len, size_t const header_size) noexcept
+    -> std::optional<ssize_t>
+{
+    if ((sent_len < 0) || (static_cast<size_t>(sent_len) < header_size)) {
+        return std::nullopt;
+    }
+    return static_cast<ssize_t>(static_cast<size_t>(sent_len) - header_size);
+}
+
+}  // namespace detail
+
 /// Context for raw Ethernet socket operations
 /// Provides platform-independent interface for Layer 2 networking
 class RawnetContext
@@ -128,7 +144,9 @@ class RawnetContext
 
     /// Send a raw Ethernet frame including ethernet header.
     /// @param full_frame Full frame data (with Ethernet header)
-    /// @return Number of bytes sent, or error
+    /// @return Number of payload bytes sent, or error: invalid_argument for
+    ///         a frame shorter than an Ethernet header, tested before the
+    ///         socket is
     [[nodiscard]] auto send(std::span<uint8_t const> full_frame) const noexcept -> StatusValue<ssize_t>;
 
     /// Send an Ethernet frame
@@ -365,7 +383,8 @@ class RawnetContext
 
     /// What a send answers with after its system call: the refusal errno
     /// names when @p sent_len is below zero, else the payload bytes sent,
-    /// which is @p sent_len less the @p header_size bytes of header.
+    /// which is @p sent_len less the @p header_size bytes of header;
+    /// send_failed when fewer bytes than the header went out.
     [[nodiscard]] static auto sent_status(ssize_t sent_len, size_t header_size) noexcept -> StatusValue<ssize_t>;
 
     int fd_{-1};

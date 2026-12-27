@@ -145,7 +145,11 @@ auto RawnetContext::sent_status(ssize_t const sent_len, size_t const header_size
     if (sent_len < 0) {
         return failure(send_refusal(errno));
     }
-    return success(static_cast<ssize_t>(sent_len - static_cast<ssize_t>(header_size)));
+    auto const payload = detail::payload_octets_sent(sent_len, header_size);
+    if (!payload) {
+        return failure(NetError::send_failed);
+    }
+    return success(*payload);
 }
 
 //
@@ -460,6 +464,9 @@ auto copy_payload_out(
 
 [[nodiscard]] auto RawnetContext::send(std::span<uint8_t const> full_frame) const noexcept -> StatusValue<ssize_t>
 {
+    if (full_frame.size() < ETHERNET_HEADER_SIZE) {
+        return failure(NetError::invalid_argument);
+    }
     if (fd_ < 0) {
         return failure(NetError::not_connected);
     }
@@ -975,6 +982,9 @@ void RawnetContext::close() noexcept
 
 [[nodiscard]] auto RawnetContext::send(std::span<uint8_t const> full_frame) const noexcept -> StatusValue<ssize_t>
 {
+    if (full_frame.size() < ETHERNET_HEADER_SIZE) {
+        return failure(NetError::invalid_argument);
+    }
     if (fd_ < 0) {
         return failure(NetError::not_connected);
     }
@@ -985,11 +995,7 @@ void RawnetContext::close() noexcept
         sent_len = ::write(fd_, full_frame.data(), full_frame.size());
     } while ((sent_len < 0) && (errno == EINTR));
 
-    if (sent_len < 0) {
-        return failure(send_refusal(errno));
-    }
-
-    return success(static_cast<ssize_t>(sent_len - ETHERNET_HEADER_SIZE));
+    return sent_status(sent_len, ETHERNET_HEADER_SIZE);
 }
 
 [[nodiscard]] auto RawnetContext::send(Eui48 const* dest_mac, std::span<uint8_t const> payload) noexcept -> StatusValue<ssize_t>
