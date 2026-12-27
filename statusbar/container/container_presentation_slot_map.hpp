@@ -71,6 +71,9 @@ class PresentationSlotMap
     /// source — e.g. a primary stream copy.
     void store(int64_t time_ns, Payload const& payload) noexcept
     {
+        if (!takes(time_ns)) {
+            return;
+        }
         size_t const idx = index_for(time_ns);
         slots_[idx].timestamp_ns = quantize(time_ns);
         slots_[idx].payload = payload;
@@ -83,13 +86,15 @@ class PresentationSlotMap
     /// @return true if the write happened.
     auto store_if_absent(int64_t time_ns, Payload const& payload) noexcept -> bool
     {
+        if (!takes(time_ns)) {
+            return false;
+        }
         size_t const idx = index_for(time_ns);
         int64_t const q = quantize(time_ns);
         if (slots_[idx].timestamp_ns == q) {
             return false;
         }
-        slots_[idx].timestamp_ns = q;
-        slots_[idx].payload = payload;
+        slots_[idx] = Slot{.timestamp_ns = q, .payload = payload};
         return true;
     }
 
@@ -100,7 +105,7 @@ class PresentationSlotMap
     [[nodiscard]] auto load(int64_t time_ns) const noexcept -> std::optional<Payload>
     {
         size_t const idx = index_for(time_ns);
-        if (slots_[idx].timestamp_ns != quantize(time_ns)) {
+        if ((time_ns < 0) || (slots_[idx].timestamp_ns != quantize(time_ns))) {
             return std::nullopt;
         }
         return slots_[idx].payload;
@@ -111,7 +116,7 @@ class PresentationSlotMap
     [[nodiscard]] auto has_payload_at(int64_t time_ns) const noexcept -> bool
     {
         size_t const idx = index_for(time_ns);
-        return slots_[idx].timestamp_ns == quantize(time_ns);
+        return (time_ns >= 0) && (slots_[idx].timestamp_ns == quantize(time_ns));
     }
 
     /// Force-clear the slot owning `time_ns`. After this call,
@@ -120,8 +125,9 @@ class PresentationSlotMap
     /// "consumed" so a duplicate read is detectable.
     void clear(int64_t time_ns) noexcept
     {
-        size_t const idx = index_for(time_ns);
-        slots_[idx].timestamp_ns = empty_slot;
+        if (time_ns >= 0) {
+            slots_[index_for(time_ns)].timestamp_ns = empty_slot;
+        }
     }
 
     /// Wipe all slots back to empty.
@@ -135,6 +141,10 @@ class PresentationSlotMap
     /// Snapshot of slot count currently holding a payload (any timestamp
     /// other than empty_slot). Linear scan; intended for tests/diagnostics,
     /// not the hot path.
+    /// How many times a payload was offered for a time before zero, and
+    /// not stored.
+    [[nodiscard]] auto refused_times() const noexcept -> uint64_t { return refused_times_; }
+
     [[nodiscard]] auto live_count() const noexcept -> size_t
     {
         size_t n = 0;
@@ -153,24 +163,29 @@ class PresentationSlotMap
         Payload payload{};
     };
 
-    /// Quantize a time to its slot boundary (largest multiple of
-    /// slot_width_ns_ that does not exceed time_ns). Negative inputs are
-    /// rejected by the debug assert; release builds rely on caller
-    /// discipline. Real presentation times are gPTP ns / unix ns and
-    /// always positive in practice.
-    [[nodiscard]] auto quantize(int64_t time_ns) const noexcept -> int64_t
+    /// Whether a payload can be stored at @p time_ns. A time before zero
+    /// has no slot: it is counted and nothing is stored for it.
+    [[nodiscard]] auto takes(int64_t time_ns) noexcept -> bool
     {
-        STATUSBAR_ASSERT((time_ns >= 0) && "PresentationSlotMap: time_ns must be non-negative");
-        return (time_ns / slot_width_ns_) * slot_width_ns_;
+        refused_times_ += (time_ns < 0) ? 1U : 0U;
+        return time_ns >= 0;
     }
 
+    /// Quantize a time to its slot boundary (largest multiple of
+    /// slot_width_ns_ that does not exceed time_ns, for a time of zero or
+    /// more).
+    [[nodiscard]] auto quantize(int64_t time_ns) const noexcept -> int64_t { return (time_ns / slot_width_ns_) * slot_width_ns_; }
+
+    /// The slot of @p time_ns. A time before zero has none and is given
+    /// slot 0, which no caller reads or writes for it.
     [[nodiscard]] auto index_for(int64_t time_ns) const noexcept -> size_t
     {
-        STATUSBAR_ASSERT((time_ns >= 0) && "PresentationSlotMap: time_ns must be non-negative");
-        return static_cast<size_t>((time_ns / slot_width_ns_) % static_cast<int64_t>(Capacity));
+        int64_t const slot = (time_ns >= 0) ? ((time_ns / slot_width_ns_) % static_cast<int64_t>(Capacity)) : 0;
+        return static_cast<size_t>(slot);
     }
 
     int64_t slot_width_ns_;
+    uint64_t refused_times_{0};
     std::array<Slot, Capacity> slots_{};
 };
 

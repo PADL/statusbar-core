@@ -208,4 +208,26 @@ TEST(presentation_slot_map, redundancy_pattern_redundant_first)
     EXPECT_EQ(*m.load(5'000'000), uint32_t{0xAA});
 }
 
+TEST(presentation_slot_map, a_time_before_zero_is_not_stored_and_is_counted)
+{
+    SmallMap map{1'000};
+    map.store(-1, 7);
+    EXPECT_FALSE(map.store_if_absent(-2'500, 9));
+
+    EXPECT_EQ(map.live_count(), size_t{0});
+    EXPECT_EQ(map.refused_times(), uint64_t{2});
+}
+
+TEST(presentation_slot_map, a_time_before_zero_finds_nothing_and_clears_nothing)
+{
+    SmallMap map{1'000};
+    map.store(500, 7);
+    map.clear(-500);
+
+    EXPECT_FALSE(map.load(-500).has_value());
+    EXPECT_FALSE(map.has_payload_at(-500));
+    EXPECT_EQ(map.live_count(), size_t{1});
+    EXPECT_EQ(map.refused_times(), uint64_t{0});
+}
+
 TEST_MAIN(statusbar_container, container_presentation_slot_map_test)
