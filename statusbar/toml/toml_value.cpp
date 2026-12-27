@@ -263,6 +263,16 @@ auto parse_integer(std::string const& str) -> std::optional<int64_t>
     return strtoll_read_all(str, start, end) ? std::optional<int64_t>{int_val} : std::nullopt;
 }
 
+// True when `s` is text between a pair of the same quote character: at least
+// the two quotes, so the text between them has a length.
+auto is_quoted(std::string_view const s) -> bool
+{
+    if (s.size() < 2) {
+        return false;
+    }
+    return ((s.front() == '"') || (s.front() == '\'')) && (s.back() == s.front());
+}
+
 }  // namespace
 
 auto parse_value_string(std::string_view s) -> Value
@@ -295,7 +305,7 @@ auto parse_value_string(std::string_view s) -> Value
     }
 
     // Default to string (remove quotes if present)
-    if ((s.starts_with('"') && s.ends_with('"')) || (s.starts_with('\'') && s.ends_with('\''))) {
+    if (is_quoted(s)) {
         return Value{std::string{s.substr(1, s.size() - 2)}};
     }
 

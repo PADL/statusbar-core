@@ -245,6 +245,16 @@ class Config
         return toml::get_list<T>(root_, key);
     }
 
+    /// Get a typed vector from a key, or a failure when a number in it is
+    /// outside what T holds
+    /// Forwards to statusbar::toml::get_list_checked<T>()
+    /// @param key Dotted key path
+    template <typename T>
+    [[nodiscard]] auto get_list_checked(std::string_view key) const -> StatusValue<std::vector<T>>
+    {
+        return toml::get_list_checked<T>(root_, key);
+    }
+
     //
     // ConfigParseable Type Accessors - stored as strings, parsed on access
     //

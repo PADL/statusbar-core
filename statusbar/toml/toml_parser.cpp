@@ -45,7 +45,9 @@ auto signed_value(uint64_t const uvalue, bool const negative) -> StatusValue<Val
         if (uvalue > (static_cast<uint64_t>(INT64_MAX) + 1U)) {
             return failure(TomlError::number_overflow);
         }
-        return success(Value{-static_cast<int64_t>(uvalue)});
+        // Negated as unsigned, where every magnitude has a negation, and then
+        // read as two's complement: 2^63 becomes the most negative int64_t.
+        return success(Value{static_cast<int64_t>(uint64_t{0} - uvalue)});
     }
     if (uvalue > static_cast<uint64_t>(INT64_MAX)) {
         return failure(TomlError::number_overflow);

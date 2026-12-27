@@ -10,8 +10,11 @@
 #include "statusbar/toml/toml_error.hpp"
 
 #include <chrono>
+#include <cmath>
+#include <concepts>
 #include <cstdint>
 #include <expected>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -406,10 +409,79 @@ static_assert(std::is_same_v<
 /// @param s String representation to parse
 [[nodiscard]] auto parse_value_string(std::string_view s) -> Value;
 
+/// Whether @p value is one the integer type T holds.
+template <std::integral T>
+[[nodiscard]] constexpr auto integer_fits(int64_t const value) noexcept -> bool
+{
+    if constexpr (std::is_signed_v<T>) {
+        return (value >= int64_t{std::numeric_limits<T>::min()}) && (value <= int64_t{std::numeric_limits<T>::max()});
+    } else {
+        return (value >= 0) && (static_cast<uint64_t>(value) <= uint64_t{std::numeric_limits<T>::max()});
+    }
+}
+
+/// Whether @p value is one the floating point type T holds: a finite value
+/// within T's range, or an infinity or a NaN, which every such type has.
+template <std::floating_point T>
+[[nodiscard]] auto float_fits(double const value) noexcept -> bool
+{
+    if constexpr (std::numeric_limits<T>::max() >= std::numeric_limits<double>::max()) {
+        return true;
+    } else {
+        constexpr double HIGHEST = std::numeric_limits<T>::max();
+        return (!std::isfinite(value)) || ((value >= (-HIGHEST)) && (value <= HIGHEST));
+    }
+}
+
+/// Whether a scalar can be given as a T without being cut: false for an
+/// integer outside an integer T and for a number outside a floating point
+/// T. A value of another kind than T is not refused here.
+template <typename T>
+[[nodiscard]] auto scalar_fits(Value const& value) -> bool
+{
+    if constexpr (std::is_same_v<T, bool>) {
+        return true;
+    } else if constexpr (std::is_integral_v<T>) {
+        auto const n = value.as_integer();
+        return (!n.has_value()) || integer_fits<T>(*n);
+    } else if constexpr (std::is_floating_point_v<T>) {
+        auto const f = value.as_float();
+        return (!f.has_value()) || float_fits<T>(*f);
+    } else {
+        return true;
+    }
+}
+
+/// Whether every number of the list at @p key can be given as a T without
+/// being cut: the elements of an array, or a lone scalar. True when the
+/// key does not exist.
+/// @param root Table to look up in
+/// @param key Dotted key path
+template <typename T>
+[[nodiscard]] auto list_fits(Table const& root, std::string_view key) -> bool
+{
+    auto const* v = root.get_path(key);
+    if (v == nullptr) {
+        return true;
+    }
+    auto const* arr = v->as_array();
+    if (arr == nullptr) {
+        return scalar_fits<T>(*v);
+    }
+    for (size_t i = 0; i < arr->size(); ++i) {
+        if (!scalar_fits<T>((*arr)[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
 /// Get a typed vector from a table by key
 /// If key holds an Array: iterates elements, converts each to T, skips failures.
 /// If key holds a scalar of type T: returns a one-element vector.
 /// If key doesn't exist: returns empty vector.
+/// A number outside what T holds is a failure to convert, and is skipped:
+/// get_list_checked() is the form that says so.
 /// @param root Table to look up in
 /// @param key Dotted key path
 template <typename T>
@@ -438,11 +510,11 @@ template <typename T>
                     result.push_back(*b);
                 }
             } else if constexpr (std::is_integral_v<T>) {
-                if (auto n = elem.as_integer(); n.has_value()) {
+                if (auto n = elem.as_integer(); n.has_value() && integer_fits<T>(*n)) {
                     result.push_back(static_cast<T>(*n));
                 }
             } else if constexpr (std::is_floating_point_v<T>) {
-                if (auto f = elem.as_float(); f.has_value()) {
+                if (auto f = elem.as_float(); f.has_value() && float_fits<T>(*f)) {
                     result.push_back(static_cast<T>(*f));
                 }
             }
@@ -461,16 +533,30 @@ template <typename T>
             return {*b};
         }
     } else if constexpr (std::is_integral_v<T>) {
-        if (auto n = v->as_integer(); n.has_value()) {
+        if (auto n = v->as_integer(); n.has_value() && integer_fits<T>(*n)) {
             return {static_cast<T>(*n)};
         }
     } else if constexpr (std::is_floating_point_v<T>) {
-        if (auto f = v->as_float(); f.has_value()) {
+        if (auto f = v->as_float(); f.has_value() && float_fits<T>(*f)) {
             return {static_cast<T>(*f)};
         }
     }
 
     return {};
+}
+
+/// The list get_list<T>() gives, or TomlError::number_overflow when a number
+/// in it is outside what T holds: the form for a list that comes from a
+/// configuration file or a command line.
+/// @param root Table to look up in
+/// @param key Dotted key path
+template <typename T>
+[[nodiscard]] auto get_list_checked(Table const& root, std::string_view key) -> StatusValue<std::vector<T>>
+{
+    if (!list_fits<T>(root, key)) {
+        return failure(TomlError::number_overflow);
+    }
+    return get_list<T>(root, key);
 }
 
 }  // namespace statusbar::toml

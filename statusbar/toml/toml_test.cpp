@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
+#include <limits>
 #include <span>
 #include <string>
 #include <system_error>
@@ -1943,6 +1944,99 @@ TEST(toml_parse_error, key_collision_dotted_then_table)
     // followed by `b = 2` would redefine `a.b`. Must be rejected.
     auto const result = parse("a.b = 1\n[a]\nb = 2\n");
     EXPECT_FALSE(result.has_value());
+}
+
+TEST(toml_parser, the_most_negative_integer_parses_in_every_base)
+{
+    constexpr int64_t MOST_NEGATIVE = std::numeric_limits<int64_t>::min();
+    for (auto const* text : {"x = -0x8000000000000000\n", "x = -0o1000000000000000000000\n", "x = -9223372036854775808\n"}) {
+        auto const result = parse(text);
+        EXPECT_TRUE(result.has_value());
+        EXPECT_TRUE(result->get("x")->as_integer() == MOST_NEGATIVE);
+    }
+    EXPECT_TRUE(parse("x = -0x7FFFFFFFFFFFFFFF\n")->get("x")->as_integer() == (MOST_NEGATIVE + 1));
+    EXPECT_TRUE(parse("x = -0x1\n")->get("x")->as_integer() == int64_t{-1});
+    EXPECT_TRUE(parse("x = -0x0\n")->get("x")->as_integer() == int64_t{0});
+    // One past it does not fit.
+    auto const past = parse("x = -0x8000000000000001\n");
+    EXPECT_FALSE(past.has_value());
+    EXPECT_TRUE(past.error() == make_error_code(TomlError::number_overflow));
+}
+
+TEST(toml_parse_value_string, a_lone_quote_is_a_string_of_one_character)
+{
+    EXPECT_TRUE(parse_value_string("\"").as_string() == std::string_view{"\""});
+    EXPECT_TRUE(parse_value_string("'").as_string() == std::string_view{"'"});
+    // A pair of quotes around nothing, and around something, are taken off.
+    EXPECT_TRUE(parse_value_string("\"\"").as_string() == std::string_view{""});
+    EXPECT_TRUE(parse_value_string("''").as_string() == std::string_view{""});
+    EXPECT_TRUE(parse_value_string("'a'").as_string() == std::string_view{"a"});
+}
+
+TEST(toml_get_list, a_number_outside_the_element_type_is_not_cut_to_fit)
+{
+    auto const table = parse("ports = [70000, -1, 80]\none = 65536\nwide = [1e300, 2.5, 7]\n");
+    EXPECT_TRUE(table.has_value());
+    auto const ports = get_list<uint16_t>(*table, "ports");
+    EXPECT_EQ(ports.size(), size_t{1});
+    EXPECT_EQ(ports[0], uint16_t{80});
+    EXPECT_TRUE(get_list<uint16_t>(*table, "one").empty());
+    EXPECT_EQ(get_list<int64_t>(*table, "ports").size(), size_t{3});
+    auto const wide = get_list<float>(*table, "wide");
+    EXPECT_EQ(wide.size(), size_t{2});
+    EXPECT_EQ(wide[0], 2.5F);
+    EXPECT_EQ(wide[1], 7.0F);
+    EXPECT_EQ(get_list<double>(*table, "wide").size(), size_t{3});
+}
+
+TEST(toml_get_list, the_checked_form_refuses_a_list_with_a_number_outside_the_element_type)
+{
+    auto const table = parse("ports = [70000, -1, 80]\none = 65536\nwide = [1e300, 2.5, 7]\nok = [0, 65535]\nmixed = [1, \"a\"]\n");
+    EXPECT_TRUE(table.has_value());
+    auto const ports = get_list_checked<uint16_t>(*table, "ports");
+    EXPECT_FALSE(ports.has_value());
+    EXPECT_TRUE(ports.error() == make_error_code(TomlError::number_overflow));
+    EXPECT_FALSE(get_list_checked<uint16_t>(*table, "one").has_value());
+    EXPECT_FALSE(get_list_checked<float>(*table, "wide").has_value());
+
+    EXPECT_TRUE(get_list_checked<int64_t>(*table, "ports")->size() == size_t{3});
+    EXPECT_TRUE(get_list_checked<double>(*table, "wide")->size() == size_t{3});
+    EXPECT_TRUE(get_list_checked<uint16_t>(*table, "ok")->size() == size_t{2});
+    EXPECT_TRUE(get_list_checked<uint16_t>(*table, "absent")->empty());
+    // An element of another kind is skipped, as get_list() skips it.
+    EXPECT_TRUE(get_list_checked<uint16_t>(*table, "mixed")->size() == size_t{1});
+    EXPECT_TRUE(get_list_checked<std::string>(*table, "ports")->empty());
+}
+
+TEST(toml_get_list, a_number_fits_a_type_that_holds_it)
+{
+    EXPECT_TRUE(integer_fits<uint8_t>(0));
+    EXPECT_TRUE(integer_fits<uint8_t>(255));
+    EXPECT_FALSE(integer_fits<uint8_t>(256));
+    EXPECT_FALSE(integer_fits<uint8_t>(-1));
+    EXPECT_TRUE(integer_fits<int8_t>(-128));
+    EXPECT_FALSE(integer_fits<int8_t>(-129));
+    EXPECT_FALSE(integer_fits<int8_t>(128));
+    EXPECT_TRUE(integer_fits<uint64_t>(std::numeric_limits<int64_t>::max()));
+    EXPECT_FALSE(integer_fits<uint64_t>(-1));
+    EXPECT_TRUE(integer_fits<int64_t>(std::numeric_limits<int64_t>::min()));
+
+    constexpr double FLOAT_MAX = std::numeric_limits<float>::max();
+    EXPECT_TRUE(float_fits<float>(FLOAT_MAX));
+    EXPECT_TRUE(float_fits<float>(-FLOAT_MAX));
+    EXPECT_FALSE(float_fits<float>(FLOAT_MAX * 2));
+    EXPECT_FALSE(float_fits<float>(-FLOAT_MAX * 2));
+    EXPECT_TRUE(float_fits<float>(std::numeric_limits<double>::infinity()));
+    EXPECT_TRUE(float_fits<float>(-std::numeric_limits<double>::infinity()));
+    EXPECT_TRUE(float_fits<float>(std::numeric_limits<double>::quiet_NaN()));
+    EXPECT_TRUE(float_fits<double>(std::numeric_limits<double>::max()));
+
+    EXPECT_FALSE(scalar_fits<uint16_t>(Value{int64_t{65536}}));
+    EXPECT_TRUE(scalar_fits<uint16_t>(Value{std::string{"65536"}}));
+    EXPECT_TRUE(scalar_fits<bool>(Value{int64_t{65536}}));
+    EXPECT_FALSE(scalar_fits<float>(Value{1e300}));
+    EXPECT_TRUE(scalar_fits<float>(Value{int64_t{65536}}));
+    EXPECT_TRUE(scalar_fits<std::string>(Value{1e300}));
 }
 
 TEST_MAIN(statusbar_toml, toml_test)
