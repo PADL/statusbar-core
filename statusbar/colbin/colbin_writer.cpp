@@ -4,6 +4,7 @@
 #include "statusbar/colbin/colbin_writer.hpp"
 
 #include "statusbar/colbin/colbin.hpp"
+#include "statusbar/safe_arith/safe_arith.hpp"
 
 #include <fcntl.h>
 #include <unistd.h>
@@ -13,6 +14,8 @@
 #include <cerrno>
 #include <cstdint>
 #include <cstring>
+#include <limits>
+#include <optional>
 
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -41,9 +44,88 @@ auto page_size_bytes() noexcept -> uint64_t
     return ps > 0 ? static_cast<uint64_t>(ps) : 4096;
 }
 
-auto round_up(uint64_t x, uint64_t a) noexcept -> uint64_t
+// x rounded up to a multiple of a, a power of two. Nothing when the result
+// is more than a uint64_t holds.
+auto round_up(uint64_t x, uint64_t a) noexcept -> std::optional<uint64_t>
 {
-    return (x + a - 1) & ~(a - 1);
+    if (!can_add(x, a - 1)) {
+        return std::nullopt;
+    }
+    return (x + (a - 1)) & ~(a - 1);
+}
+
+// The size of the header of a schema text of schema_len bytes: the preamble
+// and the text, rounded up to header_align. Nothing when that is more than
+// the header's 32-bit fields hold.
+auto header_total_for(uint64_t schema_len, uint32_t header_align) noexcept -> std::optional<uint32_t>
+{
+    constexpr uint64_t FIELD_MAX = std::numeric_limits<uint32_t>::max();
+    if (schema_len > FIELD_MAX) {
+        return std::nullopt;
+    }
+    auto const total = round_up(uint64_t{HEADER_PREAMBLE_BYTES} + schema_len, header_align);
+    if ((!total.has_value()) || (*total > FIELD_MAX)) {
+        return std::nullopt;
+    }
+    return static_cast<uint32_t>(*total);
+}
+
+// A size that was formed and is in [low, high]; nothing otherwise.
+auto size_within(std::optional<uint64_t> size, uint64_t low, uint64_t high) noexcept -> std::optional<uint64_t>
+{
+    if (!size.has_value()) {
+        return std::nullopt;
+    }
+    return ((*size >= low) && (*size <= high)) ? size : std::nullopt;
+}
+
+// The size create() maps for a file of cur_size bytes: the whole capacity in
+// preallocate mode, else the initial capacity or what the file and one more
+// row need, whichever is larger, in whole pages. Nothing when a size cannot
+// be formed, has no room for one more row, or is over the capacity.
+auto first_mapped_size(uint64_t cur_size, uint32_t row_size, WriterConfig const& cfg) noexcept -> std::optional<uint64_t>
+{
+    uint64_t const page = page_size_bytes();
+    auto const cap_rounded = round_up(cfg.max_capacity_bytes, page);
+    if ((!cap_rounded.has_value()) || (!can_add(cur_size, uint64_t{row_size}))) {
+        return std::nullopt;
+    }
+    uint64_t const needed = cur_size + row_size;
+    auto const wanted = cfg.preallocate ? cap_rounded : round_up(std::max<uint64_t>(cfg.initial_capacity_bytes, needed), page);
+    return size_within(wanted, needed, *cap_rounded);
+}
+
+// The offset of the row that follows `rows` rows of row_size bytes. Nothing
+// when it is more than a uint64_t holds: the count comes from a file.
+auto offset_after_rows(uint32_t header_total, uint64_t rows, uint32_t row_size) noexcept -> std::optional<uint64_t>
+{
+    if (!can_multiply(rows, uint64_t{row_size})) {
+        return std::nullopt;
+    }
+    uint64_t const row_bytes = rows * row_size;
+    if (!can_add(uint64_t{header_total}, row_bytes)) {
+        return std::nullopt;
+    }
+    return header_total + row_bytes;
+}
+
+// The size a mapping of mapped_size bytes grows to: grow_factor times as
+// large, in whole pages, or the capacity rounded up to a page when that is
+// less. Nothing when the mapping is at its capacity or the size cannot be
+// formed.
+auto grown_size(uint64_t mapped_size, uint32_t grow_factor, uint64_t max_capacity) noexcept -> std::optional<uint64_t>
+{
+    if (mapped_size >= max_capacity) {
+        return std::nullopt;
+    }
+    uint64_t const page = page_size_bytes();
+    if (can_multiply(mapped_size, uint64_t{grow_factor})) {
+        auto const wanted = round_up(mapped_size * grow_factor, page);
+        if (size_within(wanted, mapped_size, max_capacity).has_value()) {
+            return wanted;
+        }
+    }
+    return round_up(max_capacity, page);
 }
 
 void store_u32_le(uint8_t* p, uint32_t v) noexcept
@@ -89,15 +171,13 @@ auto Writer::create(std::filesystem::path const& path, std::span<ColumnSpec cons
     }
 
     std::string const schema_text = serialize_schema(schema);
-    if (schema_text.size() > std::numeric_limits<uint32_t>::max()) {
-        return std::unexpected{make_error_code(ColbinError::invalid_schema)};
-    }
-
-    uint32_t const min_header_total = HEADER_PREAMBLE_BYTES + static_cast<uint32_t>(schema_text.size());
     // Round header up to the row alignment so the first row is naturally
     // aligned, and to at least 64 B for cache-line friendliness.
-    uint32_t const header_align = std::max<uint32_t>(64, resolved.row_align);
-    uint32_t const header_total = static_cast<uint32_t>(round_up(min_header_total, header_align));
+    auto const header_size = header_total_for(schema_text.size(), std::max<uint32_t>(64, resolved.row_align));
+    if (!header_size.has_value()) {
+        return std::unexpected{make_error_code(ColbinError::invalid_schema)};
+    }
+    uint32_t const header_total = *header_size;
 
     // Open / create the file. We use O_RDWR rather than O_WRONLY so we
     // can mmap PROT_READ|PROT_WRITE.
@@ -191,16 +271,19 @@ auto Writer::create(std::filesystem::path const& path, std::span<ColumnSpec cons
     // content, so a resumed file need not grow immediately) and grows on
     // demand. Preallocate mode maps the FULL max_capacity_bytes up front and
     // never grows — no mid-run mremap.
-    uint64_t const page = page_size_bytes();
-    uint64_t const cur_size = static_cast<uint64_t>(::lseek(fd, 0, SEEK_END));
-    uint64_t const cap_rounded = round_up(cfg.max_capacity_bytes, page);
-    uint64_t mapped_size = cfg.preallocate
-        ? cap_rounded
-        : round_up(std::max<uint64_t>(cfg.initial_capacity_bytes, cur_size + resolved.row_size), page);
-    if ((mapped_size < (cur_size + resolved.row_size)) || (mapped_size > cap_rounded)) {
+    off_t const file_end = ::lseek(fd, 0, SEEK_END);
+    if (file_end < 0) {
+        auto const ec = io_failure();
+        ::close(fd);
+        return std::unexpected{ec};
+    }
+    uint64_t const cur_size = static_cast<uint64_t>(file_end);
+    auto const first_size = first_mapped_size(cur_size, resolved.row_size, cfg);
+    if (!first_size.has_value()) {
         ::close(fd);
         return std::unexpected{make_error_code(ColbinError::capacity_exceeded)};
     }
+    uint64_t mapped_size = *first_size;
     if (mapped_size > cur_size) {
         if (::ftruncate(fd, static_cast<off_t>(mapped_size)) < 0) {
             auto const ec = io_failure();
@@ -246,8 +329,8 @@ auto Writer::create(std::filesystem::path const& path, std::span<ColumnSpec cons
     // committed_rows is zero so cursor starts at header_total.
     uint64_t committed = 0;
     std::memcpy(&committed, base + OFFSET_COMMITTED_ROWS, sizeof(committed));
-    uint64_t const cursor = static_cast<uint64_t>(header_total) + (committed * resolved.row_size);
-    if (cursor > mapped_size) {
+    auto const resume_at = offset_after_rows(header_total, committed, resolved.row_size);
+    if ((!resume_at.has_value()) || (*resume_at > mapped_size)) {
         ::munmap(mapped, mapped_size);
         ::close(fd);
         return std::unexpected{make_error_code(ColbinError::committed_rows_overflow)};
@@ -257,7 +340,7 @@ auto Writer::create(std::filesystem::path const& path, std::span<ColumnSpec cons
     w.fd_ = fd;
     w.base_ = base;
     w.mapped_size_ = mapped_size;
-    w.cursor_ = cursor;
+    w.cursor_ = *resume_at;
     w.max_capacity_ = cfg.max_capacity_bytes;
     w.grow_factor_ = cfg.grow_factor < 2 ? 2 : cfg.grow_factor;
     w.fixed_capacity_ = cfg.preallocate;
@@ -337,20 +420,22 @@ void Writer::destroy() noexcept
 
 auto Writer::grow() noexcept -> Status
 {
-    uint64_t const page = page_size_bytes();
-    uint64_t new_size = round_up(mapped_size_ * grow_factor_, page);
-    if (new_size <= mapped_size_) {
-        new_size = mapped_size_ + page;  // defensive: monotonic grow
+    if (base_ == nullptr) {
+        // An earlier grow lost the mapping: the file is left as it is.
+        return failure(make_error_code(ColbinError::grow_failed));
     }
-    if (new_size > max_capacity_) {
-        if (mapped_size_ >= max_capacity_) {
-            return failure(make_error_code(ColbinError::capacity_exceeded));
-        }
-        new_size = round_up(max_capacity_, page);
+    auto const grown = grown_size(mapped_size_, grow_factor_, max_capacity_);
+    if (!grown.has_value()) {
+        return failure(make_error_code(ColbinError::capacity_exceeded));
     }
-    if (::ftruncate(fd_, static_cast<off_t>(new_size)) < 0) {
+    if (::ftruncate(fd_, static_cast<off_t>(*grown)) < 0) {
         return failure(io_failure());
     }
+    return remap(*grown);
+}
+
+auto Writer::remap(uint64_t const new_size) noexcept -> Status
+{
 #if defined(__linux__)
     void* p = ::mremap(base_, mapped_size_, new_size, MREMAP_MAYMOVE);
     if (p == MAP_FAILED) {
@@ -380,12 +465,17 @@ auto Writer::grow() noexcept -> Status
     return success();
 }
 
+auto Writer::row_fits() const noexcept -> bool
+{
+    return (cursor_ <= mapped_size_) && (row_size_ <= (mapped_size_ - cursor_));
+}
+
 auto Writer::write_row(std::span<uint8_t const> row) noexcept -> Status
 {
     if (row.size() != row_size_) {
         return failure(make_error_code(ColbinError::invalid_schema));
     }
-    if ((cursor_ + row_size_) > mapped_size_) [[unlikely]] {
+    if (!row_fits()) [[unlikely]] {
         if (fixed_capacity_) {
             // Preallocate mode: the region is fixed; never mremap on the hot
             // path. The caller sized max_capacity_bytes for the run.
@@ -393,6 +483,10 @@ auto Writer::write_row(std::span<uint8_t const> row) noexcept -> Status
         }
         if (auto s = grow(); !s) {
             return s;
+        }
+        // The capacity can end a grow short of a whole row.
+        if (!row_fits()) {
+            return failure(make_error_code(ColbinError::capacity_exceeded));
         }
     }
     std::memcpy(base_ + cursor_, row.data(), row_size_);

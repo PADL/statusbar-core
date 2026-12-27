@@ -6,6 +6,7 @@
 #include "statusbar/colbin/colbin_reader.hpp"
 #include "statusbar/colbin/colbin_writer.hpp"
 #include "statusbar/test/test.hpp"
+#include "statusbar/test/test_temp_dir.hpp"
 
 #include <unistd.h>
 
@@ -15,7 +16,9 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <string>
+#include <vector>
 
 namespace cb = statusbar::colbin;
 
@@ -310,6 +313,120 @@ TEST(colbin_writer_reader, reject_schema_mismatch_on_reopen)
     };
     auto w_or = cb::Writer::create(sp.path, different);
     EXPECT_FALSE(w_or.has_value());
+}
+
+TEST(colbin_writer_reader, a_row_is_refused_when_the_capacity_ends_a_grow_short_of_it)
+{
+    statusbar::test::TempDir const scratch{"colbin-test"};
+    auto const path = scratch.path() / "grow.colbin";
+    auto const page = static_cast<uint64_t>(::sysconf(_SC_PAGESIZE));
+    // A row a little over three pages wide.
+    std::vector<cb::ColumnSpec> schema;
+    for (uint64_t i = 0; i < (((3 * page) / 8) + 1); ++i) {
+        schema.push_back(cb::ColumnSpec{.name = "c" + std::to_string(i), .type = cb::TypeCode::u64});
+    }
+    auto const resolved = cb::resolve_schema(schema);
+    // The first mapping holds the header and one row. The capacity lets the
+    // mapping grow by one page, which is not room for a second row.
+    uint64_t first_map = 0;
+    {
+        auto probe = cb::Writer::create(path, schema, cb::WriterConfig{.initial_capacity_bytes = 1});
+        EXPECT_TRUE(probe.has_value());
+        first_map = (((uint64_t{probe->header_size()} + resolved.row_size) + (page - 1)) / page) * page;
+    }
+    std::filesystem::remove(path);
+    auto w_or =
+        cb::Writer::create(path, schema, cb::WriterConfig{.initial_capacity_bytes = 1, .max_capacity_bytes = first_map + 1});
+    EXPECT_TRUE(w_or.has_value());
+    std::vector<uint8_t> const row(resolved.row_size, 0xAB);
+    EXPECT_TRUE(w_or->write_row(row).has_value());
+    auto const second = w_or->write_row(row);
+    EXPECT_FALSE(second.has_value());
+    EXPECT_TRUE(second.error() == make_error_code(cb::ColbinError::capacity_exceeded));
+    EXPECT_EQ(w_or->rows_written(), uint64_t{1});
+    // Refused again, and the first row stays the only one.
+    EXPECT_FALSE(w_or->write_row(row).has_value());
+    EXPECT_EQ(w_or->rows_written(), uint64_t{1});
+}
+
+TEST(colbin_writer_reader, reopen_refuses_a_committed_row_count_whose_bytes_do_not_fit)
+{
+    statusbar::test::TempDir const scratch{"colbin-test"};
+    auto const path = scratch.path() / "committed.colbin";
+    std::vector<cb::ColumnSpec> const schema{cb::ColumnSpec{.name = "t", .type = cb::TypeCode::u64}};
+    uint32_t header = 0;
+    {
+        auto w = cb::Writer::create(path, schema);
+        EXPECT_TRUE(w.has_value());
+        header = w->header_size();
+        for (uint64_t i = 1; i <= 3; ++i) {
+            uint64_t const v = 0x1111111111111111ULL * i;
+            EXPECT_TRUE(w->write_row({reinterpret_cast<uint8_t const*>(&v), sizeof(v)}).has_value());
+        }
+        EXPECT_TRUE(w->commit().has_value());
+    }
+    // committed_rows is the 8 bytes at offset 24. Each count here times the
+    // 8-byte row, plus the header, is 2^64 or more: the first wraps to the
+    // header's own size, the second to less than it.
+    for (uint64_t const bad : {uint64_t{0x2000000000000000ULL}, uint64_t{0x1FFFFFFFFFFFFFFFULL}}) {
+        {
+            std::fstream f(path, std::ios::binary | std::ios::in | std::ios::out);
+            f.seekp(24);
+            f.write(reinterpret_cast<char const*>(&bad), sizeof(bad));
+        }
+        auto w = cb::Writer::create(path, schema);
+        EXPECT_FALSE(w.has_value());
+        EXPECT_TRUE(w.error() == make_error_code(cb::ColbinError::committed_rows_overflow));
+    }
+    // The refusal wrote nothing: row 0 is as the first writer left it.
+    std::ifstream f(path, std::ios::binary);
+    f.seekg(header);
+    uint64_t first = 0;
+    f.read(reinterpret_cast<char*>(&first), sizeof(first));
+    EXPECT_EQ(first, uint64_t{0x1111111111111111ULL});
+}
+
+TEST(colbin_writer_reader, a_capacity_that_cannot_be_rounded_up_to_a_page_is_refused)
+{
+    statusbar::test::TempDir const scratch{"colbin-test"};
+    auto const cols = sample_schema();
+    constexpr uint64_t HUGE = std::numeric_limits<uint64_t>::max() - 10;
+
+    auto const no_cap = cb::Writer::create(scratch.path() / "a.colbin", cols, cb::WriterConfig{.max_capacity_bytes = HUGE});
+    EXPECT_FALSE(no_cap.has_value());
+    EXPECT_TRUE(no_cap.error() == make_error_code(cb::ColbinError::capacity_exceeded));
+
+    auto const no_first = cb::Writer::create(
+        scratch.path() / "b.colbin", cols, cb::WriterConfig{.initial_capacity_bytes = HUGE, .max_capacity_bytes = HUGE});
+    EXPECT_FALSE(no_first.has_value());
+    EXPECT_TRUE(no_first.error() == make_error_code(cb::ColbinError::capacity_exceeded));
+
+    auto const no_prealloc =
+        cb::Writer::create(scratch.path() / "c.colbin", cols, cb::WriterConfig{.max_capacity_bytes = HUGE, .preallocate = true});
+    EXPECT_FALSE(no_prealloc.has_value());
+    EXPECT_TRUE(no_prealloc.error() == make_error_code(cb::ColbinError::capacity_exceeded));
+}
+
+TEST(colbin_writer_reader, a_grow_factor_whose_product_does_not_fit_grows_to_the_capacity)
+{
+    statusbar::test::TempDir const scratch{"colbin-test"};
+    auto const cols = sample_schema();
+    auto const page = static_cast<uint64_t>(::sysconf(_SC_PAGESIZE));
+    // One page first, a capacity of four, and a factor that takes any size past 2^64 at the second grow.
+    auto w_or = cb::Writer::create(
+        scratch.path() / "factor.colbin",
+        cols,
+        cb::WriterConfig{.initial_capacity_bytes = 1, .max_capacity_bytes = 4 * page, .grow_factor = 0xFFFFFFFFU});
+    EXPECT_TRUE(w_or.has_value());
+    SampleRow const row{};
+    uint64_t const rows_in_four_pages = ((4 * page) - w_or->header_size()) / sizeof(row);
+    for (uint64_t i = 0; i < rows_in_four_pages; ++i) {
+        EXPECT_TRUE(w_or->write_row({reinterpret_cast<uint8_t const*>(&row), sizeof(row)}).has_value());
+    }
+    auto const past = w_or->write_row({reinterpret_cast<uint8_t const*>(&row), sizeof(row)});
+    EXPECT_FALSE(past.has_value());
+    EXPECT_TRUE(past.error() == make_error_code(cb::ColbinError::capacity_exceeded));
+    EXPECT_EQ(w_or->rows_written(), rows_in_four_pages);
 }
 
 TEST(colbin_reader, reject_bad_magic)

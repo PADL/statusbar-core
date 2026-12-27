@@ -10,6 +10,7 @@ statusbar_add_module(
   colbin_writer.cpp
   colbin_reader.cpp
   DEPS
+  statusbar-safe_arith
   statusbar-status
   TESTS
   colbin_test.cpp)

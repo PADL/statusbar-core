@@ -97,6 +97,10 @@ class Writer
     Writer() = default;
 
     [[nodiscard]] auto grow() noexcept -> Status;
+    /// Map the file again at @p new_size bytes, the size it was just given.
+    [[nodiscard]] auto remap(uint64_t new_size) noexcept -> Status;
+    /// Whether one more row fits between the cursor and the end of the mapping.
+    [[nodiscard]] auto row_fits() const noexcept -> bool;
     void destroy() noexcept;
 
     int fd_{-1};
