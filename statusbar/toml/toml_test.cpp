@@ -2155,6 +2155,13 @@ TEST(toml_limits, a_real_number_too_large_for_a_double_is_refused)
     EXPECT_TRUE(parse("x = inf\ny = -inf\nz = nan\n").has_value());
 }
 
+TEST(toml_limits, the_refusal_of_a_number_past_its_range_does_not_call_it_an_integer)
+{
+    auto const refused = parse("x = 1e999\n");
+    EXPECT_FALSE(refused.has_value());
+    EXPECT_TRUE(refused.error().message() == "number overflow");
+}
+
 TEST(toml_limits, a_value_text_too_large_for_a_double_is_not_a_number)
 {
     EXPECT_TRUE(parse_value_string("1e999").is_string());

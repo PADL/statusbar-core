@@ -56,7 +56,7 @@ auto TomlErrorCategory::message(int ev) const -> std::string
         case TomlError::index_out_of_range:
             return "array index out of range";
         case TomlError::number_overflow:
-            return "integer overflow";
+            return "number overflow";
         case TomlError::invalid_unicode_codepoint:
             return "invalid unicode codepoint (surrogate not allowed)";
         case TomlError::key_too_deep:
