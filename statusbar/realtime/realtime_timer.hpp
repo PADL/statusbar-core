@@ -61,7 +61,7 @@ class Timer : public TimerBase
 
     /// Construct a realtime timer.
     /// The caller is responsible for validating @p config (see validate_timer_config)
-    /// before construction; passing an invalid config produces undefined behavior.
+    /// before construction. start() does not start a timer whose period is not positive.
     /// @param config Timer configuration (period, compensation, CPU, busy-wait mode, histograms)
     /// @param callback Function to call on each wake
     /// @param adapter Clock adapter for time reading and conversion (timer takes ownership);

@@ -99,6 +99,12 @@ auto TimerBase::should_run() const noexcept -> bool
 
 auto TimerBase::start(statusbar::itc::StopToken* shutdown_token) -> void
 {
+    if (config_.period_ns <= 0) {
+        // No grid of wakes can be laid on such a period, which can be asked
+        // for on a command line (see validate_timer_config).
+        logging::console().error("Error: timer period_ns is not positive - timer not started");
+        return;
+    }
     if (!try_start()) {
         return;  // Already running
     }

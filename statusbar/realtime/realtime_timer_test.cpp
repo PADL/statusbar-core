@@ -10,10 +10,12 @@
 #endif
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <csignal>
 #include <cstdlib>
 #include <fstream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -123,6 +125,36 @@ TEST(realtime_timer_validate, a_histogram_range_wider_than_an_int64_is_refused)
     TimerConfig off;
     off.error_histogram.bin_width_ns = 0;
     EXPECT_TRUE(validate_timer_config(off));
+}
+
+TEST(realtime_timer_validate, a_cpu_number_no_cpu_has_is_refused)
+{
+    TimerConfig config;
+    config.cpu = std::numeric_limits<int>::max();
+    EXPECT_FALSE(validate_timer_config(config, "timer."));
+    config.cpu = 1'000'000;
+    EXPECT_FALSE(validate_timer_config(config));
+    // Any negative number asks for no affinity.
+    config.cpu = -1;
+    EXPECT_TRUE(validate_timer_config(config));
+    config.cpu = 0;
+    EXPECT_TRUE(validate_timer_config(config));
+}
+
+TEST(realtime_affinity, only_a_cpu_number_is_asked_for)
+{
+    EXPECT_TRUE(is_cpu_number(0));
+    EXPECT_TRUE(is_cpu_number(MAX_CPU_NUMBER));
+    EXPECT_FALSE(is_cpu_number(MAX_CPU_NUMBER + 1));
+    EXPECT_FALSE(is_cpu_number(-1));
+    EXPECT_FALSE(is_cpu_number(std::numeric_limits<int>::max()));
+    EXPECT_FALSE(is_cpu_number(std::numeric_limits<int>::min()));
+
+    for (int const cpu : {-1, MAX_CPU_NUMBER + 1, std::numeric_limits<int>::max(), std::numeric_limits<int>::min()}) {
+        auto const refused = set_realtime_affinity_ex(cpu);
+        EXPECT_FALSE(refused.success);
+        EXPECT_EQ(refused.error_code, EINVAL);
+    }
 }
 
 TEST(realtime_timer_validate, valid_with_error_prefix)
@@ -244,6 +276,23 @@ TEST(realtime_timer_construct, valid_config)
     EXPECT_EQ(timer.compensation_ns(), 0);
     EXPECT_EQ(timer.cpu(), 3);
     EXPECT_FALSE(timer.is_busy_wait());
+}
+
+TEST(realtime_timer_construct, a_timer_whose_period_is_not_positive_does_not_start)
+{
+    for (int64_t const period_ns : {int64_t{0}, int64_t{-1}, std::numeric_limits<int64_t>::min()}) {
+        TimerConfig config;
+        config.period_ns = period_ns;
+        config.cpu = -1;
+        config.lock_memory = false;
+        config.stack_prefault_bytes = 0;
+        bool called = false;
+        Timer<> timer(config, [&](TimerEvent<MonotonicRawClock> const&, AtomicWakeStats::Snapshot const&) { called = true; });
+        timer.start();
+        EXPECT_FALSE(timer.is_running());
+        timer.stop();
+        EXPECT_FALSE(called);
+    }
 }
 
 TEST(realtime_timer_construct, custom_compensation)
@@ -463,6 +512,31 @@ TEST(realtime_timer_argspecs, builds_without_error)
     // We cannot easily count specs, but we can verify the function doesn't crash
     // and that modifying via the specs works
     EXPECT_TRUE(true);
+}
+
+TEST(realtime_timer_argspecs, a_number_an_option_cannot_hold_is_refused_and_not_clamped)
+{
+    for (auto const* option : {"raw_line_drift_bound_ppb", "raw_line_sleep_rate_margin_ppb", "stack_prefault_bytes"}) {
+        TimerConfig config;
+        TimerConfig const untouched;
+        auto const specs = build_timer_arg_specs(config);
+        statusbar::toml::Table root;
+        root.set(option, statusbar::toml::Value{int64_t{-1}});
+        EXPECT_FALSE(specs.apply(root).has_value());
+        EXPECT_EQ(config.raw_line_drift_bound_ppb, untouched.raw_line_drift_bound_ppb);
+        EXPECT_EQ(config.raw_line_sleep_rate_margin_ppb, untouched.raw_line_sleep_rate_margin_ppb);
+        EXPECT_EQ(config.stack_prefault_bytes, untouched.stack_prefault_bytes);
+    }
+    TimerConfig config;
+    auto const specs = build_timer_arg_specs(config);
+    statusbar::toml::Table root;
+    root.set("raw_line_drift_bound_ppb", statusbar::toml::Value{int64_t{4294967296}});
+    EXPECT_FALSE(specs.apply(root).has_value());
+    root.set("raw_line_drift_bound_ppb", statusbar::toml::Value{int64_t{4294967295}});
+    root.set("stack_prefault_bytes", statusbar::toml::Value{int64_t{4096}});
+    EXPECT_TRUE(specs.apply(root).has_value());
+    EXPECT_EQ(config.raw_line_drift_bound_ppb, uint32_t{4294967295});
+    EXPECT_EQ(config.stack_prefault_bytes, size_t{4096});
 }
 
 TEST(realtime_timer_argspecs, histogram_specs)

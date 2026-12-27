@@ -5,6 +5,7 @@
 
 #include "statusbar/args/args.hpp"
 #include "statusbar/logging/logging.hpp"
+#include "statusbar/realtime/realtime_base.hpp"
 #include "statusbar/realtime/realtime_monotonic_line.hpp"
 #include "statusbar/realtime/realtime_monotonic_raw_line.hpp"
 #include "statusbar/stats/stats.hpp"
@@ -99,6 +100,10 @@ inline auto validate_timer_config(TimerConfig const& config, std::string_view er
 {
     if (config.period_ns <= 0) {
         std::println(stderr, "Error: --{}period_ns must be positive", error_prefix);
+        return false;
+    }
+    if (config.cpu > MAX_CPU_NUMBER) {
+        std::println(stderr, "Error: --{}cpu must be at most {} (negative for no affinity)", error_prefix, MAX_CPU_NUMBER);
         return false;
     }
     return validate_histogram_range(config.error_histogram, error_prefix, "error_histogram") &&

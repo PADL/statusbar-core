@@ -36,7 +36,8 @@ class TimerBase
     TimerBase(TimerBase&&) = delete;
     auto operator=(TimerBase&&) -> TimerBase& = delete;
 
-    /// Start the timer thread
+    /// Start the timer thread. A timer whose period_ns is not positive is
+    /// not started: an error is logged and is_running() stays false.
     /// @param shutdown_token Optional external stop token to check in addition to internal running state
     auto start(statusbar::itc::StopToken* shutdown_token = nullptr) -> void;
 

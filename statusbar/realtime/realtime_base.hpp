@@ -395,9 +395,21 @@ struct RealtimeCapabilities
 // CPU Affinity
 //
 
+/// The highest CPU number an affinity can be asked for: the last one a
+/// Linux cpu_set_t names.
+inline constexpr int MAX_CPU_NUMBER = 1023;
+
+/// Whether @p cpu is a CPU number: not negative, and not past MAX_CPU_NUMBER.
+/// A CPU number can come from a command line.
+[[nodiscard]] constexpr auto is_cpu_number(int const cpu) noexcept -> bool
+{
+    return (cpu >= 0) && (cpu <= MAX_CPU_NUMBER);
+}
+
 /// Set current thread to run on specified CPU.
 /// @param cpu CPU number.
-/// @return RealtimeResult with success status and error details
+/// @return RealtimeResult with success status and error details: EINVAL for
+/// a number that is_cpu_number() does not take
 /// @note On macOS, CPU affinity is a hint via affinity tags, not a hard constraint.
 [[nodiscard]] auto set_realtime_affinity_ex(int cpu) noexcept -> RealtimeResult;
 

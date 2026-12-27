@@ -5,21 +5,10 @@
 
 #include "statusbar/realtime/realtime_timer_config.hpp"
 
-#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 
 namespace statusbar::realtime {
-
-namespace {
-
-/// A rate in parts per billion as an option gives it, held to what the
-/// configuration can carry.
-[[nodiscard]] auto clamp_ppb(int64_t const value) noexcept -> uint32_t
-{
-    return static_cast<uint32_t>(std::clamp<int64_t>(value, 0, int64_t{UINT32_MAX}));
-}
-
-}  // namespace
 
 auto build_histogram_arg_specs(stats::AtomicHistogramConfig& config) -> args::ArgumentSpecs
 {
@@ -58,11 +47,11 @@ auto build_timer_arg_specs(TimerConfig& config) -> args::ArgumentSpecs
         "Fail if CPU affinity cannot be set (default: log warning and continue)",
         config.strict_affinity,
         [&](auto v) -> void { config.strict_affinity = v; });
-    specs.add<int64_t>(
+    specs.add<size_t>(
         "stack_prefault_bytes",
         "Stack bytes to prefault before the RT loop (0 = skip)",
-        static_cast<int64_t>(config.stack_prefault_bytes),
-        [&](auto v) -> void { config.stack_prefault_bytes = (v > 0) ? static_cast<size_t>(v) : 0; });
+        config.stack_prefault_bytes,
+        [&](auto v) -> void { config.stack_prefault_bytes = v; });
     specs.add<bool>(
         "lock_memory",
         "mlockall(MCL_CURRENT) when the timer thread starts (false: the process locks memory itself, once)",
@@ -88,16 +77,16 @@ auto build_timer_arg_specs(TimerConfig& config) -> args::ArgumentSpecs
         "RAW->MONOTONIC line re-sample interval in ns (0 = once at start)",
         config.raw_line_sample_interval_ns,
         [&](auto v) -> void { config.raw_line_sample_interval_ns = v; });
-    specs.add<int64_t>(
+    specs.add<uint32_t>(
         "raw_line_drift_bound_ppb",
         "How fast CLOCK_MONOTONIC may move against RAW while the line is unsampled, in ppb (the operating system's figure)",
-        int64_t{config.raw_line_drift_bound_ppb},
-        [&](auto v) -> void { config.raw_line_drift_bound_ppb = clamp_ppb(v); });
-    specs.add<int64_t>(
+        config.raw_line_drift_bound_ppb,
+        [&](auto v) -> void { config.raw_line_drift_bound_ppb = v; });
+    specs.add<uint32_t>(
         "raw_line_sleep_rate_margin_ppb",
         "Rate error allowed for when the early wake is sized, in ppb",
-        int64_t{config.raw_line_sleep_rate_margin_ppb},
-        [&](auto v) -> void { config.raw_line_sleep_rate_margin_ppb = clamp_ppb(v); });
+        config.raw_line_sleep_rate_margin_ppb,
+        [&](auto v) -> void { config.raw_line_sleep_rate_margin_ppb = v; });
 
     // Merge histogram specs with prefixes
     specs.merge(build_histogram_arg_specs(config.error_histogram), "error_histogram.");

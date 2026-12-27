@@ -330,7 +330,11 @@ auto print_realtime_diagnostics_and_prepare(bool const verbose, bool const lock_
     return sys_result;
 }
 
-auto set_realtime_affinity_ex(int const cpu) noexcept -> RealtimeResult
+namespace {
+
+/// Asks the platform to run this thread on @p cpu, a number that
+/// is_cpu_number() takes.
+auto pin_this_thread_to(int const cpu) noexcept -> RealtimeResult
 {
 #if defined(__linux__)
     cpu_set_t set{};
@@ -362,6 +366,16 @@ auto set_realtime_affinity_ex(int const cpu) noexcept -> RealtimeResult
     (void)cpu;
     return realtime_failure(ENOTSUP, "CPU affinity not supported on this platform");
 #endif
+}
+
+}  // namespace
+
+auto set_realtime_affinity_ex(int const cpu) noexcept -> RealtimeResult
+{
+    if (!is_cpu_number(cpu)) {
+        return realtime_failure(EINVAL, "CPU number out of range");
+    }
+    return pin_this_thread_to(cpu);
 }
 
 #if defined(__APPLE__)
