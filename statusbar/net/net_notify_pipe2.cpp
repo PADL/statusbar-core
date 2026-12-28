@@ -17,10 +17,12 @@ auto NotificationPipe::create() noexcept -> NotificationPipe
 {
     NotificationPipe pipe;
     std::array<int, 2> fds{-1, -1};
-    if (::pipe2(fds.data(), O_CLOEXEC | O_NONBLOCK) == 0) {
-        pipe.read_fd_ = std::get<0>(fds);
-        pipe.write_fd_ = std::get<1>(fds);
+    if (::pipe2(fds.data(), O_CLOEXEC | O_NONBLOCK) != 0) {
+        pipe.open_error_ = errno_code();
+        return pipe;
     }
+    pipe.read_fd_ = std::get<0>(fds);
+    pipe.write_fd_ = std::get<1>(fds);
     return pipe;
 }
 

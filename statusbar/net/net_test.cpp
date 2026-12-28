@@ -32,6 +32,7 @@
 
 #include <net/if.h>
 #include <netinet/in.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 
@@ -640,6 +641,49 @@ TEST(net_notify, create_valid)
     EXPECT_TRUE(pipe.valid());
     EXPECT_TRUE(pipe.read_fd() >= 0);
     EXPECT_TRUE(pipe.write_fd() >= 0);
+}
+
+namespace {
+
+/// What create() returns while the process may open no more descriptors; the ones it has stay open.
+[[nodiscard]] auto pipe_without_descriptors() -> NotificationPipe
+{
+    rlimit before{};
+    EXPECT_EQ(::getrlimit(RLIMIT_NOFILE, &before), 0);
+    rlimit none = before;
+    none.rlim_cur = 0;
+    EXPECT_EQ(::setrlimit(RLIMIT_NOFILE, &none), 0);
+    auto pipe = NotificationPipe::create();
+    EXPECT_EQ(::setrlimit(RLIMIT_NOFILE, &before), 0);
+    return pipe;
+}
+
+}  // namespace
+
+TEST(net_notify, a_pipe_that_cannot_be_made_says_why)
+{
+    auto pipe = pipe_without_descriptors();
+    EXPECT_FALSE(pipe.valid());
+    EXPECT_TRUE((!pipe.open_status()) && (pipe.open_status().error() == std::errc::too_many_files_open));
+    // The reason moves with the pipe.
+    NotificationPipe const moved{std::move(pipe)};
+    EXPECT_TRUE((!moved.open_status()) && (moved.open_status().error() == std::errc::too_many_files_open));
+    NotificationPipe assigned;
+    assigned = pipe_without_descriptors();
+    EXPECT_TRUE((!assigned.open_status()) && (assigned.open_status().error() == std::errc::too_many_files_open));
+}
+
+TEST(net_notify, open_status_is_success_only_while_there_is_a_pipe)
+{
+    NotificationPipe pipe;
+    EXPECT_TRUE((!pipe.open_status()) && (pipe.open_status().error() == std::errc::bad_file_descriptor));
+    pipe = NotificationPipe::create();
+    EXPECT_TRUE(pipe.open_status().has_value());
+    NotificationPipe const moved{std::move(pipe)};
+    EXPECT_TRUE(moved.open_status().has_value());
+    auto closed = NotificationPipe::create();
+    closed.close();
+    EXPECT_TRUE((!closed.open_status()) && (closed.open_status().error() == std::errc::bad_file_descriptor));
 }
 
 // Asked of the kernel: an end a started program inherits stays open after this process closes it, and a blocking

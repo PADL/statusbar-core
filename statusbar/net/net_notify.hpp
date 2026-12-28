@@ -13,6 +13,8 @@
 #include <unistd.h>
 
 #include <cstdint>
+#include <system_error>
+#include <utility>
 
 namespace statusbar::net {
 
@@ -28,7 +30,7 @@ class NotificationPipe
     /// Factory method to create a valid notification pipe. Both ends are non-blocking and close-on-exec, so
     /// a program the process starts inherits neither. Where the platform has pipe2() they are so from birth;
     /// elsewhere a fork and exec in another thread can come between the pipe and its flags.
-    /// @return A valid NotificationPipe, or an invalid one if creation failed
+    /// @return A valid NotificationPipe, or an invalid one whose open_status() says why creation failed
     [[nodiscard]] static auto create() noexcept -> NotificationPipe;
 
     ~NotificationPipe() noexcept { close(); }
@@ -41,6 +43,7 @@ class NotificationPipe
     NotificationPipe(NotificationPipe&& other) noexcept
         : read_fd_{other.read_fd_}
         , write_fd_{other.write_fd_}
+        , open_error_{std::exchange(other.open_error_, no_pipe())}
     {
         other.read_fd_ = -1;
         other.write_fd_ = -1;
@@ -52,6 +55,7 @@ class NotificationPipe
             close();
             read_fd_ = other.read_fd_;
             write_fd_ = other.write_fd_;
+            open_error_ = std::exchange(other.open_error_, no_pipe());
             other.read_fd_ = -1;
             other.write_fd_ = -1;
         }
@@ -60,6 +64,10 @@ class NotificationPipe
 
     /// Check if the pipe was created successfully
     [[nodiscard]] auto valid() const noexcept -> bool { return (read_fd_ >= 0) && (write_fd_ >= 0); }
+
+    /// Success for a valid pipe. Otherwise the error that kept create() from making it, or
+    /// bad_file_descriptor for a pipe that was never made, was closed, or was moved from.
+    [[nodiscard]] auto open_status() const noexcept -> Status { return valid() ? success() : failure(open_error_); }
 
     /// Get the read end fd (for polling by reactor)
     [[nodiscard]] auto read_fd() const noexcept -> int { return read_fd_; }
@@ -117,8 +125,11 @@ class NotificationPipe
     }
 
   private:
+    [[nodiscard]] static auto no_pipe() noexcept -> std::error_code { return errno_code(EBADF); }
+
     int read_fd_{-1};
     int write_fd_{-1};
+    std::error_code open_error_{no_pipe()};
 };
 
 }  // namespace statusbar::net
