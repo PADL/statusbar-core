@@ -159,6 +159,41 @@ class EchoPollable : public Pollable
     TcpConnectionPool pool_;
 };
 
+/// Where the server listens and how, for whoever started it.
+void announce(EchoPollable& server, ServerConfig const& sc)
+{
+    if (auto local = server.pool().local_addr()) {
+        std::println(stderr, "Echo server listening on {}", local->to_string());
+    }
+    if (sc.dscp >= 0) {
+        std::println(stderr, "DSCP: {} (TOS: {:#04X})", sc.dscp, sc.dscp << 2);
+    }
+    std::println(stderr, "Max clients: {}", sc.max_clients);
+    std::println(stderr, "Press Ctrl+C to stop");
+}
+
+/// Run @p server in a reactor until a stop signal.
+void serve(statusbar::itc::StopToken& stop, std::unique_ptr<EchoPollable> server)
+{
+    MessageReactor reactor{stop, monotonic_ns, 100};
+    reactor.add(std::move(server));
+    reactor.run();
+    std::println(stderr, "\nShutting down...");
+}
+
+/// Listen on @p addr and serve there; 1, having said why, when it cannot listen.
+auto start(statusbar::itc::StopToken& stop, ServerConfig const& sc, SocketAddress const& addr) -> int
+{
+    auto server = std::make_unique<EchoPollable>(addr, sc.max_clients, sc.dscp);
+    if (auto const& opened = server->pool().open_status(); !opened) {
+        std::println(stderr, "Error: Failed to listen on {}:{}: {}", sc.bind_host, sc.port, opened.error().message());
+        return 1;
+    }
+    announce(*server, sc);
+    serve(stop, std::move(server));
+    return 0;
+}
+
 }  // namespace
 
 auto main(int argc, char** argv) -> int
@@ -171,28 +206,5 @@ auto main(int argc, char** argv) -> int
         std::println(stderr, "Error: Invalid address '{}:{}'", sc.bind_host, sc.port);
         return 1;
     }
-
-    auto handler = std::make_unique<EchoPollable>(*addr, sc.max_clients, sc.dscp);
-    if (!handler->pool().valid()) {
-        std::println(stderr, "Error: Failed to create TCP listener on {}:{}", sc.bind_host, sc.port);
-        return 1;
-    }
-
-    if (auto local = handler->pool().local_addr()) {
-        std::println(stderr, "Echo server listening on {}", local->to_string());
-    }
-    if (sc.dscp >= 0) {
-        std::println(stderr, "DSCP: {} (TOS: {:#04X})", sc.dscp, sc.dscp << 2);
-    }
-    std::println(stderr, "Max clients: {}", sc.max_clients);
-    std::println(stderr, "Press Ctrl+C to stop");
-
-    MessageReactor reactor{stop, monotonic_ns, 100};
-    reactor.add(std::move(handler));
-
-    reactor.run();
-
-    std::println(stderr, "\nShutting down...");
-
-    return 0;
+    return start(stop, sc, *addr);
 }

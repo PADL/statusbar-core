@@ -61,6 +61,7 @@
 #include "statusbar/net/net_socket.hpp"
 
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <string>
 #include <vector>
@@ -114,6 +115,15 @@ class TcpConnectionPool
     , public ConnectionTransport
 {
   public:
+    /// Bind, listen, and make the pool that serves there: what the constructor does, with the
+    /// error of a listener that did not come up in place of a pool that serves nobody.
+    /// @return The pool, never null, or why it cannot listen on @p bind_addr.
+    [[nodiscard]] static auto create(
+        SocketAddress const& bind_addr, size_t max_connections, TcpConnectionHandler& handler, TcpServerOptions const& options = {})
+        -> StatusValue<std::unique_ptr<TcpConnectionPool>>;
+
+    /// For a pool that is a member of its owner; create() otherwise. The owner reads open_status()
+    /// before it serves.
     TcpConnectionPool(
         SocketAddress const& bind_addr,
         size_t max_connections,
@@ -127,6 +137,10 @@ class TcpConnectionPool
 
     TcpConnectionPool(TcpConnectionPool const&) = delete;
     auto operator=(TcpConnectionPool const&) -> TcpConnectionPool& = delete;
+
+    /// Success when the pool listens, else the error that kept the listener or the multiplexer
+    /// from coming up.
+    [[nodiscard]] auto open_status() const noexcept -> Status const& { return opened_; }
 
     /// False when the listener or multiplexer failed to come up.
     [[nodiscard]] auto valid() const noexcept -> bool;
@@ -238,11 +252,11 @@ class TcpConnectionPool
     /// hand the listener to register_listener(). Each leaves the pool
     /// invalid on failure with nothing of its own left behind - for the
     /// local one, that includes the socket file bind() created.
-    void open_local_listener(SocketAddress const& bind_addr);
-    void open_tcp_listener(SocketAddress const& bind_addr);
+    [[nodiscard]] auto open_local_listener(SocketAddress const& bind_addr) -> Status;
+    [[nodiscard]] auto open_tcp_listener(SocketAddress const& bind_addr) -> Status;
     /// Take a bound, listening descriptor and put it on the multiplexer.
-    /// False, with the descriptor closed, if the multiplexer refuses it.
-    [[nodiscard]] auto register_listener(int fd) -> bool;
+    /// The error, with the descriptor closed, if the multiplexer refuses it.
+    [[nodiscard]] auto register_listener(int fd) -> Status;
     [[nodiscard]] auto slot_ok(size_t slot) const noexcept -> bool { return (slot < slots_.size()) && slots_[slot].in_use; }
 
     TcpConnectionHandler& handler_;
@@ -255,6 +269,7 @@ class TcpConnectionPool
     std::vector<Slot> slots_;     ///< sized at construction
     std::vector<uint32_t> free_;  ///< free slot indices, sized at construction
     size_t active_{0};
+    Status opened_{};  ///< what the constructor's open gave
     int64_t last_now_ns_{0};
     /// Some slot is marked unwatched: close_unwatched() has work to do.
     bool any_unwatched_{false};

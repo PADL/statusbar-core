@@ -521,6 +521,17 @@ void abandon_local_listener(LocalListener& listener)
 
 }  // namespace
 
+auto TcpConnectionPool::create(
+    SocketAddress const& bind_addr, size_t max_connections, TcpConnectionHandler& handler, TcpServerOptions const& options)
+    -> StatusValue<std::unique_ptr<TcpConnectionPool>>
+{
+    auto pool = std::make_unique<TcpConnectionPool>(bind_addr, max_connections, handler, options);
+    if (!pool->open_status()) {
+        return forward_failure(pool->open_status());
+    }
+    return pool;
+}
+
 TcpConnectionPool::TcpConnectionPool(
     SocketAddress const& bind_addr, size_t max_connections, TcpConnectionHandler& handler, TcpServerOptions const& options)
     : handler_{handler}
@@ -533,46 +544,44 @@ TcpConnectionPool::TcpConnectionPool(
         free_.push_back(uint32_t(i - 1));  // pop_back hands out low slots first
     }
 
-    if (bind_addr.family() == AF_UNIX) {
-        open_local_listener(bind_addr);
-    } else {
-        open_tcp_listener(bind_addr);
-    }
+    opened_ = (bind_addr.family() == AF_UNIX) ? open_local_listener(bind_addr) : open_tcp_listener(bind_addr);
 }
 
-void TcpConnectionPool::open_local_listener(SocketAddress const& bind_addr)
+auto TcpConnectionPool::open_local_listener(SocketAddress const& bind_addr) -> Status
 {
     auto local = create_local_listener(bind_addr, options_);
     if (!local) {
-        return;
+        return forward_failure(local);
     }
-    if ((!mux_.valid()) || (!register_listener(local->fd.release()))) {
+    if (auto const registered = register_listener(local->fd.release()); !registered) {
         abandon_local_listener(*local);
-        return;
+        return registered;
     }
     unix_ = std::move(local->file);
+    return success();
 }
 
-void TcpConnectionPool::open_tcp_listener(SocketAddress const& bind_addr)
+auto TcpConnectionPool::open_tcp_listener(SocketAddress const& bind_addr) -> Status
 {
     auto listener = create_tcp_listener(bind_addr, options_.backlog, options_.dscp);
-    if ((!listener) || (!mux_.valid())) {
-        return;
+    if (!listener) {
+        return forward_failure(listener);
     }
-    (void)register_listener(listener->release());
+    return register_listener(listener->release());
 }
 
-auto TcpConnectionPool::register_listener(int fd) -> bool
+auto TcpConnectionPool::register_listener(int fd) -> Status
 {
     listener_ = FileDescriptor{fd};
     // fcntl() refuses these flags only for a descriptor that is not open, and this is the
     // listener the caller just made.
     (void)set_nonblocking(listener_.get());
-    if (mux_.add(listener_.get(), LISTENER_TAG, true, false)) {
-        return true;
+    // A multiplexer that did not come up refuses this too.
+    auto added = mux_.add(listener_.get(), LISTENER_TAG, true, false);
+    if (!added) {
+        listener_.close();
     }
-    listener_.close();
-    return false;
+    return added;
 }
 
 TcpConnectionPool::~TcpConnectionPool()

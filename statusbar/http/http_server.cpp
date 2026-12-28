@@ -5,6 +5,19 @@
 
 namespace statusbar::http {
 
+auto HttpServer::create(
+    net::SocketAddress const& bind_addr,
+    HttpLimits const& limits,
+    StaticManifest const* static_manifest,
+    net::TcpServerOptions const& tcp_options) -> StatusValue<std::unique_ptr<HttpServer>>
+{
+    auto server = std::make_unique<HttpServer>(bind_addr, limits, static_manifest, tcp_options);
+    if (!server->open_status()) {
+        return forward_failure(server->open_status());
+    }
+    return server;
+}
+
 HttpServer::HttpServer(
     net::SocketAddress const& bind_addr,
     HttpLimits const& limits,

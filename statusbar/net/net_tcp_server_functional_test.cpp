@@ -279,6 +279,31 @@ TEST(net_tcp_server, accept_echo_eof_lifecycle)
     EXPECT_FALSE(pool.is_open(handler.closes[0]));
 }
 
+TEST(net_tcp_server, create_makes_a_pool_that_serves_and_says_why_a_second_cannot)
+{
+    TcpConnectionPool* pool_ptr = nullptr;
+    EchoHandler handler{pool_ptr};
+    auto pool = TcpConnectionPool::create(loopback(), 4, handler);
+    EXPECT_TRUE(pool.has_value());
+    pool_ptr = pool->get();
+    EXPECT_TRUE((*pool)->open_status().has_value());
+    auto const addr = (*pool)->local_addr();
+    EXPECT_TRUE(addr.has_value());
+
+    Client c{*addr};
+    pump(**pool, 5);
+    c.send_all("hello");
+    pump(**pool, 5);
+    EXPECT_TRUE(c.recv_some() == "hello");
+
+    // The port is the first pool's: the second is refused with the bind's own error.
+    TcpConnectionPool* no_pool = nullptr;
+    EchoHandler other{no_pool};
+    auto const second = TcpConnectionPool::create(*addr, 4, other);
+    EXPECT_FALSE(second.has_value());
+    EXPECT_TRUE(second.error() == make_error_code(NetError::bind_failed));
+}
+
 TEST(net_tcp_server, capacity_reject_and_slot_reuse)
 {
     TcpConnectionPool* pool_ptr = nullptr;

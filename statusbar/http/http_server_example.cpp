@@ -21,6 +21,7 @@
 #include <memory>
 #include <optional>
 #include <print>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -59,62 +60,120 @@ class WsEcho : public http::WsEndpoint
     ExampleServer*& server_;
 };
 
+/// The command line, with --manifest, which is ours, taken out before the standard server options
+/// are read.
+struct Arguments
+{
+    std::string manifest_path;
+    std::vector<char*> rest;
+};
+
+auto split_arguments(std::span<char*> const given) -> Arguments
+{
+    Arguments arguments;
+    arguments.rest.reserve(given.size());
+    for (char* const arg : given) {
+        std::string_view const text{arg};
+        if (text.starts_with("--manifest=")) {
+            arguments.manifest_path = text.substr(11);
+        } else {
+            arguments.rest.push_back(arg);
+        }
+    }
+    return arguments;
+}
+
+/// Load the manifest at @p path into @p manifest; an empty path has none. False, having said why,
+/// when it does not load.
+auto load_manifest(std::string const& path, std::optional<http::StaticManifest>& manifest) -> bool
+{
+    if (path.empty()) {
+        return true;
+    }
+    auto loaded = http::StaticManifest::load(path);
+    if (!loaded) {
+        std::println(stderr, "Error: manifest '{}' failed to load", path);
+        return false;
+    }
+    manifest.emplace(std::move(*loaded));
+    std::println(stderr, "Serving {} static route(s) from {}", manifest->size(), path);
+    return true;
+}
+
+auto limits_for(net::ServerConfig const& sc) -> http::HttpLimits
+{
+    http::HttpLimits limits;
+    limits.max_connections = sc.max_clients;
+    return limits;
+}
+
+/// Whether @p server listens and has its WebSocket route; false, having said what is wrong, when not.
+auto is_ready(ExampleServer& server, WsEcho& ws_echo, net::ServerConfig const& sc) -> bool
+{
+    if (auto const& opened = server.open_status(); !opened) {
+        std::println(stderr, "Error: Failed to listen on {}:{}: {}", sc.bind_host, sc.port, opened.error().message());
+        return false;
+    }
+    if (!server.add_ws_route("/ws", ws_echo)) {
+        std::println(stderr, "Error: cannot register /ws");
+        return false;
+    }
+    return true;
+}
+
+/// Run @p server in a reactor until a stop signal.
+void serve(itc::StopToken& stop, std::unique_ptr<ExampleServer> server)
+{
+    if (auto local = server->local_addr()) {
+        std::println(stderr, "HTTP server listening on {}", local->to_string());
+    }
+    std::println(stderr, "GET /health -> 200; anything else -> 404. Ctrl+C to stop");
+    net::MessageReactor reactor{stop, net::monotonic_ns, 100};
+    reactor.add(std::move(server));
+    reactor.run();
+}
+
+/// Serve on @p addr, with the static routes of @p manifest when there is one.
+auto start(
+    itc::StopToken& stop,
+    net::ServerConfig const& sc,
+    net::SocketAddress const& addr,
+    std::optional<http::StaticManifest> const& manifest) -> int
+{
+    auto server = std::make_unique<ExampleServer>(addr, limits_for(sc), manifest ? &*manifest : nullptr);
+    ExampleServer* server_raw = server.get();
+    WsEcho ws_echo{server_raw};
+    if (!is_ready(*server, ws_echo, sc)) {
+        return 1;
+    }
+    serve(stop, std::move(server));
+    return 0;
+}
+
+/// Load what there is to serve, then serve it.
+auto load_and_start(
+    itc::StopToken& stop, net::ServerConfig const& sc, net::SocketAddress const& addr, std::string const& manifest_path) -> int
+{
+    std::optional<http::StaticManifest> manifest;
+    if (!load_manifest(manifest_path, manifest)) {
+        return 1;
+    }
+    return start(stop, sc, addr, manifest);
+}
+
 }  // namespace
 
 auto main(int argc, char** argv) -> int
 {
     auto& stop = itc::install_stop_signal();
-
-    // --manifest is ours; strip it before the standard server-arg parse.
-    std::string manifest_path;
-    std::vector<char*> args;
-    args.reserve(size_t(argc));
-    for (int i = 0; i < argc; ++i) {
-        std::string_view const arg{argv[i]};
-        if (arg.starts_with("--manifest=")) {
-            manifest_path = arg.substr(11);
-        } else {
-            args.push_back(argv[i]);
-        }
-    }
-    auto [config, sc] = net::ServerConfig::parse_or_exit(int(args.size()), args.data(), "Embedded HTTP server example (M1+M2)");
+    auto arguments = split_arguments({argv, size_t(argc)});
+    auto [config, sc] =
+        net::ServerConfig::parse_or_exit(int(arguments.rest.size()), arguments.rest.data(), "Embedded HTTP server example (M1+M2)");
 
     auto addr = sc.socket_address();
     if (!addr) {
         std::println(stderr, "Error: Invalid address '{}:{}'", sc.bind_host, sc.port);
         return 1;
     }
-
-    http::HttpLimits limits;
-    limits.max_connections = sc.max_clients;
-    static std::optional<http::StaticManifest> manifest;
-    if (!manifest_path.empty()) {
-        auto loaded = http::StaticManifest::load(manifest_path);
-        if (!loaded) {
-            std::println(stderr, "Error: manifest '{}' failed to load", manifest_path);
-            return 1;
-        }
-        manifest.emplace(std::move(*loaded));
-        std::println(stderr, "Serving {} static route(s) from {}", manifest->size(), manifest_path);
-    }
-    auto server = std::make_unique<ExampleServer>(*addr, limits, manifest ? &*manifest : nullptr);
-    static ExampleServer* server_raw = server.get();
-    static WsEcho ws_echo{server_raw};
-    if (!server->add_ws_route("/ws", ws_echo)) {
-        std::println(stderr, "Error: cannot register /ws");
-        return 1;
-    }
-    if (!server->valid()) {
-        std::println(stderr, "Error: Failed to listen on {}:{}", sc.bind_host, sc.port);
-        return 1;
-    }
-    if (auto local = server->local_addr()) {
-        std::println(stderr, "HTTP server listening on {}", local->to_string());
-    }
-    std::println(stderr, "GET /health -> 200; anything else -> 404. Ctrl+C to stop");
-
-    net::MessageReactor reactor{stop, net::monotonic_ns, 100};
-    reactor.add(std::move(server));
-    reactor.run();
-    return 0;
+    return load_and_start(stop, sc, *addr, arguments.manifest_path);
 }

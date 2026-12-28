@@ -13,6 +13,7 @@
 #include "statusbar/net/net_tcp_server.hpp"
 
 #include <cstdint>
+#include <memory>
 
 namespace statusbar::http {
 
@@ -21,14 +22,28 @@ class HttpServer
     , public HttpEngine
 {
   public:
+    /// Listen on @p bind_addr and make the server there: what the constructor does, with the error
+    /// of a listener that did not come up in place of a server nobody can reach.
     /// @param static_manifest Optional manifest served to GET/HEAD after
     ///        dynamic routes; borrowed — must outlive the server.
+    /// @return The server, never null, or why it cannot listen.
+    [[nodiscard]] static auto create(
+        net::SocketAddress const& bind_addr,
+        HttpLimits const& limits,
+        StaticManifest const* static_manifest = nullptr,
+        net::TcpServerOptions const& tcp_options = {}) -> StatusValue<std::unique_ptr<HttpServer>>;
+
+    /// For a server that is a member of its owner or a base of its class; create() otherwise. The
+    /// owner reads open_status() before it serves.
+    /// @param static_manifest As for create().
     HttpServer(
         net::SocketAddress const& bind_addr,
         HttpLimits const& limits,
         StaticManifest const* static_manifest = nullptr,
         net::TcpServerOptions tcp_options = {});
 
+    /// Success when the server listens, else why it does not.
+    [[nodiscard]] auto open_status() const noexcept -> Status const& { return pool_.open_status(); }
     [[nodiscard]] auto valid() const noexcept -> bool { return pool_.valid(); }
     [[nodiscard]] auto local_addr() const -> StatusValue<net::SocketAddress> { return pool_.local_addr(); }
 

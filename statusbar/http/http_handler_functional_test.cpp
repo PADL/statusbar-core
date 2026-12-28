@@ -493,6 +493,20 @@ TEST(http_handler, unbuildable_responses_become_a_fixed_500)
     }
 }
 
+TEST(http_handler, create_says_why_a_server_cannot_listen)
+{
+    HttpLimits limits;
+    limits.max_connections = 2;
+    auto const first = HttpServer::create(net::SocketAddress::ipv4_loopback(0), limits);
+    EXPECT_TRUE(first.has_value());
+    auto const addr = (*first)->local_addr();
+    EXPECT_TRUE(addr.has_value());
+
+    auto const second = HttpServer::create(*addr, limits);
+    EXPECT_FALSE(second.has_value());
+    EXPECT_TRUE(second.error() == make_error_code(net::NetError::bind_failed));
+}
+
 TEST(http_handler, extra_header_space_and_body_chunk_come_from_limits)
 {
     HttpLimits limits;

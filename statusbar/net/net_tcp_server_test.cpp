@@ -212,6 +212,29 @@ TEST(net_tcp_server_local, a_value_that_is_not_a_mode_is_refused_before_the_path
     EXPECT_EQ(path.staging_leftovers(), 0);
 }
 
+TEST(net_tcp_server_local, create_gives_the_reason_a_pool_cannot_listen)
+{
+    LocalPath const path{"create"};
+    TcpConnectionPool* no_pool = nullptr;
+    EchoHandler handler{no_pool};
+    TcpServerOptions options;
+    options.unix_mode = 010000;  // one bit above the mode bits
+
+    auto const bad_mode = TcpConnectionPool::create(path.addr(), 2, handler, options);
+    EXPECT_FALSE(bad_mode.has_value());
+    EXPECT_TRUE(bad_mode.error() == make_error_code(NetError::invalid_argument));
+
+    // Something that is not a socket at the path is another reason, and open_status() has the same one.
+    EXPECT_EQ(::mkdir(path.str().c_str(), 0700), 0);
+    auto const taken = TcpConnectionPool::create(path.addr(), 2, handler);
+    EXPECT_FALSE(taken.has_value());
+    EXPECT_TRUE(taken.error() == make_error_code(NetError::bind_failed));
+    TcpConnectionPool const pool{path.addr(), 2, handler};
+    EXPECT_FALSE(pool.valid());
+    EXPECT_TRUE(pool.open_status() == Status{failure(NetError::bind_failed)});
+    EXPECT_EQ(::rmdir(path.str().c_str()), 0);
+}
+
 TEST(net_tcp_server_local, a_path_whose_directory_is_too_long_to_stage_in_is_refused_and_nothing_is_left)
 {
     // A directory name that leaves the socket path two bytes inside
