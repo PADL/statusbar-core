@@ -14,11 +14,15 @@
 /// moving them off the producer).
 
 #include "statusbar/logging/logging.hpp"
+#include "statusbar/status/status.hpp"
 
+#include <cerrno>
 #include <cstdio>
 #include <format>
+#include <memory>
 #include <string>
 #include <string_view>
+#include <system_error>
 
 #if __has_include(<syslog.h>)
 #    include <syslog.h>
@@ -77,10 +81,24 @@ class StderrSink final : public LogSink
 class FileSink final : public LogSink
 {
   public:
-    /// Opens @p path for append. is_open() reports failure (the sink then
-    /// swallows writes rather than crashing the consumer).
+    /// Opens @p path for append: what the constructor does, with the error
+    /// of a file that did not open in place of a sink that writes nowhere.
+    /// @return The sink, never null, or why @p path cannot be opened.
+    [[nodiscard]] static auto create(char const* path) -> StatusValue<std::unique_ptr<FileSink>>
+    {
+        auto sink = std::make_unique<FileSink>(path);
+        if (auto const opened = sink->open_status(); !opened) {
+            return forward_failure(opened);
+        }
+        return sink;
+    }
+
+    /// For a sink that is a member of its owner; create() otherwise. The
+    /// owner reads open_status(): a sink whose file did not open swallows
+    /// writes rather than crashing the consumer.
     explicit FileSink(char const* path) noexcept
         : file_{std::fopen(path, "ae")}
+        , open_errno_{(file_ == nullptr) ? errno : 0}
     {}
 
     ~FileSink() override
@@ -91,6 +109,13 @@ class FileSink final : public LogSink
     }
 
     [[nodiscard]] auto is_open() const noexcept -> bool { return file_ != nullptr; }
+
+    /// Success when the file is open, else the error that kept it from
+    /// opening.
+    [[nodiscard]] auto open_status() const noexcept -> Status
+    {
+        return is_open() ? success() : failure(std::error_code{open_errno_, std::system_category()});
+    }
 
     void write(LogLevel /*level*/, std::string_view const line) override
     {
@@ -108,6 +133,7 @@ class FileSink final : public LogSink
 
   private:
     std::FILE* file_;
+    int open_errno_;
 };
 
 #ifdef STATUSBAR_LOGGING_HAS_SYSLOG

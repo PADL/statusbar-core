@@ -14,13 +14,17 @@
 #include "statusbar/logging/logging_collector.hpp"
 #include "statusbar/logging/logging_sink.hpp"
 #include "statusbar/test/test.hpp"
+#include "statusbar/test/test_temp_dir.hpp"
 
 #include <unistd.h>
 
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
+#include <iterator>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -282,6 +286,36 @@ TEST(logging, file_sink_writes_lines)
     (void)std::fclose(f);
     (void)std::remove(path);
     EXPECT_EQ(std::string{buf}, "hello sink\n");
+}
+
+TEST(logging, a_file_sink_that_cannot_open_says_why)
+{
+    test::TempDir const scratch{"logging-test"};
+    auto const path = (scratch.path() / "no-such-directory" / "log").string();
+    auto const made = FileSink::create(path.c_str());
+    EXPECT_TRUE((!made) && (made.error() == std::errc::no_such_file_or_directory));
+
+    FileSink sink{path.c_str()};
+    EXPECT_FALSE(sink.is_open());
+    EXPECT_TRUE((!sink.open_status()) && (sink.open_status().error() == std::errc::no_such_file_or_directory));
+    sink.write(LogLevel::Status, "nowhere\n");
+    sink.flush();
+}
+
+TEST(logging, a_file_sink_that_create_made_appends)
+{
+    test::TempDir const scratch{"logging-test"};
+    auto const path = (scratch.path() / "log").string();
+    for (std::string_view const line : {"one\n", "two\n"}) {
+        auto const made = FileSink::create(path.c_str());
+        EXPECT_TRUE(made.has_value() && (*made)->open_status().has_value());
+        if (made) {
+            (*made)->write(LogLevel::Status, line);
+        }
+    }
+    std::ifstream file{path};
+    std::string const text{std::istreambuf_iterator<char>{file}, {}};
+    EXPECT_EQ(text, "one\ntwo\n");
 }
 
 TEST(logging, spsc_threaded_smoke)
