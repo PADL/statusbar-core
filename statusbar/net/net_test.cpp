@@ -9,6 +9,7 @@
 #include "statusbar/itc/itc_stop_token.hpp"
 #include "statusbar/net/net_ring_buffer_base.hpp"
 #include "statusbar/net/net_ring_queue_base.hpp"
+#include "statusbar/net/net_timed_pollable.hpp"
 #include "statusbar/test/test.hpp"
 
 #include <fcntl.h>
@@ -28,6 +29,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <type_traits>
 #include <vector>
 
 #include <net/if.h>
@@ -2142,6 +2144,77 @@ TEST(net_raw_eth_pollable, send_avtp_with_invalid_context)
     auto result = pollable.send_avtp(dest, payload);
     // Should fail since context is not open
     EXPECT_FALSE(result.has_value());
+}
+
+//
+// TimedPollable Tests
+//
+
+// The reactor's time is a type of its own: made from a count or another clock's time only by name.
+static_assert(!std::is_convertible_v<int64_t, ReactorClock::time_point>);
+static_assert(!std::is_constructible_v<ReactorClock::time_point, realtime::MonotonicRawClock::time_point>);
+static_assert(!std::is_constructible_v<ReactorClock::time_point, realtime::UtcClock::time_point>);
+
+namespace {
+
+/// Notes the time each typed call was told. Its fd is one that is always writable.
+class TimedPort final : public TimedPollable
+{
+  public:
+    struct Seen
+    {
+        std::vector<ReactorClock::time_point> ready;
+        std::vector<ReactorClock::time_point> writable;
+        std::vector<ReactorClock::time_point> ticks;
+    };
+
+    TimedPort(Seen& seen, int fd, short events)
+        : seen_{seen}
+        , fd_{fd}
+        , events_{events}
+    {}
+
+    [[nodiscard]] auto fd() const noexcept -> int override { return fd_; }
+    [[nodiscard]] auto poll_events() const noexcept -> short override { return events_; }
+    void on_ready_at(ReactorClock::time_point const now) override { seen_.ready.push_back(now); }
+    void on_writable_at(ReactorClock::time_point const now) override { seen_.writable.push_back(now); }
+    void tick_at(ReactorClock::time_point const now) override { seen_.ticks.push_back(now); }
+    [[nodiscard]] auto finished() const noexcept -> bool override { return false; }
+
+  private:
+    Seen& seen_;  // NOLINT(cppcoreguidelines-avoid-const-or-ref-data-members)
+    int fd_;
+    short events_;
+};
+
+}  // namespace
+
+TEST(timed_pollable, a_reactor_tells_each_typed_call_its_cycles_time)
+{
+    std::array<int, 2> ends{-1, -1};
+    EXPECT_EQ(::pipe(ends.data()), 0);
+    FileDescriptor const reading{ends[0]};
+    FileDescriptor const writing{ends[1]};
+    EXPECT_EQ(::write(writing.get(), "x", 1), ssize_t{1});  // stays unread, so the pipe is readable each cycle
+
+    int64_t now_ns = 1'000;
+    itc::StopToken stop;
+    MessageReactor reactor{stop, [&now_ns] { return now_ns; }, 0};
+    TimedPort::Seen reader;
+    TimedPort::Seen writer;
+    reactor.add(std::make_unique<TimedPort>(reader, reading.get(), short{POLLIN}));
+    reactor.add(std::make_unique<TimedPort>(writer, writing.get(), short{POLLOUT}));
+    EXPECT_TRUE(reactor.poll_once(0));
+    now_ns = 3'500;
+    EXPECT_TRUE(reactor.poll_once(0));
+
+    std::vector const cycles{ReactorClock::from_ns(1'000), ReactorClock::from_ns(3'500)};
+    EXPECT_TRUE(reader.ready == cycles);
+    EXPECT_TRUE(reader.writable.empty());
+    EXPECT_TRUE(reader.ticks == cycles);
+    EXPECT_TRUE(writer.ready.empty());
+    EXPECT_TRUE(writer.writable == cycles);
+    EXPECT_TRUE(writer.ticks == cycles);
 }
 
 TEST_MAIN(statusbar_net, net_test)
