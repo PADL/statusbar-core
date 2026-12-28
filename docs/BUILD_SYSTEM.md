@@ -21,6 +21,7 @@ The `cmake/` directory holds:
 | `sanitizers.cmake`, `coverage.cmake`, `fuzzing.cmake`, `clang_tidy.cmake` | Analysis options and their custom targets. |
 | `platform_choices.cmake` | Which source file each platform-dependent capability compiles; see [PLATFORM_CHOICES.md](PLATFORM_CHOICES.md). |
 | `logging.cmake` | `STATUSBAR_LOGGING`, logging compiled in or out. |
+| `libcxx_format_overlay.cmake` | The patched libc++ header for `std::format_to`; see "libc++ 20 to 22" below. |
 | `embed_file.cmake` | Script mode: write a file's bytes as a C++ source. |
 | `statusbar-coreConfig.cmake.in` | This package's `find_package` template. |
 | `coverage-*.sh`, `run-clang-tidy*.sh`, `fuzz-*.sh`, `sm-docs-render.sh` | The scripts behind the custom targets. |
@@ -166,8 +167,10 @@ libxdp on Linux).
 **libc++ 20 to 22 are patched in the build tree.** From LLVM 20 (21 and 22 too), `std::format_to`
 into a `back_insert_iterator` of a string, vector or deque overflows a 256-code-unit stack buffer
 when an argument or fill whose length is a multiple of 256 is followed by more output
-(llvm-project issue 154670; fixed upstream by PR 226791, not in 20.x). `toolchain-clang.cmake`
-asks the compiler which `__format/buffer.h` it uses (LLVM_PATH's, the sysroot's when cross, or
+(llvm-project issue 154670; fixed upstream by PR 226791, not in 20.x).
+`toolchain-clang.cmake` calls `libcxx_format_overlay.cmake` for the builds it configures, and
+`module.cmake` calls it for a clang build under another toolchain file, or none. It asks the
+compiler which `__format/buffer.h` it uses (LLVM_PATH's, the sysroot's when cross, or
 on macOS the SDK's, from `CMAKE_OSX_SYSROOT` or `xcrun --show-sdk-path`),
 and for a libc++ 20.x to 22.x without the fix copies it to `<build>/libcxx-overlay/include`,
 applies `cmake/patches/libcxx-20-format-buffer.patch` there and puts that directory first with

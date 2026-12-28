@@ -58,6 +58,19 @@ if(NOT COMMAND statusbar_register_fuzz_targets)
   include(${STATUSBAR_CMAKE_DIR}/coverage.cmake)
   include(${STATUSBAR_CMAKE_DIR}/fuzzing.cmake)
   include(${STATUSBAR_CMAKE_DIR}/clang_tidy.cmake)
+
+  # The patched libc++ header toolchain-clang.cmake puts on the include path,
+  # for a clang build that toolchain did not configure: the overflow it mends is
+  # in the library, whoever picked the compiler.
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT STATUSBAR_TOOLCHAIN_LOADED)
+    include(${STATUSBAR_CMAKE_DIR}/libcxx_format_overlay.cmake)
+    separate_arguments(_statusbar_cxx_flags NATIVE_COMMAND "${CMAKE_CXX_FLAGS}")
+    statusbar_libcxx_format_overlay(_statusbar_format_overlay
+                                    ${_statusbar_cxx_flags})
+    if(_statusbar_format_overlay)
+      add_compile_options("SHELL:-isystem \"${_statusbar_format_overlay}\"")
+    endif()
+  endif()
 endif()
 
 # The platform choices: which source file each platform-dependent capability

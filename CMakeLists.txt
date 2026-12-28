@@ -59,6 +59,7 @@ if(NOT STATUSBAR_AGGREGATE_BUILD)
       cmake/build_switches.cmake
       cmake/platform_choices.cmake
       cmake/logging.cmake
+      cmake/libcxx_format_overlay.cmake
       cmake/sanitizers.cmake
       cmake/coverage.cmake
       cmake/fuzzing.cmake
@@ -84,7 +85,7 @@ if(NOT STATUSBAR_AGGREGATE_BUILD)
     PROGRAMS ${_statusbar_cmake_scripts}
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/statusbar-core
     COMPONENT devel)
-  # The libc++ format_to patch toolchain-clang.cmake applies, beside it.
+  # The libc++ format_to patch libcxx_format_overlay.cmake applies, beside it.
   install(
     FILES cmake/patches/libcxx-20-format-buffer.patch
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/statusbar-core/patches
