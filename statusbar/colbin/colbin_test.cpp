@@ -390,19 +390,21 @@ TEST(colbin_writer_reader, a_capacity_that_cannot_be_rounded_up_to_a_page_is_ref
 {
     statusbar::test::TempDir const scratch{"colbin-test"};
     auto const cols = sample_schema();
-    constexpr uint64_t HUGE = std::numeric_limits<uint64_t>::max() - 10;
+    constexpr uint64_t UNROUNDABLE = std::numeric_limits<uint64_t>::max() - 10;
 
-    auto const no_cap = cb::Writer::create(scratch.path() / "a.colbin", cols, cb::WriterConfig{.max_capacity_bytes = HUGE});
+    auto const no_cap = cb::Writer::create(scratch.path() / "a.colbin", cols, cb::WriterConfig{.max_capacity_bytes = UNROUNDABLE});
     EXPECT_FALSE(no_cap.has_value());
     EXPECT_TRUE(no_cap.error() == make_error_code(cb::ColbinError::capacity_exceeded));
 
     auto const no_first = cb::Writer::create(
-        scratch.path() / "b.colbin", cols, cb::WriterConfig{.initial_capacity_bytes = HUGE, .max_capacity_bytes = HUGE});
+        scratch.path() / "b.colbin",
+        cols,
+        cb::WriterConfig{.initial_capacity_bytes = UNROUNDABLE, .max_capacity_bytes = UNROUNDABLE});
     EXPECT_FALSE(no_first.has_value());
     EXPECT_TRUE(no_first.error() == make_error_code(cb::ColbinError::capacity_exceeded));
 
-    auto const no_prealloc =
-        cb::Writer::create(scratch.path() / "c.colbin", cols, cb::WriterConfig{.max_capacity_bytes = HUGE, .preallocate = true});
+    auto const no_prealloc = cb::Writer::create(
+        scratch.path() / "c.colbin", cols, cb::WriterConfig{.max_capacity_bytes = UNROUNDABLE, .preallocate = true});
     EXPECT_FALSE(no_prealloc.has_value());
     EXPECT_TRUE(no_prealloc.error() == make_error_code(cb::ColbinError::capacity_exceeded));
 }
