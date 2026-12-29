@@ -57,6 +57,7 @@ endfunction()
 # Module subdirectories — dependency order.
 add_subdirectory(status)
 add_subdirectory(safe_arith)
+add_subdirectory(timeline)
 add_subdirectory(text)
 add_subdirectory(params)
 add_subdirectory(checksum)

@@ -11,20 +11,16 @@
 /// and is added to the same reactor beside ports that take the count.
 
 #include "statusbar/net/net_message_reactor.hpp"
-#include "statusbar/realtime/realtime_clock.hpp"
+#include "statusbar/timeline/timeline.hpp"
 
 #include <cstdint>
 
 namespace statusbar::net {
 
-/// Tag type for the clock a MessageReactor was constructed with.
-struct ReactorClockTag
-{};
-
 /// The clock a MessageReactor was constructed with, whichever that is: a monotonic clock in most
 /// programs, the time since the program started or a capture's timestamps in others. Its time
 /// points compare with and subtract from each other and no other clock's.
-using ReactorClock = realtime::Clock<ReactorClockTag>;
+using ReactorClock = timeline::ToldClock;
 
 /// A port that takes the reactor's time as a time point: Pollable's three timed calls, each with a
 /// typed twin to override in its place. The twins have names of their own, so that overriding one

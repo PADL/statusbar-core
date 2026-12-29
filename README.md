@@ -89,6 +89,7 @@ STATUSBAR_SKIP_FUNCTIONAL_TESTS=1 ./local-build.sh
 | `stats` | Descriptive statistics and histograms | [STATS_MODULE.md](docs/STATS_MODULE.md) |
 | `status` | `Status` / `StatusValue`, asserts, the exception boundary | [STATUS_MODULE.md](docs/STATUS_MODULE.md) |
 | `test` | The unit-test framework | [TEST_MODULE.md](docs/TEST_MODULE.md) |
+| `timeline` | The time a program's logic is told, as a clock type | [TIMELINE_MODULE.md](docs/TIMELINE_MODULE.md) |
 | `toml` | TOML v1.0 parser | [TOML_MODULE.md](docs/TOML_MODULE.md) |
 | `tsn` | TSN identifiers (`ClockIdentity`, `StreamId`) | [TSN_MODULE.md](docs/TSN_MODULE.md) |
 | `tui` | Terminal raw mode, ANSI escapes, key reads | [TUI_MODULE.md](docs/TUI_MODULE.md) |
