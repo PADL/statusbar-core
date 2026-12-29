@@ -142,7 +142,7 @@ static_assert(alignof(IPv4Address) == 1, "IPv4Address must have 1-byte alignment
 /// character once.
 /// @param text The text to parse
 [[nodiscard]] constexpr auto parse_ipv4(std::string_view const text) noexcept -> std::optional<IPv4Address>
-{  // NOLINT(statusbar-block-statements) a long block that waits for a split
+{  // NOLINT(statusbar-block-statements) one pass: g++ miscompiles it split, see above
     std::array<uint8_t, IPv4Address::LENGTH> octets{};
     size_t index = 0;   // which octet is being read
     size_t digits = 0;  // digits seen so far in this one
