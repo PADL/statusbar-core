@@ -409,11 +409,12 @@ missing.
 inside each `{ ... }` block and reports a block with more than
 `MaxStatements` (default 4). A nested block counts as one statement of
 its parent, so the measure is how much happens at one level;
-`readability-function-size` already bounds a function's total size. The
-diagnostic sits on the opening brace. Three things are exempt: a
-`switch` body (one block holding every case), a compiler-written member
-body (an implicit or defaulted function), and `*_test.cpp` /
-`*_fuzzer.cpp`, which are lists of cases.
+`readability-function-size` already bounds a function's total size. A
+`using` of any kind and a `static_assert` are not counted, since they do
+nothing when the block runs. The diagnostic sits on the opening brace.
+Three things are exempt: a `switch` body (one block holding every case),
+a compiler-written member body (an implicit or defaulted function), and
+`*_test.cpp` / `*_fuzzer.cpp`, which are lists of cases.
 
 `check-block-statements.sh`, at core's root, is the gate. It fails only
 on a flagged block whose lines the change touches, so the rule can apply

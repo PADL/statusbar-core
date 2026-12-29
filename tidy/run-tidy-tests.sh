@@ -76,6 +76,13 @@ findings_max3() {
 }
 expect "MaxStatements is honoured" "3" "$(findings_max3)"
 
+# A using of any kind and a static_assert are not counted: every_kind() at 13
+# holds four statements beside five of them and stays silent. still_long() at
+# 27 is over without its using, and other_declarations() at 38 holds only
+# declarations and statements that count.
+expect "a using and a static_assert are not counted" "27 38" \
+    "$(findings "$DIR/tests/block_statements_declarations_fixture.cc")"
+
 # The gate itself, in files mode, over a compile database of one entry: the
 # header fixture reaches clang-tidy through the gate's one-line translation
 # unit, and its block at line 15 must come back -- which it only does

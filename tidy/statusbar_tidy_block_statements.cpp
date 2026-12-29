@@ -15,6 +15,9 @@
 /// check-block-statements.sh gate -- knows the block's whole extent and can
 /// match a change against the lines inside it, not only the brace.
 ///
+/// A `using` of any kind and a `static_assert` are not counted: they do
+/// nothing when the block runs, and a short name should not cost a statement.
+///
 /// Three exemptions, each of which was a false positive before it was one:
 ///
 ///  - a `switch` body is a single block holding every case, so bounding it
@@ -51,11 +54,15 @@
 #endif
 
 #include <clang/AST/ASTContext.h>
+#include <clang/AST/Decl.h>
+#include <clang/AST/DeclCXX.h>
 #include <clang/AST/Stmt.h>
 #include <clang/ASTMatchers/ASTMatchFinder.h>
 #include <clang/ASTMatchers/ASTMatchers.h>
 #include <clang/Basic/SourceManager.h>
+#include <llvm/ADT/STLExtras.h>
 #include <llvm/ADT/StringRef.h>
+#include <llvm/Support/Casting.h>
 
 namespace statusbar::tidy {
 
@@ -67,6 +74,27 @@ using namespace clang::ast_matchers;
 auto is_exempt_file(llvm::StringRef path) -> bool
 {
     return path.ends_with("_test.cpp") || path.ends_with("_fuzzer.cpp");
+}
+
+/// A declaration that does nothing when its block runs.
+auto is_compile_time_only(clang::Decl const* declaration) -> bool
+{
+    bool const is_using =
+        llvm::isa<clang::TypeAliasDecl, clang::UsingDirectiveDecl, clang::UsingDecl, clang::UsingEnumDecl>(declaration);
+    return is_using || llvm::isa<clang::StaticAssertDecl>(declaration);
+}
+
+/// Whether @p statement counts towards the limit.
+auto is_counted(clang::Stmt const* statement) -> bool
+{
+    auto const* declarations = llvm::dyn_cast<clang::DeclStmt>(statement);
+    return (declarations == nullptr) || (!llvm::all_of(declarations->decls(), is_compile_time_only));
+}
+
+/// The statements of @p block that count, its direct children only.
+auto counted_statements(clang::CompoundStmt const& block) -> unsigned
+{
+    return static_cast<unsigned>(llvm::count_if(block.body(), is_counted));
 }
 
 }  // namespace
@@ -101,7 +129,7 @@ class BlockStatementsCheck : public clang::tidy::ClangTidyCheck
             return;
         }
         diag(block->getLBracLoc(), "block contains %0 statements; at most %1 belong at one level")
-            << static_cast<unsigned>(block->size()) << max_statements_;
+            << counted_statements(*block) << max_statements_;
         diag(block->getRBracLoc(), "the block ends here", clang::DiagnosticIDs::Note);
     }
 
@@ -118,7 +146,7 @@ class BlockStatementsCheck : public clang::tidy::ClangTidyCheck
         if (is_exempt_file(result.SourceManager->getFilename(brace))) {
             return false;
         }
-        return block.size() > max_statements_;
+        return counted_statements(block) > max_statements_;
     }
 
     static constexpr unsigned default_max_statements = 4;
