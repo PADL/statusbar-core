@@ -319,4 +319,87 @@ TEST(realtime_timer_stop, a_timer_an_hour_from_its_first_wake_stops)
     EXPECT_EQ(wakes.load(), 0);
 }
 
+namespace {
+
+/// A 1 ms call that recovers from a stall of ten.
+auto one_millisecond(BlownAction const blown) -> CheckedContract
+{
+    using namespace std::chrono_literals;
+    return check_contract(
+               {.period = 1ms,
+                .deadline = 1ms,
+                .budget = 100us,
+                .late = CatchUp{.longest_stall = 10ms, .longest_hold = 10ms},
+                .blown = blown},
+               {.earliest = 0ns, .latest = 0ns})
+        .value();
+}
+
+}  // namespace
+
+TEST(contract_timer, every_cycle_is_called_or_told_as_missed)
+{
+    TimerConfig config;
+    config.cpu = -1;
+    std::atomic<int> calls{0};
+    std::atomic<int> gaps{0};
+    int64_t expected = 0;
+    PlainTimer timer(
+        config,
+        one_millisecond(BlownAction::tell_application),
+        {.call =
+             [&](TimerEvent<MonotonicRawClock> const& event, AtomicWakeStats::Snapshot const&) {
+                 int const n = calls.load();
+                 if ((n > 0) && (event.wake_count != (expected + event.skipped_counts))) {
+                     ++gaps;
+                 }
+                 expected = event.wake_count + 1;
+                 if (n == 3) {
+                     std::this_thread::sleep_for(std::chrono::milliseconds(4));
+                 }
+                 calls.store(n + 1);
+                 calls.notify_all();
+             },
+         .blown = [](ContractBlown<MonotonicRawClock> const&) {}});
+    timer.start();
+    // Wait for twenty calls, however long they take: how late the host is does not matter here.
+    for (int n = calls.load(); n < 20; n = calls.load()) {
+        calls.wait(n);
+    }
+    timer.stop();
+    EXPECT_EQ(gaps.load(), 0);
+    // The fourth call overran three deadlines at least, and what was due after it was caught up.
+    EXPECT_TRUE(timer.late_record().catch_up_calls >= 1U);
+    EXPECT_TRUE(timer.late_record().over_budget >= 1U);
+}
+
+TEST(contract_timer, a_tripwire_tells_the_application_and_stops_the_timer)
+{
+    TimerConfig config;
+    config.cpu = -1;
+    std::atomic<int> blown{0};
+    std::atomic<int64_t> missed{0};
+    PlainTimer timer(
+        config,
+        one_millisecond(BlownAction::tripwire),
+        {.call = [](TimerEvent<MonotonicRawClock> const&,
+                    AtomicWakeStats::Snapshot const&) { std::this_thread::sleep_for(std::chrono::milliseconds(2)); },
+         .blown =
+             [&](ContractBlown<MonotonicRawClock> const& what) {
+                 missed.store(what.missed);
+                 ++blown;
+                 blown.notify_all();
+             }});
+    timer.start();
+    blown.wait(0);
+    // The thread leaves by itself: were it still going, more would be told before this returned.
+    while (timer.is_running()) {
+        std::this_thread::yield();
+    }
+    timer.stop();
+    EXPECT_EQ(blown.load(), 1);
+    EXPECT_TRUE(missed.load() >= 1);
+    EXPECT_EQ(timer.late_record().blown, 1U);
+}
+
 TEST_MAIN(statusbar_realtime, realtime_functional_test)

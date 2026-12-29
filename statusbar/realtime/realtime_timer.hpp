@@ -3,18 +3,24 @@
 // Copyright 2026 Jeff Koftinoff <jeff.koftinoff@statusbar.com>
 // SPDX-License-Identifier: MIT
 
+#include "statusbar/itc/itc_seqlock_value.hpp"
 #include "statusbar/realtime/realtime_clock.hpp"
 #include "statusbar/realtime/realtime_clock_line.hpp"
+#include "statusbar/realtime/realtime_contract_schedule.hpp"
+#include "statusbar/realtime/realtime_late_decider.hpp"
 #include "statusbar/realtime/realtime_timer_base.hpp"
 #include "statusbar/realtime/realtime_timer_config.hpp"
 #include "statusbar/realtime/realtime_timer_event.hpp"
 #include "statusbar/realtime/realtime_timer_schedule.hpp"
+#include "statusbar/realtime/realtime_timing_contract.hpp"
 #include "statusbar/realtime/realtime_tripwire.hpp"
 #include "statusbar/stats/stats.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <iterator>
+#include <optional>
 #include <print>
 #include <stdexcept>
 #include <string>
@@ -44,6 +50,10 @@ namespace statusbar::realtime {
 /// timeline claims a bound; the grid is then laid again on it and the event's
 /// scheduled.epoch changes. stop() returns within WAIT_SLICE of being called whatever the period; a stop
 /// asked for more than a slice before a wake leaves without that wake's callback.
+///
+/// A timer constructed with a CheckedContract keeps its terms: a late call is caught up with or
+/// dropped as the contract says, and a blown contract is told to the application. One constructed
+/// without runs a late cycle once and drops the periods that passed meanwhile.
 ///
 /// @tparam ClockAdapterT The clock the timer is laid on (TimerClockType): a clock adapter
 ///         (e.g., MonotonicRawClockAdapter, ClockAdapter<GptpClock<0>, PtpTimeBridge>), or a
@@ -77,6 +87,22 @@ class Timer : public TimerBase
         , callback_{std::move(callback)}
     {}
 
+    /// Construct a realtime timer that keeps @p contract.
+    /// @param config Timer configuration. The contract's period takes the place of period_ns, and
+    ///               a compensation that would wake before the contract's early limit is cut to it.
+    /// @param contract The terms, accepted by check_contract()
+    /// @param calls The functions to call for each cycle and when the contract is blown
+    /// @param adapter Clock adapter, as for the constructor above
+    Timer(
+        TimerConfig const& config,
+        CheckedContract const& contract,
+        ContractCalls<clock_type> calls,
+        ClockAdapterT adapter = ClockAdapterT{})
+        : Timer{under_contract(config, contract), std::move(calls.call.value), std::move(adapter)}
+    {
+        kept_.emplace(LateDecider{contract}, std::move(calls.blown.value));
+    }
+
     ~Timer() noexcept override { stop(); }
 
     Timer(Timer const&) = delete;
@@ -87,6 +113,10 @@ class Timer : public TimerBase
     /// The schedule this timer's thread is working through. The thread
     /// writes it; read it from another thread only while the timer is stopped.
     [[nodiscard]] auto schedule() const noexcept -> TimerSchedule<ClockAdapterT> const& { return schedule_; }
+
+    /// What this timer has been through under its contract, as of its last wait. Any thread may
+    /// ask. All zero for a timer without one, whose stats() say how its wakes went.
+    [[nodiscard]] auto late_record() const noexcept -> LateRecord { return late_record_.load(); }
 
   protected:
     /// Block until the adapter's clock is ready (for clocks like gPTP that
@@ -110,7 +140,8 @@ class Timer : public TimerBase
     /// stats update for this tick and is caught in TimerBase::start()'s
     /// thread lambda, which lets the thread exit while the tripwire machinery
     /// drives shutdown from the monitor/main threads.
-    auto invoke_callback(WaitResult const& wait) -> void
+    /// @return how long the callback took
+    auto invoke_callback(WaitResult const& wait) -> Nanoseconds
     {
         Nanoseconds callback_duration{0};
         if (callback_) {
@@ -120,6 +151,7 @@ class Timer : public TimerBase
             callback_duration = read_monotonic_raw() - event.wake_raw;
         }
         stats_.update_with_duration(wait.error.count(), callback_duration.count(), wait.skipped_counts);
+        return callback_duration;
     }
 
     /// The loop. A deadline further off than WAIT_SLICE is waited for in
@@ -133,8 +165,7 @@ class Timer : public TimerBase
         schedule_.begin(start_time());
         while (should_run()) {
             if (auto const wait = wait_slice(schedule_.deadline().raw_deadline)) {
-                invoke_callback(*wait);
-                schedule_.advance(*wait);
+                serve(*wait);
             } else {
                 (void)schedule_.follow_timeline(read_monotonic_raw());
             }
@@ -142,6 +173,59 @@ class Timer : public TimerBase
     }
 
   private:
+    /// What a timer with a contract holds beside one without.
+    struct Kept
+    {
+        LateDecider decider;
+        BlownCallback<clock_type> blown;
+    };
+
+    /// The timer's thread, as serve_due() sees it.
+    struct Port
+    {
+        Timer& timer;
+
+        auto call(WaitResult const& wait) -> Nanoseconds { return timer.invoke_callback(wait); }
+        [[nodiscard]] auto raw_now() const -> MonotonicRawClock::time_point { return read_monotonic_raw(); }
+        [[nodiscard]] auto keep_going() const -> bool { return timer.should_run(); }
+    };
+
+    [[nodiscard]] static auto under_contract(TimerConfig config, CheckedContract const& contract) noexcept -> TimerConfig
+    {
+        config.period_ns = contract.period().count();
+        config.compensation_ns = std::max(config.compensation_ns, -contract.early().count());
+        return config;
+    }
+
+    /// Do what the wake that ended as @p wait is for, and move the schedule on.
+    auto serve(WaitResult const& wait) -> void
+    {
+        if (!kept_) {
+            invoke_callback(wait);
+            schedule_.advance(wait);
+            return;
+        }
+        Port port{*this};
+        auto const decision = serve_due(schedule_, kept_->decider, wait.error, port);
+        late_record_.store(kept_->decider.record());
+        if (decision.action == LateAction::blown) {
+            tell_blown(decision.missed);
+        }
+    }
+
+    /// The contract was blown and the schedule moved on past the @p missed cycles.
+    auto tell_blown(int64_t const missed) -> void
+    {
+        if (kept_->blown) {
+            auto const next = schedule_.event(WaitResult{});
+            kept_->blown(
+                {.missed = missed, .next_cycle = next.wake_count, .next = next.scheduled, .record = kept_->decider.record()});
+        }
+        if (kept_->decider.contract().blown_action() == BlownAction::tripwire) {
+            set_running(false);
+        }
+    }
+
     /// The time on the timer's clock as its loop starts. An adapter is
     /// asked for it; a line clock has no now(), so the RAW clock is read
     /// here, in the timer's own loop, and converted.
@@ -156,6 +240,8 @@ class Timer : public TimerBase
 
     TimerSchedule<ClockAdapterT> schedule_;
     callback_type callback_;
+    std::optional<Kept> kept_{};  ///< empty for a timer without a contract
+    itc::SeqlockValue<LateRecord> late_record_{};
 };
 
 /// Print timer statistics report to stdout

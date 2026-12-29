@@ -57,8 +57,8 @@ using LatePolicy = std::variant<SkipLate, CatchUp>;
 /// What a blown contract leads to.
 enum class BlownAction : uint8_t
 {
-    tripwire,          ///< keep the evidence and stop
-    tell_application,  ///< tell the application how many cycles were missed, and go on
+    tripwire,          ///< tell the application, and stop the timer
+    tell_application,  ///< tell the application, and go on at the next cycle ahead
 };
 
 /// The terms of a periodic call. The late policy and the blown action have no default.

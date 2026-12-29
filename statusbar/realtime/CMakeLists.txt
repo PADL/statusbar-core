@@ -41,6 +41,7 @@ statusbar_add_module(
   realtime_retiring_forms_test.cpp
   realtime_scaled_rate_test.cpp
   realtime_stats_test.cpp
+  realtime_contract_schedule_test.cpp
   realtime_timer_test.cpp
   realtime_timing_contract_test.cpp
   realtime_tripwire_test.cpp
