@@ -25,6 +25,7 @@ statusbar_add_module(
   statusbar-stats
   statusbar-itc
   statusbar-logging
+  statusbar-params
   statusbar-safe_arith
   statusbar-status
   TESTS
@@ -41,6 +42,7 @@ statusbar_add_module(
   realtime_scaled_rate_test.cpp
   realtime_stats_test.cpp
   realtime_timer_test.cpp
+  realtime_timing_contract_test.cpp
   realtime_tripwire_test.cpp
   realtime_clock_quality_tracker_test.cpp
   FUNCTIONAL_TESTS
