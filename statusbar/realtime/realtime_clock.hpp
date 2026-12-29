@@ -163,11 +163,10 @@ using UtcClock = Clock<UtcClockTag>;
 /// UTC as a constant (TAI_MINUS_UTC).
 using TaiClock = Clock<TaiClockTag>;
 
-/// TAI - UTC, in force since 2017-01-01, and taken as fixed. No further
-/// leap second is expected: the General Conference on Weights and Measures
-/// resolved in 2022 to stop inserting them, from 2035 at the latest. Should
-/// one still be applied before then, this constant changes and everything
-/// is built again.
+/// TAI - UTC, in force since 2017-01-01, and fixed. Leap seconds have been
+/// ended: by Resolution 5 of the 28th General Conference on Weights and
+/// Measures (2026) UTC is continuous from 2027-05-20, and none is due
+/// before then.
 inline constexpr Nanoseconds TAI_MINUS_UTC{37'000'000'000LL};
 
 /// The TAI instant of a UTC one (exact: a constant offset)
