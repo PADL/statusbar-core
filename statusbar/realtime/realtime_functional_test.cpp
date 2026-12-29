@@ -373,10 +373,15 @@ TEST(contract_timer, every_cycle_is_called_or_told_as_missed)
     EXPECT_TRUE(timer.late_record().over_budget >= 1U);
 }
 
-TEST(contract_timer, a_tripwire_tells_the_application_and_stops_the_timer)
+namespace {
+
+/// Run a timer whose every call takes longer than its period until its tripwire stops it, and
+/// return the evidence it kept.
+auto evidence_of_a_tripwire(bool const keep) -> std::optional<Evidence>
 {
     TimerConfig config;
     config.cpu = -1;
+    config.keep_call_history = keep;
     std::atomic<int> blown{0};
     std::atomic<int64_t> missed{0};
     PlainTimer timer(
@@ -388,11 +393,9 @@ TEST(contract_timer, a_tripwire_tells_the_application_and_stops_the_timer)
              [&](ContractBlown<MonotonicRawClock> const& what) {
                  missed.store(what.missed);
                  ++blown;
-                 blown.notify_all();
              }});
     timer.start();
-    blown.wait(0);
-    // The thread leaves by itself: were it still going, more would be told before this returned.
+    // The thread leaves by itself.
     while (timer.is_running()) {
         std::this_thread::yield();
     }
@@ -400,6 +403,61 @@ TEST(contract_timer, a_tripwire_tells_the_application_and_stops_the_timer)
     EXPECT_EQ(blown.load(), 1);
     EXPECT_TRUE(missed.load() >= 1);
     EXPECT_EQ(timer.late_record().blown, 1U);
+    return timer.take_evidence();
+}
+
+}  // namespace
+
+TEST(contract_timer, a_tripwire_tells_the_application_and_stops_the_timer)
+{
+    EXPECT_FALSE(evidence_of_a_tripwire(false).has_value());
+}
+
+TEST(contract_timer, the_calls_before_a_tripwire_are_kept_when_asked_for)
+{
+    auto const evidence = evidence_of_a_tripwire(true).value();
+    EXPECT_TRUE(evidence.reason == EvidenceReason::blown);
+    EXPECT_EQ(evidence.record.blown, 1U);
+    EXPECT_TRUE(evidence.count >= 3U);
+    EXPECT_TRUE(evidence.began == evidence.calls[0]);
+    for (size_t i = 1; i < evidence.count; ++i) {
+        auto const& call = evidence.calls[i];
+        auto const& before = evidence.calls[i - 1];
+        EXPECT_EQ(call.cycle, before.cycle + 1);
+        EXPECT_TRUE(call.duration >= std::chrono::milliseconds{2});
+        // Each began after the one before it ended, a period further on in the schedule.
+        EXPECT_TRUE(call.lateness >= (before.lateness + before.duration - std::chrono::milliseconds{1}));
+    }
+}
+
+TEST(call_history, evidence_taken_by_another_thread_is_whole)
+{
+    CallHistory history;
+    std::atomic<bool> done{false};
+    std::thread timer{[&] {
+        for (int64_t cycle = 0; cycle < 200'000; ++cycle) {
+            history.note({.cycle = cycle, .lateness = Nanoseconds{cycle}});
+            if ((cycle % 7) == 0) {
+                // Refused while the other thread is still busy with the last.
+                (void)history.set_aside(EvidenceReason::blown, {.calls = static_cast<uint64_t>(cycle)});
+            }
+        }
+        done.store(true);
+    }};
+    int torn = 0;
+    int64_t last = -1;
+    while (!done.load()) {
+        if (auto const evidence = history.take()) {
+            for (size_t i = 0; i < evidence->count; ++i) {
+                auto const& call = evidence->calls[i];
+                torn += ((call.cycle > last) && (call.lateness.count() == call.cycle)) ? 0 : 1;
+                last = call.cycle;
+            }
+            torn += (evidence->record.calls == static_cast<uint64_t>(last)) ? 0 : 1;
+        }
+    }
+    timer.join();
+    EXPECT_EQ(torn, 0);
 }
 
 TEST_MAIN(statusbar_realtime, realtime_functional_test)

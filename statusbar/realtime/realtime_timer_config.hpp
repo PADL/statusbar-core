@@ -52,6 +52,10 @@ struct TimerConfig
     /// per billion (MonotonicLineConfig::sleep_rate_margin_ppb).
     uint32_t raw_line_sleep_rate_margin_ppb{MonotonicLineConfig{}.sleep_rate_margin_ppb};
 
+    /// Keep the last calls of a timer with a contract, to be taken with Timer::take_evidence()
+    /// after the contract was blown or nearly so.
+    bool keep_call_history{false};
+
     /// Histogram configuration for wake error distribution
     stats::AtomicHistogramConfig error_histogram{
         .low_ns = -10'000,     // -10 us

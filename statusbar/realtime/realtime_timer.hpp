@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "statusbar/itc/itc_seqlock_value.hpp"
+#include "statusbar/realtime/realtime_call_history.hpp"
 #include "statusbar/realtime/realtime_clock.hpp"
 #include "statusbar/realtime/realtime_clock_line.hpp"
 #include "statusbar/realtime/realtime_contract_schedule.hpp"
@@ -101,6 +102,9 @@ class Timer : public TimerBase
         : Timer{under_contract(config, contract), std::move(calls.call.value), std::move(adapter)}
     {
         kept_.emplace(LateDecider{contract}, std::move(calls.blown.value));
+        if (config.keep_call_history) {
+            history_.emplace();
+        }
     }
 
     ~Timer() noexcept override { stop(); }
@@ -117,6 +121,11 @@ class Timer : public TimerBase
     /// What this timer has been through under its contract, as of its last wait. Any thread may
     /// ask. All zero for a timer without one, whose stats() say how its wakes went.
     [[nodiscard]] auto late_record() const noexcept -> LateRecord { return late_record_.load(); }
+
+    /// The calls that led up to a contract that was blown or nearly so, if any wait to be taken.
+    /// One thread besides the timer's may ask. Always empty without a contract, or where
+    /// TimerConfig::keep_call_history is false.
+    [[nodiscard]] auto take_evidence() noexcept -> std::optional<Evidence> { return history_ ? history_->take() : std::nullopt; }
 
   protected:
     /// Block until the adapter's clock is ready (for clocks like gPTP that
@@ -185,7 +194,15 @@ class Timer : public TimerBase
     {
         Timer& timer;
 
-        auto call(WaitResult const& wait) -> Nanoseconds { return timer.invoke_callback(wait); }
+        auto call(WaitResult const& wait) -> Nanoseconds
+        {
+            int64_t const cycle = timer.schedule_.wake_count();
+            Nanoseconds const duration = timer.invoke_callback(wait);
+            if (timer.history_) {
+                timer.history_->note({.cycle = cycle, .lateness = wait.error, .duration = duration, .missed = wait.skipped_counts});
+            }
+            return duration;
+        }
         [[nodiscard]] auto raw_now() const -> MonotonicRawClock::time_point { return read_monotonic_raw(); }
         [[nodiscard]] auto keep_going() const -> bool { return timer.should_run(); }
     };
@@ -205,11 +222,37 @@ class Timer : public TimerBase
             schedule_.advance(wait);
             return;
         }
-        Port port{*this};
-        auto const decision = serve_due(schedule_, kept_->decider, wait.error, port);
+        serve_contract(wait.error);
+    }
+
+    /// The same for a timer with a contract, @p lateness past its deadline.
+    auto serve_contract(Nanoseconds const lateness) -> void
+    {
+        Port port = port_for_wake();
+        LateRecord const before = kept_->decider.record();
+        auto const decision = serve_due(schedule_, kept_->decider, lateness, port);
         late_record_.store(kept_->decider.record());
+        keep_evidence(worth_keeping(decision, before, kept_->decider.record()));
         if (decision.action == LateAction::blown) {
             tell_blown(decision.missed);
+        }
+    }
+
+    /// The port that makes the calls of one wake. The history keeps the first of them by itself.
+    [[nodiscard]] auto port_for_wake() noexcept -> Port
+    {
+        if (history_) {
+            history_->begin_wake();
+        }
+        return Port{*this};
+    }
+
+    /// Set the calls so far aside, where there is a @p reason to.
+    auto keep_evidence(std::optional<EvidenceReason> const reason) noexcept -> void
+    {
+        if (history_ && reason) {
+            // Evidence that has to be given up is counted by the history.
+            (void)history_->set_aside(*reason, kept_->decider.record());
         }
     }
 
@@ -242,6 +285,7 @@ class Timer : public TimerBase
     callback_type callback_;
     std::optional<Kept> kept_{};  ///< empty for a timer without a contract
     itc::SeqlockValue<LateRecord> late_record_{};
+    std::optional<CallHistory> history_{};  ///< empty unless asked for
 };
 
 /// Print timer statistics report to stdout
