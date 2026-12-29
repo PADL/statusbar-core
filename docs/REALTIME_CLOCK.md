@@ -528,9 +528,9 @@ disciplines the clock is `ClockQuality::time_source`, and how well it is
 known is the bound.
 
 `TAI_MINUS_UTC` is 37 s, in force since 2017, and is a constant in the
-code. No further leap second is expected: the General Conference on
-Weights and Measures resolved in 2022 to stop inserting them, from 2035
-at the latest.
+code. Leap seconds have been ended: UTC is continuous from 20 May 2027
+([28th CGPM, Resolution 5](https://www.bipm.org/en/cgpm-2026/resolution-5)),
+and none is due before then.
 
 ### Reaching a RAW deadline
 

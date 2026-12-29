@@ -4,8 +4,8 @@
 
 How statusbar code reads, carries and compares time, in every repository
 (core, avb, audio, atdecc-control). The types live in core's
-[`realtime`](REALTIME_MODULE.md), [`net`](NET_MODULE.md) and
-[`sm`](SM_MODULE.md) modules.
+[`timeline`](TIMELINE_MODULE.md), [`realtime`](REALTIME_MODULE.md),
+[`net`](NET_MODULE.md) and [`sm`](SM_MODULE.md) modules.
 
 ## Summary
 
@@ -16,19 +16,25 @@ How statusbar code reads, carries and compares time, in every repository
   its rate, so a second on it is a second.
 - Sleep on the **monotonic clock**, the one the OS can sleep on: aim early,
   then spin on the raw clock to the deadline.
-- Protocol state machines run on the **control-plane clock**. Their timers
-  are hundreds of milliseconds, so a small rate adjustment does no harm.
-- **gPTP time** is the network's shared reference, not a media clock. Each
-  AVB media clock is its own clock, described against gPTP: AVTP
-  presentation times, CRF timestamps and launch times are gPTP instants,
-  and a media clock's rate is measured against gPTP. One network can carry
-  many media clocks. gPTP is reached from the raw clock through a bridge,
-  never read on a hot path.
-- **UTC and TAI** are wall-clock time: for output, and for the uses that tie
-  a media clock to a timescale instead of to gPTP. They carry how well they
-  are known. A bare wall-clock count is never compared with another clock.
+- Protocol state machines run on the **control-plane clock**. It never
+  jumps and never goes backwards, so it is never the wall clock or gPTP
+  time. The monotonic clock is the default, and the raw one will do as well.
+- **gPTP time** is the time a network shares. It is reached from the raw
+  clock through a bridge, and never read on a hot path.
+- **UTC and TAI** are wall-clock time, for output and for what has to agree
+  with the outside world. TAI is ahead of UTC by a fixed 37 s, now that leap
+  seconds have been ended. Both carry how well they are known. A bare
+  wall-clock count is never compared with another clock.
 - **A function with a latency budget is told the time by its caller.** Only
   the owner of a tick reads a clock, once per tick.
+- **Periodic work is told when it was due, not when it ran.** The
+  scheduled time is known in advance, so a test can use the numbers a real
+  system uses.
+- **Late is a case to design for.** A timer and the code it calls agree on
+  a contract: how early and late a call may be, how long it may run, and
+  what happens when that is broken. Every violation is counted.
+- **Logic that is told everything can be replayed.** A run recorded on a
+  real system can be repeated at a desk and must do the same.
 - **A measurement can be wildly wrong, not only inaccurate.** Whatever
   takes one checks that it is plausible. One that is not is treated as if
   it had never come; only a run of them changes any state.
@@ -41,9 +47,10 @@ How statusbar code reads, carries and compares time, in every repository
 |---|---|---|
 | Raw monotonic | `realtime::MonotonicRawClock` | The timing reference: every stamp, deadline, interval and measurement. |
 | Monotonic | `realtime::MonotonicClock` | Sleeping only. A sleep to a raw deadline goes through `realtime::MonotonicLine`, the line from raw to monotonic. Never time anything with it. |
-| Control plane | `sm::Clock` / `sm::TimePoint` (`std::chrono::steady_clock`) | ADP, ACMP, AECP, MRP, gPTP port state and the `net::MessageReactor` that drives them. Leave it as it is; do not switch it to raw. |
-| gPTP / PHC | `realtime::GptpClock<N>`, PHC nanoseconds | The network's shared reference that media clocks are described against: AVTP presentation times, CRF timestamps and launch times are gPTP instants. gPTP is not itself a media clock. Reached through a bridge (`gptp::GptpTimeBridge`, `ptpclient::PtpTimeBridge`). |
-| UTC, TAI | `realtime::UtcClock`, `realtime::TaiClock` | The system clock's timescale and TAI, 37 s apart (`realtime::to_tai()`). Wall-clock output, and media clocks tied to a timescale instead of gPTP, such as two sites joined over a WAN, each disciplined by local GPS. How well it is known is a `realtime::ClockQuality`, whatever disciplines it (local GPS, distant NTP). |
+| Control plane | `sm::Clock` / `sm::TimePoint` (`std::chrono::steady_clock`) | ADP, ACMP, AECP, MRP, gPTP port state and the `net::MessageReactor` that drives them. Do not switch it to raw. In 5.0.0 it becomes `timeline::ToldClock`; see [Told time has its own type](#told-time-has-its-own-type). |
+| Told time | `timeline::ToldClock` (`net::ReactorClock` is the same type) | The time a program's logic is told, whichever clock the program took it from. It has no `now()`. |
+| gPTP / PHC | `realtime::GptpClock<N>`, PHC nanoseconds | The time a network shares, for whatever has to happen together on it. It can jump when the grandmaster changes. In AVB it is the reference that media clocks are described against: AVTP presentation times, CRF timestamps and launch times are gPTP instants, and a media clock's rate is measured against gPTP. gPTP is not itself a media clock, and one network can carry many of those. Reached through a bridge (`gptp::GptpTimeBridge`, `ptpclient::PtpTimeBridge`). |
+| UTC, TAI | `realtime::UtcClock`, `realtime::TaiClock` | The system clock's timescale and TAI, a fixed 37 s apart (`realtime::to_tai()`); see [The wall clock](#the-wall-clock). Wall-clock output, and media clocks tied to a timescale instead of gPTP, such as two sites joined over a WAN, each disciplined by local GPS. How well it is known is a `realtime::ClockQuality`, whatever disciplines it (local GPS, distant NTP). |
 | Wall clock as a bare count | `int64_t` | Output only: log lines, LTC, scene stamps. Code that relates it to raw reads it as `UtcClock` with its quality (`realtime::UtcClockQualityTracker`). |
 
 Each role is a distinct `Clock<Tag>` with its own `time_point`.
@@ -74,6 +81,39 @@ Two rules follow from the table:
   (`sleep_until_monotonic_ns()`). On macOS, Mach's own counter
   (`mach_absolute_time`, `CLOCK_UPTIME_RAW`) stops while the machine sleeps,
   so it never carries an absolute deadline.
+
+### The control-plane clock never jumps
+
+A wall clock is set when a time server is first reached, and a gPTP time
+when a grandmaster takes over. State machines on such a clock break both
+ways:
+
+- **a jump forward** makes every timer expire at once: registrations are
+  dropped, entities time out, and commands look unanswered;
+- **a jump back** stops every timer until the clock has caught up, which can
+  take hours.
+
+So a reactor is given a clock that only counts: `CLOCK_MONOTONIC`
+(`net::monotonic_ns()`, the default) or `CLOCK_MONOTONIC_RAW`. NTP changes
+the rate of the first one, sometimes by several percent while it corrects a
+large error. The protocols' timers have room for that. What they have no
+room for is a jump.
+
+Nothing in the code checks this. It is up to the program that makes the
+reactor. The stamps in a capture file are usually wall-clock time, so a tool
+that runs on them can see a jump that was in the capture.
+
+### The wall clock
+
+TAI counts seconds without a break. UTC was kept near the Earth's rotation
+by leap seconds, the last at the end of 2016, which left TAI 37 s ahead.
+Leap seconds have been ended: UTC is continuous from 20 May 2027
+([28th CGPM, Resolution 5](https://www.bipm.org/en/cgpm-2026/resolution-5)),
+and none is due before then. The offset is therefore a constant,
+`realtime::TAI_MINUS_UTC`, and `to_tai()` and `to_utc()` are exact.
+
+**That the offset is fixed does not make the wall clock steady.** A system
+clock still jumps when it is set.
 
 ## Told the time
 
@@ -125,10 +165,167 @@ What a told function looks like:
   (the raw reading `actual_time` was converted from) and `spin_headroom`.
   The tick tells `actual_time` to the talkers and `actual_raw` to the
   transmit gate and the RX drain, and nothing under it reads a clock.
-- **Control-plane adapters take the reactor's count.** `net::Pollable`
-  gets `on_ready(int64_t now_ns)` / `tick(int64_t now_ns)` on the
-  reactor's clock; the handler wraps it once into `sm::TimePoint` and tells
-  it down.
+- **A reactor port is told a time point.** Derive a new port from
+  `net::TimedPollable`, whose `on_ready_at()` and `tick_at()` take a
+  `net::ReactorClock::time_point`. `net::Pollable` beside it takes the same
+  time as `int64_t now_ns`; its handler wraps the count once and tells it
+  down. Both stay, and one reactor serves both.
+
+### Told time has its own type
+
+`timeline::ToldClock` means "the time this program was told". The program
+picks the source once, where it makes its reactor or timer: a monotonic
+clock, a board's uptime, the stamps of a capture, or a test's numbers. The
+code below cannot tell which it is, and cannot ask, because the type has no
+`now()`.
+
+- A time point of another clock does not compile where told time is
+  expected.
+- **A bare count can still be wrapped by hand, and then nothing checks
+  which clock it came from.** Keep `from_ns()` calls few and at the edge of
+  the program.
+- Told time never jumps and never goes backwards, for the reasons under
+  [The control-plane clock never jumps](#the-control-plane-clock-never-jumps).
+- Where a program starts and stops its state machines it calls
+  `net::read_told_time()`. Code written with that and with `sm::TimePoint`
+  builds before and after `sm::Clock` changes in 5.0.0.
+
+## Scheduled time
+
+**Work that runs on a timer is told the time its call was scheduled for.
+How late the call was is told beside it, as data.**
+
+A timer's cycles lie on a grid: cycle 41 is due at the start plus 41
+periods, whatever happened to cycle 40. The scheduled time is therefore
+exact and known in advance, while the time the call really began differs on
+every run. Logic that goes by the scheduled time does the same thing on
+every run, and three things follow:
+
+- a unit test uses the same numbers as a real system, late calls included;
+- a recorded run can be replayed exactly;
+- a timer that fell behind can catch up, and the logic sees every cycle in
+  order with no gap, as if it had never been late.
+
+In a `TimerEvent` the scheduled time is `scheduled.time`, the lateness is
+`error`, and the cycles dropped since the last call are `skipped_counts`.
+`scheduled.accuracy` is something else: how wrong the clock may be. Keep the
+two apart, because they have different causes.
+
+Two things are not on scheduled time today:
+
+- `net::MessageReactor` reads its clock once per cycle and tells every port
+  that reading. It wakes for packets as well as for time, so its cycles lie
+  on no grid.
+- avb's media tick tells its talkers the actual time, as described above.
+
+### The timing contract
+
+The user of a timer and the timer agree on terms, in a
+`realtime::TimingContract`:
+
+| Term | Meaning |
+|---|---|
+| `period` | how often the call is scheduled |
+| `early` | the most a call may come before its scheduled time |
+| `deadline` | how long after its scheduled time a call's work must be finished; longer than the period where a buffer covers it |
+| `budget` | the longest one call is expected to run |
+| `late` | what to do about a late call: `CatchUp` or `SkipLate` |
+| `blown` | what to do when that gives up: `tell_application` or `tripwire` |
+
+The latest a call may start is the deadline less the budget. The last two
+terms have no default, so nobody gets a policy without choosing it.
+
+`check_contract()` refuses terms that cannot be kept, before anything runs:
+a budget as long as the period, say, or a platform that wakes later than the
+deadline allows. How far off a platform wakes is a measured figure with a
+margin. On a general-purpose OS it is never a proof.
+
+### Choosing what happens to a late call
+
+- **Catch up** when every cycle counts: state machines, and anything that
+  counts cycles. The late calls are made one after the other, each told its
+  own scheduled time.
+- **Skip** when late work is worthless. Cycles that can no longer meet
+  their deadline are dropped, and the next call is told how many. Only a
+  skip changes what the logic sees.
+
+**Catching up has a limit for each episode.** A high priority thread that
+catches up keeps lower priority work off its core, and the system needs that
+work to go on as well. The limit is given as the longest stall to recover
+from and the longest time the core may be held:
+
+    catch-up calls = stall / (period - budget), rounded up
+    time held      = (catch-up calls + 1) * budget
+
+A 1 ms stall with a 125 us period takes 10 calls and 0.275 ms with a 25 us
+budget, and 40 calls and 4.1 ms with a 100 us budget. A budget close to the
+period makes catching up a poor choice.
+
+**Past the limit the contract is blown.** The missed cycles are never run.
+With `tell_application` the timer goes on at the next cycle ahead; with
+`tripwire` it stops. Either way the application is told how many cycles were
+missed, so that it can mute an output, reset a state machine or raise an
+alarm.
+
+### The budget is a design figure
+
+On a DSP the worst case execution time could be counted. On the CPUs we use
+now it depends on things the code cannot see: bandwidth shared on PCIe and
+the memory bus, cache pressure and snoops from other cores, clock changes
+from heat or from wide vector instructions nearby, idle states, interrupts,
+the scheduler, page faults and TLB misses. So:
+
+1. **Give every realtime callback a budget**, and test it with the system
+   loaded on purpose.
+2. **Count every violation, in a shipping system too.** `LateRecord` counts
+   calls that were late or over budget, episodes that came close to the
+   limit (`almost_blown`), contracts blown, and cycles missed. A system that
+   is always slightly behind shows up here and nowhere else.
+3. **Keep evidence.** The timer sets aside its last 64 calls when a contract
+   is blown or nearly so; `take_evidence()` collects them. A call that began
+   late points to the scheduler, an interrupt or an idle state. One that
+   began on time and ran long points to the code, memory or the core's
+   clock.
+4. **Recover, and tell the application.** Do not count on it never
+   happening.
+
+Kernel tracing costs time of its own and can cause the fault it looks for.
+It is a build option, and off at run time until asked for.
+
+### Packets and time-sensitive data
+
+- **A packet is handled at once and told the latest time the logic has.**
+  Its arrival stamp goes with it as data. A timeout that a packet starts can
+  then run short by up to one period; one that must not be short adds a
+  period.
+- **After a stall, waiting packets come before ticks.** In the other order a
+  request could time out while its answer sat in the queue. The reactor
+  serves its ports in that order.
+- **Data for a FIFO goes through a presentation time buffer.** Each sample
+  is written to the place its own time names. A late or missed tick can then
+  lose samples, and never puts the others at the wrong time. The buffer has
+  to cover the latest start and the budget, and the longest stall as well
+  where the timer catches up.
+
+## Record and replay
+
+**Logic that asks for nothing can be recorded and run again.** It is told
+its time and its packets, and gets everything else, random octets included,
+through one interface that can be recorded. The same inputs in the same
+order must then give the same transitions and the same packets out. The
+[`replay`](REPLAY_MODULE.md) module does both halves; avb's STUN client is
+the first user.
+
+- **What it is for:** finding out at a desk what a real system did, and
+  checking a change to the logic against runs recorded before it.
+- **What it does not show:** how long anything took. A timing fault needs
+  the counts and the evidence above.
+- **What breaks it:** a clock read, a random draw or a value shared by
+  another thread that the logic takes without going through what is
+  recorded.
+- **Keys are never recorded.** Whoever replays a run supplies them again.
+- **A recording is private data.** It holds a real network's packets. It
+  stays out of the repository.
 
 ## Measurements that cannot be right
 
@@ -273,3 +470,23 @@ Tell the code good measurements with a wrong one among them, and check that:
    it seems to need a thread running for a while, split the arithmetic from
    the thread (as `TimerSchedule` is split from `Timer`) and tell the
    arithmetic its instants.
+9. Does it run on a timer? Go by the scheduled time, and treat the lateness
+   as data.
+10. What should happen when a call is late, and when many are? Choose it,
+    count it, and test it with made-up lateness.
+11. Could a recorded run be replayed through it? If not, find what it takes
+    without being told.
+
+## Planned
+
+Agreed, and not in the code yet:
+
+- **Every realtime timer has a contract** in 5.0.0. In 4.x a timer without
+  one behaves as before, and no program uses one yet.
+- **`sm::Clock` becomes `timeline::ToldClock`** in 5.0.0, and loses its
+  `now()`.
+- **A reactor can run on a grid**, so that its ports are told scheduled time.
+  A program will turn that on.
+- **Messages can be dropped under overload**, as if they had been lost on
+  the network. Only kinds that somebody marked, only where the sender
+  repeats them and handling one twice does no harm, and always counted.
