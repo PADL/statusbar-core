@@ -118,8 +118,9 @@ TEST(call_history, a_blown_contract_and_a_nearly_blown_one_are_worth_keeping)
     EXPECT_TRUE(worth_keeping({.action = LateAction::blown, .missed = 1}, before, nearly) == EvidenceReason::blown);
 }
 
-TEST(call_history, a_timer_that_was_not_asked_to_keep_calls_has_no_evidence)
+TEST(call_history, a_timer_without_a_contract_has_no_evidence)
 {
+    EXPECT_TRUE(TimerConfig{}.keep_call_history);
     Timer<> timer{TimerConfig{}, [](TimerEvent<> const&, statusbar::stats::AtomicWakeStats::Snapshot const&) {}};
     EXPECT_FALSE(timer.take_evidence().has_value());
 }

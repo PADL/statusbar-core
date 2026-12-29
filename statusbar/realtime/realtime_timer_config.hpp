@@ -54,7 +54,7 @@ struct TimerConfig
 
     /// Keep the last calls of a timer with a contract, to be taken with Timer::take_evidence()
     /// after the contract was blown or nearly so.
-    bool keep_call_history{false};
+    bool keep_call_history{true};
 
     /// Histogram configuration for wake error distribution
     stats::AtomicHistogramConfig error_histogram{
