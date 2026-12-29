@@ -29,6 +29,7 @@ two-minute orientation, then dive into its headers under
 | params       | `Required<T>`: a member of a parameter struct that has to be given, or the struct does not compile. | [PARAMS_MODULE.md](PARAMS_MODULE.md)       |
 | pcap         | Read/write support for Wireshark pcap/pcapng files plus synthetic-time replay.      | [PCAP_MODULE.md](PCAP_MODULE.md)           |
 | realtime     | Hard-realtime utilities: memlock, SCHED_FIFO, affinity, deadline timers, tripwires. | [REALTIME_MODULE.md](REALTIME_MODULE.md)   |
+| replay       | Records what a piece of logic was told and did, and replays it to the first difference. | [REPLAY_MODULE.md](REPLAY_MODULE.md)       |
 | safe_arith   | Overflow-detecting integer arithmetic helpers wrapping the compiler builtins.       | [SAFE_ARITH_MODULE.md](SAFE_ARITH_MODULE.md)         |
 | secure_random| Cryptographic-quality random byte generation (getrandom / arc4random_buf).          | [SECURE_RANDOM_MODULE.md](SECURE_RANDOM_MODULE.md)   |
 | seeded_random| A small generator that repeats exactly from its seed on every system, with its own range draw. | [SEEDED_RANDOM_MODULE.md](SEEDED_RANDOM_MODULE.md)   |

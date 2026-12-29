@@ -86,6 +86,7 @@ add_subdirectory(mem)
 add_subdirectory(net)
 add_subdirectory(http)
 add_subdirectory(realtime)
+add_subdirectory(replay)
 add_subdirectory(sm)
 add_subdirectory(tui)
 
@@ -121,6 +122,7 @@ if(NOT STATUSBAR_AGGREGATE_BUILD)
               statusbar-net
               statusbar-http
               statusbar-realtime
+              statusbar-replay
               statusbar-sm
               statusbar-tui)
   if(STATUSBAR_ENABLE_BPF)
