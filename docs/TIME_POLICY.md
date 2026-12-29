@@ -321,10 +321,12 @@ the scheduler, page faults and TLB misses. So:
    too long (`held_too_long`), and cycles missed. A system that is always
    slightly behind shows up here and nowhere else.
 3. **Keep evidence.** The timer sets aside its last 64 calls when a contract
-   is blown or nearly so; `take_evidence()` collects them. A call that began
-   late points to the scheduler, an interrupt or an idle state. One that
-   began on time and ran long points to the code, memory or the core's
-   clock.
+   is blown or nearly so; `take_evidence()` collects them. Evidence not
+   collected yet is kept, since the first violation is the nearest to the
+   cause, except that a blown contract takes the place of one that was only
+   almost blown. A call that began late points to the scheduler, an
+   interrupt or an idle state. One that began on time and ran long points to
+   the code, memory or the core's clock.
 4. **Recover, and tell the application.** Do not count on it never
    happening.
 

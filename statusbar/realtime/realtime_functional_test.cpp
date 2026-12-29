@@ -460,4 +460,46 @@ TEST(call_history, evidence_taken_by_another_thread_is_whole)
     EXPECT_EQ(torn, 0);
 }
 
+TEST(call_history, evidence_that_gives_way_while_another_thread_takes_it_is_whole)
+{
+    CallHistory history;
+    std::atomic<bool> done{false};
+    constexpr int64_t CYCLES = 200'000;
+    std::thread timer{[&] {
+        for (int64_t cycle = 0; cycle < CYCLES; ++cycle) {
+            history.note({.cycle = cycle, .lateness = Nanoseconds{cycle}});
+            // Odd cycles are blown, and take the place of the even one before where they can.
+            auto const reason = (cycle % 2) == 0 ? EvidenceReason::almost_blown : EvidenceReason::blown;
+            (void)history.set_aside(reason, {.calls = static_cast<uint64_t>(cycle)});  // lost ones are counted below
+        }
+        done.store(true);
+    }};
+    int torn = 0;
+    int64_t last = -1;
+    uint64_t taken = 0;
+    auto const look = [&](Evidence const& evidence) {
+        ++taken;
+        for (size_t i = 0; i < evidence.count; ++i) {
+            auto const& call = evidence.calls[i];
+            torn += ((call.cycle > last) && (call.lateness.count() == call.cycle)) ? 0 : 1;
+            last = call.cycle;
+        }
+        bool const odd = (last % 2) != 0;
+        torn += (odd == (evidence.reason == EvidenceReason::blown)) ? 0 : 1;
+        torn += (evidence.record.calls == static_cast<uint64_t>(last)) ? 0 : 1;
+    };
+    while (!done.load()) {
+        if (auto const evidence = history.take()) {
+            look(*evidence);
+        }
+    }
+    timer.join();
+    if (auto const evidence = history.take()) {
+        look(*evidence);
+    }
+    EXPECT_EQ(torn, 0);
+    // Every violation was either taken or counted as lost.
+    EXPECT_EQ(taken + history.lost(), static_cast<uint64_t>(CYCLES));
+}
+
 TEST_MAIN(statusbar_realtime, realtime_functional_test)

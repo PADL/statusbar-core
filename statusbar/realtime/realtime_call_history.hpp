@@ -68,7 +68,8 @@ struct Evidence
 /// copies nothing. One other thread takes the evidence when it gets to it.
 ///
 /// Evidence not yet taken is kept and later violations are only counted as lost, because the first
-/// one is the nearest to the cause.
+/// one is the nearest to the cause. A blown contract is the exception: its calls take the place of
+/// those of one that was only almost blown.
 class CallHistory
 {
   public:
@@ -90,10 +91,10 @@ class CallHistory
     }
 
     /// The timer's thread: set aside the calls noted since the last time, for @p reason.
-    /// @return false when the evidence before it has not been taken, and this is lost
+    /// @return false when the evidence before it has not been taken and keeps its place: this is lost
     auto set_aside(EvidenceReason const reason, LateRecord const& record) noexcept -> bool
     {
-        if (waiting_.load(std::memory_order_acquire)) {
+        if (!make_room(reason)) {
             lost_.add();
             return false;
         }
@@ -106,16 +107,16 @@ class CallHistory
     /// One other thread: take the evidence set aside, if there is any.
     [[nodiscard]] auto take() noexcept -> std::optional<Evidence>
     {
-        if (!waiting_.load(std::memory_order_acquire)) {
+        Place expected = Place::waiting;
+        if (!place_.compare_exchange_strong(expected, Place::being_taken, std::memory_order_acquire, std::memory_order_relaxed)) {
             return std::nullopt;
         }
-        Evidence const evidence = in_order(buffers_[taking_]);
-        taking_ = 1 - taking_;
-        waiting_.store(false, std::memory_order_release);
+        Evidence const evidence = in_order(buffers_[set_aside_]);
+        place_.store(Place::empty, std::memory_order_release);
         return evidence;
     }
 
-    /// Any thread: the violations whose calls were not kept.
+    /// Any thread: the violations whose calls were not kept, or gave way to those of a blown contract.
     [[nodiscard]] auto lost() const noexcept -> uint64_t { return lost_.load(); }
 
   private:
@@ -128,12 +129,46 @@ class CallHistory
         CallRecord began{};
     };
 
-    /// Hand the buffer noted in to the other thread and note on in the one it gave back.
+    /// Where the evidence set aside is. The timer's thread fills an empty place, and empties one
+    /// where evidence waits to put other evidence there. The other thread takes from one where it
+    /// waits. Neither ever waits for the other.
+    enum class Place : uint8_t
+    {
+        empty,
+        waiting,
+        being_taken,
+    };
+
+    /// The timer's thread: whether evidence for @p reason can be set aside, which may cost what is
+    /// there.
+    [[nodiscard]] auto make_room(EvidenceReason const reason) noexcept -> bool
+    {
+        if (place_.load(std::memory_order_acquire) == Place::empty) {
+            return true;
+        }
+        bool const outranks = (reason == EvidenceReason::blown) && (buffers_[set_aside_].reason == EvidenceReason::almost_blown);
+        return outranks && give_up();
+    }
+
+    /// The timer's thread: give up the evidence that waits.
+    /// @return false when the other thread is busy taking it
+    [[nodiscard]] auto give_up() noexcept -> bool
+    {
+        Place found = Place::waiting;
+        if (place_.compare_exchange_strong(found, Place::empty, std::memory_order_acquire, std::memory_order_acquire)) {
+            lost_.add();
+            return true;
+        }
+        return found == Place::empty;
+    }
+
+    /// Hand the buffer noted in to the other thread and note on in the other one.
     void change_over() noexcept
     {
+        set_aside_ = noting_;
         noting_ = 1 - noting_;
         buffers_[noting_].noted = 0;
-        waiting_.store(true, std::memory_order_release);
+        place_.store(Place::waiting, std::memory_order_release);
     }
 
     [[nodiscard]] static auto in_order(Buffer const& buffer) noexcept -> Evidence
@@ -150,8 +185,8 @@ class CallHistory
     std::array<Buffer, 2> buffers_{};
     bool at_wake_{false};  ///< the timer's thread's
     size_t noting_{0};     ///< the timer's thread's
-    size_t taking_{0};     ///< the other thread's: the two change over in turn, so it is always the buffer set aside
-    std::atomic<bool> waiting_{false};
+    size_t set_aside_{1};  ///< written by the timer's thread, and only while the place is empty
+    std::atomic<Place> place_{Place::empty};
     itc::TelemetryCounter<> lost_{};
 };
 
