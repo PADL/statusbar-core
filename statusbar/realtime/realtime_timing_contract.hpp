@@ -47,7 +47,10 @@ struct CatchUp
     /// out from it.
     params::Required<Nanoseconds> longest_stall;
 
-    /// The longest time an episode may keep the core from the threads below the timer's.
+    /// The longest time an episode may keep the core from the threads below the timer's. A
+    /// contract whose calls could take longer within their budget is refused. While the timer runs
+    /// the time the calls really take is added up, and the contract is blown before a call that
+    /// would go past this with its whole budget.
     params::Required<Nanoseconds> longest_hold;
 };
 
@@ -227,6 +230,14 @@ class CheckedContract
 
     /// The longest an episode holds the core while its calls keep to the budget.
     [[nodiscard]] constexpr auto longest_hold() const noexcept -> Nanoseconds { return figures_.longest_hold; }
+
+    /// The longest an episode may hold the core, however long its calls take. A timer that skips
+    /// late work has no such limit.
+    [[nodiscard]] constexpr auto hold_limit() const noexcept -> Nanoseconds
+    {
+        auto const* const catch_up = std::get_if<CatchUp>(&terms_.late.value);
+        return catch_up != nullptr ? catch_up->longest_hold.value : Nanoseconds::max();
+    }
 
     /// The part of the core that calls of the budget's length take, in parts per million.
     [[nodiscard]] constexpr auto load_ppm() const noexcept -> int64_t { return figures_.load_ppm; }

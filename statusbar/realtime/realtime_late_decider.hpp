@@ -56,7 +56,8 @@ struct LateRecord
     uint64_t skips{0};           ///< stalls that a contract that skips passed over
     uint64_t almost_blown{0};    ///< episodes or skips past half of what the contract allows
     uint64_t blown{0};
-    uint64_t missed{0};  ///< cycles dropped
+    uint64_t held_too_long{0};  ///< of those blown, episodes whose calls took too long and not too many
+    uint64_t missed{0};         ///< cycles dropped
 };
 
 /// Decides for one timer. Integers only, no allocation. Single-threaded: the timer's thread asks,
@@ -91,12 +92,7 @@ class LateDecider
         if (!contract_.catches_up()) {
             return start(lateness);
         }
-        if (episode_calls_ >= contract_.catch_up_calls()) {
-            return blow(lateness);
-        }
-        ++episode_calls_;
-        ++record_.catch_up_calls;
-        return start(lateness);
+        return catch_up(lateness);
     }
 
     /// The call that just returned took @p duration.
@@ -105,6 +101,10 @@ class LateDecider
         if (duration > contract_.budget()) {
             ++record_.over_budget;
         }
+        // The call a wake begins with may be the one that stalled. How long a stall may be is a
+        // term of its own, so that call is held to its budget here and only those that catch up
+        // after it count for as long as they took.
+        held_ = episode_calls_ == 0 ? contract_.budget() : Nanoseconds{add_or_max(held_.count(), duration.count())};
     }
 
     [[nodiscard]] constexpr auto contract() const noexcept -> CheckedContract const& { return contract_; }
@@ -121,6 +121,21 @@ class LateDecider
         }
         ++record_.calls;
         return {.action = LateAction::call, .missed = std::exchange(untold_, 0)};
+    }
+
+    /// Make the next call at once, unless the episode has had all it is allowed.
+    constexpr auto catch_up(Nanoseconds const lateness) noexcept -> LateDecision
+    {
+        if (episode_calls_ >= contract_.catch_up_calls()) {
+            return blow(lateness);
+        }
+        if (held_ > (contract_.hold_limit() - contract_.budget())) {
+            ++record_.held_too_long;
+            return blow(lateness);
+        }
+        ++episode_calls_;
+        ++record_.catch_up_calls;
+        return start(lateness);
     }
 
     constexpr auto skip(Nanoseconds const lateness) noexcept -> LateDecision
@@ -177,7 +192,8 @@ class LateDecider
     CheckedContract contract_;
     LateRecord record_{};
     int64_t episode_calls_{0};
-    int64_t untold_{0};  ///< cycles dropped that no call has been told of
+    Nanoseconds held_{0};  ///< the time the calls since the last wake have held the core
+    int64_t untold_{0};    ///< cycles dropped that no call has been told of
 };
 
 }  // namespace statusbar::realtime

@@ -257,6 +257,15 @@ from and the longest time the core may be held:
     catch-up calls = stall / (period - budget), rounded up
     time held      = (catch-up calls + 1) * budget
 
+The one call more is the call that the stall held up. `check_contract()`
+refuses a contract whose time held could pass the limit with every call
+inside its budget. That is not enough on its own, because calls run past
+their budget when something interferes, and that is when a timer has to catch
+up. So the timer also adds up the time its catch-up calls really take, and
+the contract is blown before a call that would pass the limit if it used its
+whole budget. The call that stalled counts as one budget here: how long a
+stall may be is a term of its own.
+
 A 1 ms stall with a 125 us period takes 10 calls and 0.275 ms with a 25 us
 budget, and 40 calls and 4.1 ms with a 100 us budget. A budget close to the
 period makes catching up a poor choice.
@@ -279,8 +288,9 @@ the scheduler, page faults and TLB misses. So:
    loaded on purpose.
 2. **Count every violation, in a shipping system too.** `LateRecord` counts
    calls that were late or over budget, episodes that came close to the
-   limit (`almost_blown`), contracts blown, and cycles missed. A system that
-   is always slightly behind shows up here and nowhere else.
+   limit (`almost_blown`), contracts blown, those of them that held the core
+   too long (`held_too_long`), and cycles missed. A system that is always
+   slightly behind shows up here and nowhere else.
 3. **Keep evidence.** The timer sets aside its last 64 calls when a contract
    is blown or nearly so; `take_evidence()` collects them. A call that began
    late points to the scheduler, an interrupt or an idle state. One that
