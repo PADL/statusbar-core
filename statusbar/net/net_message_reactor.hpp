@@ -68,6 +68,15 @@ using ClockFn = statusbar::sg14::inplace_function<int64_t(), 64>;
     return std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count();
 }
 
+/// The time now, for what a program tells its state machines where it starts and stops them: the clock
+/// of a reactor that runs on monotonic_ns(). Inside a callback, use the time the callback was given.
+///
+/// This is an sm::TimePoint, in 4.x and in 5.0.0, where that becomes a timeline::ToldClock time point.
+[[nodiscard]] inline auto read_told_time() -> std::chrono::steady_clock::time_point
+{
+    return std::chrono::steady_clock::time_point{std::chrono::nanoseconds{monotonic_ns()}};
+}
+
 /// Message-oriented reactor with injected clock.
 ///
 /// Single-threaded: poll_once() / run() must be called from one thread.
