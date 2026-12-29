@@ -54,7 +54,7 @@ struct LateRecord
     uint64_t catch_up_calls{0};
     int64_t longest_episode{0};  ///< the most catch-up calls in one episode
     uint64_t skips{0};           ///< stalls that a contract that skips passed over
-    uint64_t almost_blown{0};    ///< episodes or skips past half of what the contract allows
+    uint64_t almost_blown{0};    ///< stalls past the contract's almost blown line, recovered from
     uint64_t blown{0};
     uint64_t held_too_long{0};  ///< of those blown, episodes whose calls took too long and not too many
     uint64_t missed{0};         ///< cycles dropped
@@ -79,12 +79,16 @@ class LateDecider
             ++record_.early;
             return {};
         }
+        behind_ = lateness;
         return start(lateness);
     }
 
     /// A call returned, and the time is @p lateness past the next cycle's scheduled time.
     [[nodiscard]] constexpr auto returned(Nanoseconds const lateness) noexcept -> LateDecision
     {
+        // Behind by this much more than a call that began on time and took its budget.
+        int64_t const slack = (contract_.period() - contract_.budget()).count();
+        behind_ = std::max(behind_, Nanoseconds{add_or_max(std::max(lateness.count(), -slack), slack)});
         if (lateness < Nanoseconds{0}) {
             end_episode();
             return {};
@@ -144,7 +148,7 @@ class LateDecider
             return blow(lateness);
         }
         ++record_.skips;
-        if (lateness > (contract_.longest_stall() / 2)) {
+        if (lateness > contract_.almost_blown_past()) {
             ++record_.almost_blown;
         }
         return drop(LateAction::pass_over, lateness);
@@ -169,7 +173,8 @@ class LateDecider
     /// The schedule was reached: an episode that ends here was recovered from.
     constexpr void end_episode() noexcept
     {
-        if (episode_calls_ > (contract_.catch_up_calls() / 2)) {
+        bool const slow = episode_calls_ > contract_.almost_blown_calls();
+        if (slow || (behind_ > contract_.almost_blown_past())) {
             ++record_.almost_blown;
         }
         count_episode();
@@ -192,8 +197,9 @@ class LateDecider
     CheckedContract contract_;
     LateRecord record_{};
     int64_t episode_calls_{0};
-    Nanoseconds held_{0};  ///< the time the calls since the last wake have held the core
-    int64_t untold_{0};    ///< cycles dropped that no call has been told of
+    Nanoseconds behind_{0};  ///< the furthest behind its schedule since the last wake
+    Nanoseconds held_{0};    ///< the time the calls since the last wake have held the core
+    int64_t untold_{0};      ///< cycles dropped that no call has been told of
 };
 
 }  // namespace statusbar::realtime

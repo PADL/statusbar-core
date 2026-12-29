@@ -19,6 +19,7 @@
 #include "statusbar/realtime/realtime_clock.hpp"
 #include "statusbar/safe_arith/safe_arith.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -81,6 +82,11 @@ struct TimingContract
 
     params::Required<LatePolicy> late;
     params::Required<BlownAction> blown;
+
+    /// The longest stall that is nothing unusual in the system the timer is part of. One that was
+    /// longer and still recovered from counts as almost blown. It changes no call. Empty: half of
+    /// the longest stall, or what the platform claims where that is longer.
+    std::optional<Nanoseconds> almost_blown_past{};
 };
 
 /// How far from the scheduled time the platform says it wakes a thread: measured, with a margin.
@@ -103,12 +109,13 @@ enum class ContractFault : uint8_t
     claim_negative,
     wakes_too_early,
     wakes_too_late,
+    almost_blown_out_of_range,
 };
 
 /// @p fault in words.
 [[nodiscard]] constexpr auto describe(ContractFault const fault) noexcept -> std::string_view
 {
-    constexpr std::array<std::string_view, 10> WORDS{
+    constexpr std::array<std::string_view, 11> WORDS{
         "the period is not positive",
         "the early limit is negative or not shorter than the period",
         "the budget is not positive or not shorter than the period",
@@ -118,7 +125,8 @@ enum class ContractFault : uint8_t
         "the budget is too large to work with",
         "the platform's claim is negative",
         "the platform may wake earlier than the early limit",
-        "the platform may wake too late to meet the deadline"};
+        "the platform may wake too late to meet the deadline",
+        "the almost blown line is not between the platform's claim and the longest stall"};
     auto const i = static_cast<size_t>(fault);
     return i < WORDS.size() ? WORDS.at(i) : std::string_view{"unknown fault"};
 }
@@ -131,7 +139,18 @@ struct ContractFigures
     int64_t catch_up_calls{0};
     Nanoseconds longest_hold{0};
     int64_t load_ppm{0};
+    Nanoseconds almost_blown_past{0};
 };
+
+/// The longest stall that @p policy survives.
+[[nodiscard]] constexpr auto longest_stall_of(LatePolicy const& policy) noexcept -> Nanoseconds
+{
+    if (auto const* const catch_up = std::get_if<CatchUp>(&policy)) {
+        return catch_up->longest_stall.value;
+    }
+    auto const* const skip = std::get_if<SkipLate>(&policy);
+    return skip != nullptr ? skip->longest_stall.value : Nanoseconds{0};
+}
 
 /// @p a / @p b rounded up, for a @p a that is not negative and a positive @p b.
 [[nodiscard]] constexpr auto divide_up(int64_t const a, int64_t const b) noexcept -> int64_t
@@ -198,6 +217,32 @@ struct ContractFigures
     return ContractFigures{.longest_hold = c.budget.value};
 }
 
+/// The stall past which @p c, whose policy is in range, counts as almost blown on a platform that
+/// wakes as @p claim says. A line that the platform's ordinary wakes could pass is refused.
+[[nodiscard]] constexpr auto almost_blown_line(TimingContract const& c, WakeClaim const& claim) noexcept
+    -> std::expected<Nanoseconds, ContractFault>
+{
+    Nanoseconds const longest = longest_stall_of(c.late.value);
+    if (!c.almost_blown_past) {
+        return std::max(longest / 2, claim.latest.value);
+    }
+    Nanoseconds const line = *c.almost_blown_past;
+    bool const in_range = (line > claim.latest.value) && (line <= longest);
+    return in_range ? std::expected<Nanoseconds, ContractFault>{line} : std::unexpected{ContractFault::almost_blown_out_of_range};
+}
+
+/// The figures of @p c on a platform that wakes as @p claim says, or why there are none.
+[[nodiscard]] constexpr auto figures_of(TimingContract const& c, WakeClaim const& claim) noexcept
+    -> std::expected<ContractFigures, ContractFault>
+{
+    return policy_figures(c).and_then([&](ContractFigures figures) {
+        return almost_blown_line(c, claim).transform([&figures](Nanoseconds const line) {
+            figures.almost_blown_past = line;
+            return figures;
+        });
+    });
+}
+
 }  // namespace detail
 
 /// A contract that check_contract() accepted, with the figures that follow from it. There is no
@@ -218,11 +263,17 @@ class CheckedContract
 
     [[nodiscard]] constexpr auto longest_stall() const noexcept -> Nanoseconds
     {
-        if (auto const* const catch_up = std::get_if<CatchUp>(&terms_.late.value)) {
-            return catch_up->longest_stall.value;
-        }
-        auto const* const skip = std::get_if<SkipLate>(&terms_.late.value);
-        return skip != nullptr ? skip->longest_stall.value : Nanoseconds{0};
+        return detail::longest_stall_of(terms_.late.value);
+    }
+
+    /// A stall longer than this that was recovered from counts as almost blown.
+    [[nodiscard]] constexpr auto almost_blown_past() const noexcept -> Nanoseconds { return figures_.almost_blown_past; }
+
+    /// The catch-up calls that such a stall takes. An episode of more than these counts as almost
+    /// blown too: its calls were slow, and it got no further behind.
+    [[nodiscard]] constexpr auto almost_blown_calls() const noexcept -> int64_t
+    {
+        return almost_blown_past() / (period() - budget());
     }
 
     /// The catch-up calls allowed in one episode: 0 where late work is skipped.
@@ -270,7 +321,7 @@ class CheckedContract
     if (!can_multiply(terms.budget.value.count(), MILLION)) {
         return std::unexpected{ContractFault::too_large};
     }
-    return detail::policy_figures(terms).transform([&terms](detail::ContractFigures figures) {
+    return detail::figures_of(terms, claim).transform([&terms](detail::ContractFigures figures) {
         figures.load_ppm = detail::divide_up(terms.budget.value.count() * MILLION, terms.period.value.count());
         return CheckedContract{terms, figures};
     });

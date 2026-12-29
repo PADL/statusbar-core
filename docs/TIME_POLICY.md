@@ -231,9 +231,10 @@ The user of a timer and the timer agree on terms, in a
 | `budget` | the longest one call is expected to run |
 | `late` | what to do about a late call: `CatchUp` or `SkipLate` |
 | `blown` | what to do when that gives up: `tell_application` or `tripwire` |
+| `almost_blown_past` | the longest stall that is nothing unusual: half of the longest stall unless given |
 
-The latest a call may start is the deadline less the budget. The last two
-terms have no default, so nobody gets a policy without choosing it.
+The latest a call may start is the deadline less the budget. `late` and
+`blown` have no default, so nobody gets a policy without choosing it.
 
 `check_contract()` refuses terms that cannot be kept, before anything runs:
 a budget as long as the period, say, or a platform that wakes later than the
@@ -276,6 +277,34 @@ With `tell_application` the timer goes on at the next cycle ahead; with
 missed, so that it can mute an output, reset a state machine or raise an
 alarm.
 
+### Almost blown
+
+**A contract that was almost blown is an assumption that did not hold.** The
+timer recovered and the system seems to work, but something happened that
+nobody planned for. A cooling fan that fails can show up here first: the
+core's clock slows down, stalls get longer, and nothing has gone wrong yet.
+
+On hardware that keeps perfect time there would be none of these. On an
+elastic system the margin between almost blown and blown is what we trade
+for it: the system does not fail on a hair trigger, and it still tells us
+that something has changed.
+
+- **The line belongs to the system the timer is part of**, so the client
+  sets it, as a stall: `almost_blown_past`. Take it from the physical
+  requirement. If a buffer covers 1 ms and using 300 us of it is already
+  strange, the line is 300 us.
+- **What is compared with it** is how far behind its schedule the timer got,
+  whether the thread woke late or a call took too long. An episode of slow
+  calls counts as well when it needs more of them than such a stall would.
+- **It has a default**, half of the longest stall, because it changes what is
+  counted and not what is called.
+- **Ordinary running never passes it.** `check_contract()` refuses a line
+  that the platform's own claim could reach, and one past the longest stall.
+- **Look at the rate.** One in a week says little. None a week and then
+  twenty an hour says that something broke. A thread of low priority reads
+  the counts (`late_record()`) and can log them beside the temperature and
+  the load.
+
 ### The budget is a design figure
 
 On a DSP the worst case execution time could be counted. On the CPUs we use
@@ -287,8 +316,8 @@ the scheduler, page faults and TLB misses. So:
 1. **Give every realtime callback a budget**, and test it with the system
    loaded on purpose.
 2. **Count every violation, in a shipping system too.** `LateRecord` counts
-   calls that were late or over budget, episodes that came close to the
-   limit (`almost_blown`), contracts blown, those of them that held the core
+   calls that were late or over budget, stalls past the line above
+   (`almost_blown`), contracts blown, those of them that held the core
    too long (`held_too_long`), and cycles missed. A system that is always
    slightly behind shows up here and nowhere else.
 3. **Keep evidence.** The timer sets aside its last 64 calls when a contract
