@@ -303,7 +303,7 @@ TEST(trace_config, defaults)
     EXPECT_EQ(config.tracer, "wakeup_rt");
     EXPECT_EQ(config.cpu, 3);
     EXPECT_EQ(config.tripwire_threshold_ns, 50000);  // 50us
-    EXPECT_TRUE(config.enable_tracing);
+    EXPECT_FALSE(config.enable_tracing);
 }
 
 //
@@ -335,6 +335,7 @@ struct TraceScratch
         TraceConfig config;
         config.tr_root = root.string();
         config.out_dir = out.string();
+        config.enable_tracing = true;
         config.cpu = 3;
         config.buffer_kb = 64;
         config.tripwire_duration_threshold_ns = 250000;
@@ -372,7 +373,7 @@ void put_contents(std::filesystem::path const& file, std::string const& text)
 TEST(trace_controller, start_writes_the_tracer_setup_and_turns_tracing_on)
 {
     TraceScratch const scratch(all_leaves);
-    TraceController controller{scratch.config()};
+    TraceController controller{scratch.config(), ftrace_backend()};
 
     EXPECT_TRUE(controller.start());
     EXPECT_TRUE(controller.is_started());
@@ -408,7 +409,7 @@ TEST(trace_controller, start_clamps_a_cpu_it_cannot_put_in_the_mask)
     TraceScratch const scratch(all_leaves);
     auto config = scratch.config();
     config.cpu = 32;
-    TraceController controller{config};
+    TraceController controller{config, ftrace_backend()};
 
     EXPECT_TRUE(controller.start());
     EXPECT_EQ(contents(scratch.root / "tracing_cpumask"), "1\n");
@@ -417,7 +418,7 @@ TEST(trace_controller, start_clamps_a_cpu_it_cannot_put_in_the_mask)
 TEST(trace_controller, start_fails_without_a_tracefs_and_says_so_in_its_log)
 {
     TraceScratch const scratch{};
-    TraceController controller{scratch.config()};
+    TraceController controller{scratch.config(), ftrace_backend()};
 
     EXPECT_FALSE(controller.start());
     EXPECT_FALSE(controller.is_started());
@@ -445,7 +446,7 @@ TEST(trace_controller, start_with_tracing_disabled_turns_an_old_tracer_off)
     put_contents(scratch.root / "current_tracer", "wakeup_rt\n");
     auto config = scratch.config();
     config.enable_tracing = false;
-    TraceController controller{config};
+    TraceController controller{config, ftrace_backend()};
 
     EXPECT_TRUE(controller.start());
     EXPECT_TRUE(controller.is_started());
@@ -466,7 +467,7 @@ TEST(trace_controller, start_with_tracing_disabled_turns_an_old_tracer_off)
 TEST(trace_controller, capture_saves_the_snapshot_when_there_is_one)
 {
     TraceScratch const scratch(all_leaves);
-    TraceController controller{scratch.config()};
+    TraceController controller{scratch.config(), ftrace_backend()};
     EXPECT_TRUE(controller.start());
 
     auto const result = controller.capture("rt_late tick=7");
@@ -486,7 +487,7 @@ TEST(trace_controller, capture_falls_back_to_the_trace_buffer)
 {
     TraceScratch const scratch{
         "tracing_on", "trace", "current_tracer", "tracing_cpumask", "buffer_size_kb", "trace_options", "trace_marker"};
-    TraceController controller{scratch.config()};
+    TraceController controller{scratch.config(), ftrace_backend()};
     EXPECT_TRUE(controller.start());
     put_contents(scratch.root / "trace", "a trace\n");
 
@@ -502,7 +503,7 @@ TEST(trace_controller, capture_falls_back_to_the_trace_buffer)
 TEST(trace_controller, capture_reports_a_trace_it_could_not_save)
 {
     TraceScratch const scratch{};
-    TraceController controller{scratch.config()};
+    TraceController controller{scratch.config(), ftrace_backend()};
     EXPECT_FALSE(controller.start());
 
     auto const result = controller.capture("rt_late tick=9");
@@ -512,6 +513,31 @@ TEST(trace_controller, capture_reports_a_trace_it_could_not_save)
     EXPECT_EQ(
         contents(scratch.out / "rt_late.log"),
         "rt_late tick=9\n  -> WARNING: Failed to capture trace (check permissions and tracer status)\n");
+}
+
+TEST(trace_controller, without_a_tracer_nothing_is_touched_and_a_request_is_refused)
+{
+    TraceScratch const scratch(all_leaves);
+    put_contents(scratch.root / "tracing_on", "1\n");
+    auto config = scratch.config();
+    TraceController asked{config, no_trace_backend()};
+    EXPECT_FALSE(asked.is_available());
+    EXPECT_FALSE(asked.start());
+    EXPECT_FALSE(asked.is_tracing_enabled());
+    EXPECT_TRUE(asked.capture("late").tracing_disabled);
+    config.enable_tracing = false;
+    TraceController not_asked{config, no_trace_backend()};
+    EXPECT_TRUE(not_asked.start());
+    EXPECT_TRUE(not_asked.is_started());
+    // Someone else's tracing goes on.
+    EXPECT_EQ(contents(scratch.root / "tracing_on"), "1\n");
+    EXPECT_EQ(contents(scratch.root / "current_tracer"), "");
+    EXPECT_EQ(contents(scratch.root / "trace_marker"), "");
+}
+
+TEST(trace_controller, a_controller_given_no_backend_has_the_builds_choice)
+{
+    EXPECT_EQ(TraceController{TraceConfig{}}.is_available(), chosen_trace_backend().available);
 }
 
 //

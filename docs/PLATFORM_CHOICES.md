@@ -20,6 +20,7 @@ a non-POSIX platform needs belongs here as an option instead.
 | Option | Choices (default first) | Files |
 | --- | --- | --- |
 | `STATUSBAR_REALTIME_CLOCK` | `posix`, `zephyr` | `realtime/realtime_clock.cpp`, `realtime/realtime_clock_zephyr.cpp` |
+| `STATUSBAR_REALTIME_TRACE` | `none`, `ftrace` | `realtime/realtime_trace_choice.cpp`, `realtime/realtime_trace_choice_ftrace.cpp` |
 | `STATUSBAR_STOP_TOKEN` | `std`, `zephyr` | `itc/itc_stop_token.cpp`, `itc/itc_stop_token_zephyr.cpp` |
 | `STATUSBAR_RAWNET` | `posix`, `zephyr` | `net/net_rawnet.cpp`, `net/net_rawnet_zephyr.cpp` |
 | `STATUSBAR_CRITICAL_SECTION` | `std`, `zephyr` | `itc/itc_critical_section.cpp`, `itc/itc_critical_section_zephyr.cpp` |
@@ -48,6 +49,12 @@ a non-POSIX platform needs belongs here as an option instead.
   second, after 12.4 hours. A reader works with differences
   (`itc::count_since()`), right across one wrap. Octet counts stay 64 bits:
   at line rate 32 bits wrap in minutes.
+- `STATUSBAR_REALTIME_TRACE` says what a tripwire captures when it fires.
+  Tracing costs time on the CPU it watches and changes kernel settings for
+  the whole system, so the default is `none`: the tripwire fires and is
+  reported, and no tracing file is touched. A build with `ftrace` can capture
+  a kernel trace, and does so only when the program is run with its
+  `enable_tracing` option set.
 - `STATUSBAR_ALLOCATION_COUNT` says whether the tests and tools that count
   allocations replace the global `operator new` and `operator delete` to do
   it. No library does. With `none` they run all the same, on the standard

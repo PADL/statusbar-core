@@ -8,6 +8,7 @@
 #include "statusbar/itc/itc_stop_token.hpp"
 #include "statusbar/logging/logging.hpp"
 #include "statusbar/realtime/realtime_base.hpp"
+#include "statusbar/realtime/realtime_trace_backend.hpp"
 
 #include <fcntl.h>
 #include <unistd.h>
@@ -165,9 +166,9 @@ struct TraceConfig
     // tripwire threshold for callback duration in nanoseconds (0 = disabled)
     int64_t tripwire_duration_threshold_ns{0};
 
-    // Enable ftrace tracing (set to false for zero-overhead tripwire monitoring)
-    // When false, tripwire still fires on threshold violations but no trace is captured
-    bool enable_tracing{true};
+    // Capture a trace when the tripwire fires. It costs time on the traced CPU, and only a build
+    // configured with STATUSBAR_REALTIME_TRACE=ftrace can do it. The tripwire fires either way.
+    bool enable_tracing{false};
 };
 
 /// Build argument specs for a TraceConfig
@@ -179,13 +180,20 @@ auto build_trace_arg_specs(TraceConfig& config) -> statusbar::args::ArgumentSpec
 class TraceController
 {
   public:
-    explicit TraceController(TraceConfig cfg)
+    /// @param cfg What to trace, and where its files go
+    /// @param backend What traces: the build's choice unless given
+    explicit TraceController(TraceConfig cfg, TraceBackend const& backend = chosen_trace_backend())
         : cfg_(std::move(cfg))
+        , backend_{backend}
     {}
+
+    /// Whether this controller can trace at all.
+    [[nodiscard]] auto is_available() const noexcept -> bool { return backend_.available; }
 
     // Configure + start tracing. Also writes baseline proc snapshots to out_dir.
     // Returns false if writes fail (permissions, missing tracefs, etc).
-    // If enable_tracing is false, skips ftrace setup for zero-overhead operation.
+    // If enable_tracing is false there is nothing to set up. If it is true in a build that cannot
+    // trace, says so and returns false.
     auto start() -> bool;
 
     /// Check if the controller has been started
@@ -194,13 +202,7 @@ class TraceController
     /// Check if tracing is enabled
     [[nodiscard]] auto is_tracing_enabled() const noexcept -> bool { return tracing_enabled_; }
 
-    /// Result of a capture operation
-    struct CaptureResult
-    {
-        bool success{false};           ///< True if trace data was captured and saved
-        bool tracing_disabled{false};  ///< True if tracing was disabled (intentionally skipped)
-        std::string output_file;       ///< Path to the output file (if success)
-    };
+    using CaptureResult = TraceCaptureResult;
 
     // Capture trace + proc snapshots. Call from non-RT context.
     // If tracing is disabled, only logs the reason without capturing trace data.
@@ -208,7 +210,11 @@ class TraceController
     auto capture(std::string const& reason) const -> CaptureResult;
 
   private:
+    /// Start what traces, and keep how that went.
+    auto start_backend() -> bool;
+
     TraceConfig cfg_;
+    TraceBackend backend_;
     bool snapshot_supported_{false};
     bool started_{false};
     bool tracing_enabled_{false};
@@ -406,7 +412,7 @@ class TripwireMonitor : public TripwireMonitorBase
     auto start_controller() -> bool
     {
         bool const ok = controller_.start();
-        if (!ok) {
+        if ((!ok) && controller_.is_available()) {
             logging::console().warning("Warning: Failed to start trace controller (may need root)");
         }
         return ok;

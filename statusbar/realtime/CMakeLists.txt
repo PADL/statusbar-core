@@ -4,6 +4,8 @@
 # The platform's clock code (cmake/platform_choices.cmake).
 statusbar_choice_source(realtime_clock_source realtime_clock
                         STATUSBAR_REALTIME_CLOCK)
+statusbar_choice_source(realtime_trace_source realtime_trace_choice
+                        STATUSBAR_REALTIME_TRACE)
 
 statusbar_add_module(
   NAME
@@ -19,6 +21,8 @@ statusbar_add_module(
   realtime_timer_impl.cpp
   realtime_tripwire.cpp
   realtime_tripwire_impl.cpp
+  ${realtime_trace_source}
+  realtime_ftrace.cpp
   DEPS
   statusbar-args
   statusbar-container

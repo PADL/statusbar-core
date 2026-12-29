@@ -112,6 +112,14 @@ endfunction()
 statusbar_platform_choice(STATUSBAR_REALTIME_CLOCK posix "posix;zephyr"
                           "How the realtime clocks are read")
 
+# What captures a trace of the system when a realtime tripwire fires
+# (realtime_trace_choice.cpp): none, for a system that ships; ftrace is the
+# Linux kernel's, for a build made to look into late wakes
+# (realtime_trace_choice_ftrace.cpp). With ftrace a program still traces only
+# when its enable_tracing option says so.
+statusbar_platform_choice(STATUSBAR_REALTIME_TRACE none "none;ftrace"
+                          "What a realtime tripwire traces with")
+
 # How StopToken wakes its waiters (itc_stop_token.cpp): std is a mutex and a
 # condition variable, and POSIX signals for install_stop_signal(); zephyr is a
 # kernel event, for a standard library built without threads
