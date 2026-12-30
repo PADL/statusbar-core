@@ -229,12 +229,14 @@ The user of a timer and the timer agree on terms, in a
 | `early` | the most a call may come before its scheduled time |
 | `deadline` | how long after its scheduled time a call's work must be finished; longer than the period where a buffer covers it |
 | `budget` | the longest one call is expected to run |
+| `longest_hold` | the longest that calls made one after the other may keep the core from lower priority work |
 | `late` | what to do about a late call: `CatchUp` or `SkipLate` |
 | `blown` | what to do when that gives up: `tell_application` or `tripwire` |
 | `almost_blown_past` | the longest stall that is nothing unusual: half of the longest stall unless given |
 
-The latest a call may start is the deadline less the budget. `late` and
-`blown` have no default, so nobody gets a policy without choosing it.
+The latest a call may start is the deadline less the budget. `late`,
+`blown` and `longest_hold` have no default, so nobody gets a policy, or a
+timer without a limit, without choosing it.
 
 `check_contract()` refuses terms that cannot be kept, before anything runs:
 a budget as long as the period, say, or a platform that wakes later than the
@@ -248,24 +250,34 @@ margin. On a general-purpose OS it is never a proof.
   own scheduled time.
 - **Skip** when late work is worthless. Cycles that can no longer meet
   their deadline are dropped, and the next call is told how many. Only a
-  skip changes what the logic sees.
+  skip changes what the logic sees. A late cycle that can still meet its
+  deadline is called at once, so with a deadline longer than the period
+  several calls may follow one another here too.
 
-**Catching up has a limit for each episode.** A high priority thread that
-catches up keeps lower priority work off its core, and the system needs that
-work to go on as well. The limit is given as the longest stall to recover
-from and the longest time the core may be held:
+**Getting back on schedule has a limit, whatever the policy.** A high
+priority thread that makes one call after another keeps lower priority work
+off its core, and the system needs that work to go on as well. Calls that
+take as long as the period never get back on schedule, and without a limit
+they would hold the core for ever. The limit is `longest_hold`. For a
+contract that catches up, the longest stall to recover from says how many
+calls that takes:
 
     catch-up calls = stall / (period - budget), rounded up
     time held      = (catch-up calls + 1) * budget
 
-The one call more is the call that the stall held up. `check_contract()`
-refuses a contract whose time held could pass the limit with every call
-inside its budget. That is not enough on its own, because calls run past
-their budget when something interferes, and that is when a timer has to catch
-up. So the timer also adds up the time its catch-up calls really take, and
-the contract is blown before a call that would pass the limit if it used its
-whole budget. The call that stalled counts as one budget here: how long a
-stall may be is a term of its own.
+The one call more is the call that the stall held up. For a contract that
+skips, the calls after a stall are those that can still start in time:
+
+    calls in time = latest start / (period - budget), rounded down, plus one
+    time held     = (calls in time + 1) * budget
+
+`check_contract()` refuses a contract whose time held could pass the limit
+with every call inside its budget. That is not enough on its own, because
+calls run past their budget when something interferes, and that is when a
+timer falls behind. So the timer also adds up the time these calls really
+take, and the contract is blown before a call that would pass the limit if
+it used its whole budget. The call that stalled counts as one budget here:
+how long a stall may be is a term of its own.
 
 A 1 ms stall with a 125 us period takes 10 calls and 0.275 ms with a 25 us
 budget, and 40 calls and 4.1 ms with a 100 us budget. A budget close to the

@@ -54,7 +54,7 @@ struct LateRecord
     uint64_t late{0};         ///< cycles that came up too late to meet their deadline
     uint64_t over_budget{0};  ///< calls that ran longer than the budget
     uint64_t catch_up_episodes{0};
-    uint64_t catch_up_calls{0};
+    uint64_t catch_up_calls{0};  ///< calls made straight after another, the schedule being behind
     int64_t longest_episode{0};  ///< the most catch-up calls in one episode
     uint64_t skips{0};           ///< stalls that a contract that skips passed over
     uint64_t almost_blown{0};    ///< stalls past the contract's almost blown line, recovered from
@@ -100,10 +100,7 @@ class LateDecider
             end_episode();
             return {};
         }
-        if (!contract_.catches_up()) {
-            return start(lateness);
-        }
-        return catch_up(lateness);
+        return go_on(lateness);
     }
 
     /// The call that just returned took @p duration.
@@ -137,10 +134,14 @@ class LateDecider
         return {.action = LateAction::call, .missed = std::exchange(untold_, 0)};
     }
 
-    /// Make the next call at once, unless the episode has had all it is allowed.
-    constexpr auto catch_up(Nanoseconds const lateness) noexcept -> LateDecision
+    /// The next cycle is due already: make its call at once, unless it came too late or the episode
+    /// has had all it is allowed.
+    constexpr auto go_on(Nanoseconds const lateness) noexcept -> LateDecision
     {
-        if (episode_calls_ >= contract_.catch_up_calls()) {
+        if ((!contract_.catches_up()) && (lateness > contract_.latest_start())) {
+            return start(lateness);
+        }
+        if (contract_.catches_up() && (episode_calls_ >= contract_.catch_up_calls())) {
             return blow(lateness);
         }
         if (held_ > (contract_.hold_limit() - contract_.budget())) {
@@ -161,6 +162,7 @@ class LateDecider
         if (lateness > contract_.almost_blown_past()) {
             ++record_.almost_blown;
         }
+        count_episode();
         return drop(LateAction::pass_over, lateness);
     }
 

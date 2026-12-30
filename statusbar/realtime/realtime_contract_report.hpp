@@ -41,13 +41,12 @@ namespace statusbar::realtime {
         microseconds_text(contract.latest_start()),
         microseconds_text(contract.almost_blown_past()),
         microseconds_text(contract.longest_stall()));
-    if (!contract.catches_up()) {
-        return text + "  late calls are skipped\n";
-    }
+    std::string const policy =
+        contract.catches_up() ? std::format("caught up with, up to {} in an episode", contract.catch_up_calls()) : "skipped";
     std::format_to(
         std::back_inserter(text),
-        "  late calls are caught up with: up to {} in an episode, holding the core for up to {}\n",
-        contract.catch_up_calls(),
+        "  late calls are {}; calls straight after another hold the core for up to {}\n",
+        policy,
         microseconds_text(contract.hold_limit()));
     return text;
 }

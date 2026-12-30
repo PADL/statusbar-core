@@ -45,13 +45,14 @@ auto contract(LatePolicy const& late) -> CheckedContract
                 .early = 5us,
                 .deadline = 100us,
                 .budget = 25us,
+                .longest_hold = 1ms,
                 .late = late,
                 .blown = BlownAction::tell_application},
                PUNCTUAL)
         .value();
 }
 
-constexpr CatchUp CATCHING_UP{.longest_stall = 1ms, .longest_hold = 1ms};
+constexpr CatchUp CATCHING_UP{.longest_stall = 1ms};
 constexpr SkipLate SKIPPING{.longest_stall = 1ms};
 
 /// What one call was told.

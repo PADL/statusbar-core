@@ -1889,6 +1889,7 @@ auto a_skipping_millisecond() -> CheckedContract
                {.period = 1ms,
                 .deadline = 1ms,
                 .budget = 100us,
+                .longest_hold = 1ms,
                 .late = SkipLate{.longest_stall = 10ms},
                 .blown = BlownAction::tell_application},
                {.earliest = 0ns, .latest = 0ns})

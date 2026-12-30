@@ -32,7 +32,7 @@
 namespace statusbar::realtime {
 
 /// Late work is worthless: a cycle that can no longer meet its deadline is not called, and the
-/// schedule goes on at the next cycle ahead.
+/// schedule goes on at the next cycle ahead. A late cycle that still can is called at once.
 struct SkipLate
 {
     /// The longest stall passed over without the contract being blown. Zero: any missed cycle
@@ -47,12 +47,6 @@ struct CatchUp
     /// The longest stall to recover from. The catch-up calls allowed in one episode are worked
     /// out from it.
     params::Required<Nanoseconds> longest_stall;
-
-    /// The longest time an episode may keep the core from the threads below the timer's. A
-    /// contract whose calls could take longer within their budget is refused. While the timer runs
-    /// the time the calls really take is added up, and the contract is blown before a call that
-    /// would go past this with its whole budget.
-    params::Required<Nanoseconds> longest_hold;
 };
 
 /// What to do about a late call.
@@ -79,6 +73,12 @@ struct TimingContract
 
     /// The longest one call is expected to run.
     params::Required<Nanoseconds> budget;
+
+    /// The longest that calls made one after the other, to get back on schedule, may keep the core
+    /// from the threads below the timer's. A contract whose calls could take longer within their
+    /// budget is refused. While the timer runs the time the calls really take is added up, and
+    /// the contract is blown before a call that would go past this with its whole budget.
+    params::Required<Nanoseconds> longest_hold;
 
     params::Required<LatePolicy> late;
     params::Required<BlownAction> blown;
@@ -121,7 +121,7 @@ enum class ContractFault : uint8_t
         "the budget is not positive or not shorter than the period",
         "the deadline is shorter than the budget",
         "the longest stall is out of range",
-        "catching up could hold the core longer than allowed",
+        "getting back on schedule could hold the core longer than allowed",
         "the budget is too large to work with",
         "the platform's claim is negative",
         "the platform may wake earlier than the early limit",
@@ -187,34 +187,44 @@ struct ContractFigures
     return too_late ? std::optional{ContractFault::wakes_too_late} : std::nullopt;
 }
 
-/// The calls and the hold that @p policy leads to under @p c, whose terms are in range. The hold
-/// takes in the call that was held up as well as those that catch up after it.
-[[nodiscard]] constexpr auto catch_up_figures(TimingContract const& c, CatchUp const& policy) noexcept
+/// The catch-up calls that the longest stall of @p c takes, whose terms are in range.
+[[nodiscard]] constexpr auto catch_up_calls_of(TimingContract const& c) noexcept -> int64_t
+{
+    return divide_up(longest_stall_of(c.late.value).count(), (c.period.value - c.budget.value).count());
+}
+
+/// The most calls that @p c, which skips late work, makes straight after one that stalled: the
+/// first of them may start as late as the latest start, and each brings the next one nearer to its
+/// scheduled time by what the budget leaves of the period.
+[[nodiscard]] constexpr auto calls_in_time_of(TimingContract const& c) noexcept -> int64_t
+{
+    return ((c.deadline.value - c.budget.value) / (c.period.value - c.budget.value)) + 1;
+}
+
+/// The figures of a contract that makes up to @p calls after a first one, @p catch_up of them to
+/// catch up.
+[[nodiscard]] constexpr auto hold_figures(TimingContract const& c, int64_t const calls, int64_t const catch_up) noexcept
     -> std::expected<ContractFigures, ContractFault>
 {
-    if (policy.longest_stall.value <= Nanoseconds{0}) {
-        return std::unexpected{ContractFault::stall_out_of_range};
-    }
     int64_t const budget = c.budget.value.count();
-    int64_t const calls = divide_up(policy.longest_stall.value.count(), c.period.value.count() - budget);
     if ((!can_add(calls, int64_t{1})) || (!can_multiply(calls + 1, budget))) {
         return std::unexpected{ContractFault::hold_too_long};
     }
-    ContractFigures const figures{.catch_up_calls = calls, .longest_hold = Nanoseconds{(calls + 1) * budget}};
-    return figures.longest_hold <= policy.longest_hold.value ? std::expected<ContractFigures, ContractFault>{figures}
-                                                             : std::unexpected{ContractFault::hold_too_long};
+    ContractFigures const figures{.catch_up_calls = catch_up, .longest_hold = Nanoseconds{(calls + 1) * budget}};
+    return figures.longest_hold <= c.longest_hold.value ? std::expected<ContractFigures, ContractFault>{figures}
+                                                        : std::unexpected{ContractFault::hold_too_long};
 }
 
+/// The calls and the hold that the policy of @p c leads to, whose other terms are in range.
 [[nodiscard]] constexpr auto policy_figures(TimingContract const& c) noexcept -> std::expected<ContractFigures, ContractFault>
 {
-    if (auto const* const catch_up = std::get_if<CatchUp>(&c.late.value)) {
-        return catch_up_figures(c, *catch_up);
-    }
-    auto const* const skip = std::get_if<SkipLate>(&c.late.value);
-    if ((skip == nullptr) || (skip->longest_stall.value < Nanoseconds{0})) {
+    bool const catches_up = std::holds_alternative<CatchUp>(c.late.value);
+    Nanoseconds const shortest{catches_up ? 1 : 0};
+    if (longest_stall_of(c.late.value) < shortest) {
         return std::unexpected{ContractFault::stall_out_of_range};
     }
-    return ContractFigures{.longest_hold = c.budget.value};
+    int64_t const catch_up = catches_up ? catch_up_calls_of(c) : 0;
+    return hold_figures(c, catches_up ? catch_up : calls_in_time_of(c), catch_up);
 }
 
 /// The stall past which @p c, whose policy is in range, counts as almost blown on a platform that
@@ -282,13 +292,8 @@ class CheckedContract
     /// The longest an episode holds the core while its calls keep to the budget.
     [[nodiscard]] constexpr auto longest_hold() const noexcept -> Nanoseconds { return figures_.longest_hold; }
 
-    /// The longest an episode may hold the core, however long its calls take. A timer that skips
-    /// late work has no such limit.
-    [[nodiscard]] constexpr auto hold_limit() const noexcept -> Nanoseconds
-    {
-        auto const* const catch_up = std::get_if<CatchUp>(&terms_.late.value);
-        return catch_up != nullptr ? catch_up->longest_hold.value : Nanoseconds::max();
-    }
+    /// The longest an episode may hold the core, however long its calls take.
+    [[nodiscard]] constexpr auto hold_limit() const noexcept -> Nanoseconds { return terms_.longest_hold.value; }
 
     /// The part of the core that calls of the budget's length take, in parts per million.
     [[nodiscard]] constexpr auto load_ppm() const noexcept -> int64_t { return figures_.load_ppm; }

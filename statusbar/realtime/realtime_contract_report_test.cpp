@@ -44,8 +44,12 @@ TEST(contract_report, the_contract_says_its_figures)
     EXPECT_TRUE(has(text, "every 1000.000 us, done within 1000.000 us, budget 100.000 us (10.0% of the core)"));
     EXPECT_TRUE(
         has(text, "up to 900.000 us late; a stall past 2500.000 us counts as almost blown, one of up to 5000.000 us is survived"));
-    EXPECT_TRUE(has(text, "up to 6 in an episode, holding the core for up to 5000.000 us"));
-    EXPECT_TRUE(has(contract_text(contract_of({.catch_up = false}).value()), "late calls are skipped"));
+    EXPECT_TRUE(has(
+        text,
+        "late calls are caught up with, up to 6 in an episode; calls straight after another hold the core for up to 5000.000 us"));
+    EXPECT_TRUE(
+        has(contract_text(contract_of({.catch_up = false}).value()),
+            "late calls are skipped; calls straight after another hold the core for up to 5000.000 us"));
 }
 
 TEST(contract_report, every_count_is_in_its_place)

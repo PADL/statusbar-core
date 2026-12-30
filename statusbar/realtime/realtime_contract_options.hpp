@@ -24,8 +24,8 @@ struct ContractOptions
     int64_t budget_ns{100'000};
     bool catch_up{true};
     int64_t longest_stall_ns{5'000'000};
-    int64_t longest_hold_ns{5'000'000};  ///< read only where late work is caught up with
-    int64_t almost_blown_past_ns{0};     ///< 0: the contract's own default
+    int64_t longest_hold_ns{5'000'000};
+    int64_t almost_blown_past_ns{0};  ///< 0: the contract's own default
     bool tripwire{false};
     int64_t claim_earliest_ns{0};
     int64_t claim_latest_ns{50'000};
@@ -34,8 +34,7 @@ struct ContractOptions
 [[nodiscard]] constexpr auto late_policy_of(ContractOptions const& options) noexcept -> LatePolicy
 {
     if (options.catch_up) {
-        return CatchUp{
-            .longest_stall = Nanoseconds{options.longest_stall_ns}, .longest_hold = Nanoseconds{options.longest_hold_ns}};
+        return CatchUp{.longest_stall = Nanoseconds{options.longest_stall_ns}};
     }
     return SkipLate{.longest_stall = Nanoseconds{options.longest_stall_ns}};
 }
@@ -50,6 +49,7 @@ struct ContractOptions
          .early = Nanoseconds{options.early_ns},
          .deadline = Nanoseconds{options.deadline_ns},
          .budget = Nanoseconds{options.budget_ns},
+         .longest_hold = Nanoseconds{options.longest_hold_ns},
          .late = late_policy_of(options),
          .blown = options.tripwire ? BlownAction::tripwire : BlownAction::tell_application,
          .almost_blown_past = line},
@@ -82,7 +82,8 @@ inline auto add_nanoseconds(args::ArgumentSpecs& specs, std::string_view const n
         options.catch_up ? "catch_up" : "skip",
         [&options](std::string_view const v) -> void { options.catch_up = (v == "catch_up"); });
     add_nanoseconds(specs, "longest_stall_ns", "The longest stall survived", options.longest_stall_ns);
-    add_nanoseconds(specs, "longest_hold_ns", "With catch_up: the longest an episode holds the core", options.longest_hold_ns);
+    add_nanoseconds(
+        specs, "longest_hold_ns", "The longest that calls straight after another hold the core", options.longest_hold_ns);
     add_nanoseconds(
         specs, "almost_blown_past_ns", "A longer stall counts as almost blown (0 = the default)", options.almost_blown_past_ns);
     specs.add_choice(

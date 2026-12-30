@@ -31,7 +31,8 @@ constexpr auto catching_up() -> TimingContract
         .early = 5us,
         .deadline = 100us,
         .budget = 25us,
-        .late = CatchUp{.longest_stall = 1ms, .longest_hold = 275us},
+        .longest_hold = 275us,
+        .late = CatchUp{.longest_stall = 1ms},
         .blown = BlownAction::tell_application};
 }
 
@@ -105,7 +106,8 @@ TEST(timing_contract, the_figures_follow_from_the_terms)
 TEST(timing_contract, a_part_of_a_call_is_a_whole_one)
 {
     auto terms = catching_up();
-    terms.late = CatchUp{.longest_stall = 1ms + 1ns, .longest_hold = 1ms};
+    terms.late = CatchUp{.longest_stall = 1ms + 1ns};
+    terms.longest_hold = 1ms;
     EXPECT_EQ(check_contract(terms, PUNCTUAL).value().catch_up_calls(), 11);
     terms.period = 3us;
     terms.early = 0ns;
@@ -116,20 +118,37 @@ TEST(timing_contract, a_part_of_a_call_is_a_whole_one)
 TEST(timing_contract, the_hold_that_is_allowed_is_the_one_in_the_terms)
 {
     auto terms = catching_up();
-    terms.late = CatchUp{.longest_stall = 1ms, .longest_hold = 1ms};
+    terms.late = CatchUp{.longest_stall = 1ms};
+    terms.longest_hold = 1ms;
     auto const contract = check_contract(terms, PUNCTUAL).value();
     EXPECT_TRUE(contract.longest_hold() == 275us);
     EXPECT_TRUE(contract.hold_limit() == 1ms);
-    EXPECT_TRUE(check_contract(skipping(), PUNCTUAL).value().hold_limit() == LONGEST);
+    EXPECT_TRUE(check_contract(skipping(), PUNCTUAL).value().hold_limit() == 275us);
 }
 
-TEST(timing_contract, skipping_holds_the_core_for_one_call)
+TEST(timing_contract, skipping_holds_the_core_for_the_call_that_stalled_and_one_in_time)
 {
     auto const contract = check_contract(skipping(), PUNCTUAL).value();
     EXPECT_FALSE(contract.catches_up());
     EXPECT_EQ(contract.catch_up_calls(), 0);
     EXPECT_TRUE(contract.longest_stall() == 1ms);
-    EXPECT_TRUE(contract.longest_hold() == 25us);
+    EXPECT_TRUE(contract.longest_hold() == 50us);
+}
+
+TEST(timing_contract, skipping_holds_the_core_for_the_calls_that_are_still_in_time)
+{
+    // The call that stalled, and ten from 975 us late on, each 100 us nearer to the schedule.
+    auto terms = skipping();
+    terms.deadline = 1ms;
+    EXPECT_TRUE(check_contract(terms, PUNCTUAL).value().longest_hold() == 275us);
+    terms.longest_hold = 275us;
+    EXPECT_TRUE(check_contract(terms, PUNCTUAL).has_value());
+    terms.longest_hold = 275us - 1ns;
+    EXPECT_TRUE(check_contract(terms, PUNCTUAL).error() == ContractFault::hold_too_long);
+    // A deadline of one period: a call that starts at the last moment ends as the next is due.
+    terms.longest_hold = 275us;
+    terms.deadline = 125us;
+    EXPECT_TRUE(check_contract(terms, PUNCTUAL).value().longest_hold() == 75us);
 }
 
 TEST(timing_contract, terms_out_of_range_are_refused)
@@ -146,9 +165,15 @@ TEST(timing_contract, terms_out_of_range_are_refused)
 TEST(timing_contract, a_policy_that_cannot_be_kept_is_refused)
 {
     using enum ContractFault;
-    EXPECT_TRUE(fault_of([](auto& t) { t.late = CatchUp{.longest_stall = 0ns, .longest_hold = 1ms}; }) == stall_out_of_range);
+    EXPECT_TRUE(fault_of([](auto& t) {
+                    t.late = CatchUp{.longest_stall = 0ns};
+                    t.longest_hold = 1ms;
+                }) == stall_out_of_range);
     EXPECT_TRUE(fault_of([](auto& t) { t.late = SkipLate{.longest_stall = -1ns}; }) == stall_out_of_range);
-    EXPECT_TRUE(fault_of([](auto& t) { t.late = CatchUp{.longest_stall = 1ms, .longest_hold = 275us - 1ns}; }) == hold_too_long);
+    EXPECT_TRUE(fault_of([](auto& t) {
+                    t.late = CatchUp{.longest_stall = 1ms};
+                    t.longest_hold = 275us - 1ns;
+                }) == hold_too_long);
 }
 
 TEST(timing_contract, terms_too_large_to_multiply_are_refused)
@@ -158,13 +183,23 @@ TEST(timing_contract, terms_too_large_to_multiply_are_refused)
     EXPECT_TRUE(fault_of([](auto& t) {
                     t.budget = 125us - 1ns;
                     t.deadline = 125us;
-                    t.late = CatchUp{.longest_stall = LONGEST, .longest_hold = LONGEST};
+                    t.late = CatchUp{.longest_stall = LONGEST};
+                    t.longest_hold = LONGEST;
                 }) == hold_too_long);
     // The calls can be counted here, and the time they hold the core cannot.
     EXPECT_TRUE(fault_of([](auto& t) {
                     t.budget = 125us - 2ns;
                     t.deadline = 125us;
-                    t.late = CatchUp{.longest_stall = LONGEST, .longest_hold = LONGEST};
+                    t.late = CatchUp{.longest_stall = LONGEST};
+                    t.longest_hold = LONGEST;
+                }) == hold_too_long);
+    // As many calls as can be counted, and the one that stalled is one more.
+    EXPECT_TRUE(fault_of([](auto& t) {
+                    t.period = 2ns;
+                    t.early = 0ns;
+                    t.budget = 1ns;
+                    t.late = CatchUp{.longest_stall = LONGEST};
+                    t.longest_hold = LONGEST;
                 }) == hold_too_long);
     EXPECT_TRUE(fault_of([](auto& t) {
                     t.period = LONGEST;
@@ -352,7 +387,8 @@ TEST(late_decider, a_late_wake_that_delays_no_other_call_goes_by_the_line)
 TEST(late_decider, slow_calls_that_take_long_to_catch_up_are_almost_blown)
 {
     auto terms = catching_up();
-    terms.late = CatchUp{.longest_stall = 1ms, .longest_hold = 2ms};
+    terms.late = CatchUp{.longest_stall = 1ms};
+    terms.longest_hold = 2ms;
     LateDecider decider{check_contract(terms, PUNCTUAL).value()};
     // 125 us behind at the worst, and 5 us nearer with every call.
     EXPECT_TRUE(run_out(decider, 30us, 120us) == WAIT);
@@ -444,7 +480,8 @@ TEST(late_decider, slow_calls_blow_the_contract_before_they_hold_the_core_too_lo
 TEST(late_decider, a_longer_hold_lets_slow_calls_catch_up)
 {
     auto terms = catching_up();
-    terms.late = CatchUp{.longest_stall = 1ms, .longest_hold = 500us};
+    terms.late = CatchUp{.longest_stall = 1ms};
+    terms.longest_hold = 500us;
     LateDecider decider{check_contract(terms, PUNCTUAL).value()};
     EXPECT_TRUE(run_out(decider, 100us, 100us) == WAIT);
     EXPECT_EQ(decider.record().longest_episode, 4);
@@ -509,7 +546,8 @@ TEST(late_decider, the_longest_call_does_not_overflow_the_hold)
 TEST(late_decider, calls_that_never_fit_blow_the_contract_again_and_again)
 {
     auto terms = catching_up();
-    terms.late = CatchUp{.longest_stall = 1ms, .longest_hold = 2ms};
+    terms.late = CatchUp{.longest_stall = 1ms};
+    terms.longest_hold = 2ms;
     LateDecider decider{check_contract(terms, PUNCTUAL).value()};
     EXPECT_TRUE(run_out(decider, 0ns, 130us).action == LateAction::blown);
     EXPECT_TRUE(run_out(decider, 0ns, 130us).action == LateAction::blown);
@@ -531,6 +569,68 @@ TEST(late_decider, a_contract_that_skips_drops_what_cannot_meet_its_deadline)
     EXPECT_EQ(decider.record().late, 2U);
     EXPECT_EQ(decider.record().missed, 4U);
     EXPECT_EQ(decider.record().almost_blown, 0U);
+}
+
+TEST(late_decider, a_contract_that_skips_is_blown_when_its_calls_hold_the_core_too_long)
+{
+    // Calls as long as the period get no nearer to the schedule, and none is ever too late. From
+    // the deadline's latest start on they are as late as a call may be.
+    for (Nanoseconds const late : {Nanoseconds{10us}, Nanoseconds{100us}}) {
+        auto terms = skipping();
+        terms.deadline = 125us;
+        LateDecider decider{check_contract(terms, PUNCTUAL).value()};
+        EXPECT_TRUE(run_out(decider, late, 125us) == (LateDecision{.action = LateAction::blown, .missed = 1, .lateness = late}));
+        // 25 us for the first call, and two of 125 us: a budget more would pass the 275.
+        EXPECT_EQ(decider.record().calls, 3U);
+        EXPECT_EQ(decider.record().held_too_long, 1U);
+        EXPECT_EQ(decider.record().skips, 0U);
+    }
+}
+
+TEST(late_decider, a_contract_that_skips_catches_up_with_what_is_still_in_time)
+{
+    auto terms = skipping();
+    terms.deadline = 1ms;
+    LateDecider decider{check_contract(terms, PUNCTUAL).value()};
+    EXPECT_TRUE(run_out(decider, 975us, 25us) == WAIT);
+    EXPECT_EQ(decider.record().calls, 10U);
+    EXPECT_EQ(decider.record().longest_episode, 9);
+    EXPECT_EQ(decider.record().missed, 0U);
+}
+
+TEST(late_decider, a_hold_that_was_accepted_is_enough_for_every_stall_that_is_still_in_time)
+{
+    for (Nanoseconds const deadline :
+         {Nanoseconds{25us}, Nanoseconds{100us}, Nanoseconds{125us}, Nanoseconds{310us}, Nanoseconds{1ms}}) {
+        auto terms = skipping();
+        terms.deadline = deadline;
+        terms.longest_hold = 10ms;
+        terms.longest_hold = check_contract(terms, PUNCTUAL).value().longest_hold();
+        auto const contract = check_contract(terms, PUNCTUAL).value();
+        for (Nanoseconds late{0}; late <= contract.latest_start(); late += 5us) {
+            LateDecider woke_late{contract};
+            EXPECT_TRUE(run_out(woke_late, late, 25us) == WAIT);
+            LateDecider stalled_in_a_call{contract};
+            EXPECT_TRUE(stalled_in_a_call.woken(0ns) == call());
+            stalled_in_a_call.took(125us + late);
+            EXPECT_TRUE(run_on(stalled_in_a_call, late) == WAIT);
+        }
+    }
+}
+
+TEST(late_decider, a_cycle_that_is_skipped_ends_the_episode)
+{
+    LateDecider decider{check_contract(skipping(), PUNCTUAL).value()};
+    for (uint64_t round = 1; round <= 5; ++round) {
+        EXPECT_TRUE(decider.woken(0ns).action == LateAction::call);
+        decider.took(125us);
+        EXPECT_TRUE(decider.returned(0ns) == call());
+        decider.took(201us);
+        EXPECT_TRUE(decider.returned(76us).action == LateAction::pass_over);
+        EXPECT_EQ(decider.record().catch_up_episodes, round);
+        EXPECT_EQ(decider.record().longest_episode, 1);
+    }
+    EXPECT_EQ(decider.record().blown, 0U);
 }
 
 TEST(late_decider, a_contract_that_skips_is_blown_past_its_longest_stall)

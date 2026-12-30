@@ -329,7 +329,8 @@ auto one_millisecond(BlownAction const blown) -> CheckedContract
                {.period = 1ms,
                 .deadline = 1ms,
                 .budget = 100us,
-                .late = CatchUp{.longest_stall = 10ms, .longest_hold = 10ms},
+                .longest_hold = 10ms,
+                .late = CatchUp{.longest_stall = 10ms},
                 .blown = blown},
                {.earliest = 0ns, .latest = 0ns})
         .value();
