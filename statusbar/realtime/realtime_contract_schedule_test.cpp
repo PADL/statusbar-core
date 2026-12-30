@@ -6,6 +6,7 @@
 
 #include "statusbar/realtime/realtime_contract_schedule.hpp"
 
+#include "statusbar/realtime/realtime_contract_keeper.hpp"
 #include "statusbar/realtime/realtime_timer.hpp"
 #include "statusbar/test/test.hpp"
 
@@ -38,7 +39,7 @@ struct ToldSource
 
 using Schedule = TimerSchedule<ClockAdapter<GptpClock0, ToldSource>>;
 
-auto contract(LatePolicy const& late) -> CheckedContract
+auto contract(LatePolicy const& late, BlownAction const blown = BlownAction::tell_application) -> CheckedContract
 {
     return check_contract(
                {.period = PERIOD,
@@ -47,7 +48,7 @@ auto contract(LatePolicy const& late) -> CheckedContract
                 .budget = 25us,
                 .longest_hold = 1ms,
                 .late = late,
-                .blown = BlownAction::tell_application},
+                .blown = blown},
                PUNCTUAL)
         .value();
 }
@@ -199,6 +200,54 @@ TEST(serve_due, a_new_timeline_ends_the_catching_up_on_a_grid_that_is_ahead)
     EXPECT_EQ(bench.schedule.timeline(), 2U);
     EXPECT_TRUE(bench.schedule.deadline().raw_deadline > bench.now);
     EXPECT_EQ(bench.decider.record().blown, 0U);
+}
+
+TEST(contract_keeper, a_blown_contract_is_told_counted_and_kept)
+{
+    Bench bench{CATCHING_UP};
+    std::vector<ContractBlown<GptpClock0>> told;
+    ContractKeeper<GptpClock0> keeper{
+        contract(CATCHING_UP), [&told](ContractBlown<GptpClock0> const& blown) { told.push_back(blown); }, true};
+    bench.now = bench.schedule.deadline().raw_deadline + 3ms;
+    auto const decision = keeper.serve(bench.schedule, 3ms, bench);
+    EXPECT_TRUE(decision.action == LateAction::blown);
+    EXPECT_FALSE(keeper.stops_after(decision));
+    EXPECT_EQ(told.size(), 1U);
+    EXPECT_EQ(told[0].missed, decision.missed);
+    EXPECT_EQ(told[0].next_cycle, bench.schedule.wake_count());
+    EXPECT_TRUE(told[0].next.time == bench.schedule.deadline().scheduled);
+    EXPECT_EQ(keeper.late_record().blown, 1U);
+    EXPECT_EQ(told[0].record.blown, 1U);
+    auto const evidence = keeper.take_evidence();
+    EXPECT_TRUE(evidence.has_value() && (evidence->reason == EvidenceReason::blown));
+    EXPECT_TRUE(evidence->began.has_value() && (evidence->began->cycle == 12));
+    EXPECT_FALSE(keeper.take_evidence().has_value());
+}
+
+TEST(contract_keeper, a_wake_on_time_leaves_nothing_but_its_count)
+{
+    Bench bench{CATCHING_UP};
+    bool told = false;
+    ContractKeeper<GptpClock0> keeper{contract(CATCHING_UP), [&told](ContractBlown<GptpClock0> const&) { told = true; }, true};
+    bench.now = bench.schedule.deadline().raw_deadline;
+    auto const decision = keeper.serve(bench.schedule, 0ns, bench);
+    EXPECT_TRUE(decision.action == LateAction::wait);
+    EXPECT_FALSE(told);
+    EXPECT_FALSE(keeper.stops_after(decision));
+    EXPECT_EQ(keeper.late_record().calls, 1U);
+    EXPECT_FALSE(keeper.take_evidence().has_value());
+}
+
+TEST(contract_keeper, a_tripwire_stops_the_timer_only_when_the_contract_is_blown)
+{
+    // No history, and nobody to tell.
+    ContractKeeper<GptpClock0> keeper{contract(CATCHING_UP, BlownAction::tripwire), nullptr, false};
+    Bench bench{CATCHING_UP};
+    bench.now = bench.schedule.deadline().raw_deadline;
+    EXPECT_FALSE(keeper.stops_after(keeper.serve(bench.schedule, 0ns, bench)));
+    bench.now = bench.schedule.deadline().raw_deadline + 3ms;
+    EXPECT_TRUE(keeper.stops_after(keeper.serve(bench.schedule, 3ms, bench)));
+    EXPECT_FALSE(keeper.take_evidence().has_value());
 }
 
 TEST(contract_timer, the_contract_sets_the_period_and_cuts_the_compensation)

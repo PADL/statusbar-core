@@ -524,6 +524,22 @@ TEST(late_decider, each_episode_has_the_whole_hold)
     EXPECT_EQ(decider.record().held_too_long, 0U);
 }
 
+TEST(late_decider, a_wake_begins_an_episode_of_its_own)
+{
+    // The thread left off in the middle of catching up, as one does whose clock was lost.
+    LateDecider decider{check_contract(catching_up(), PUNCTUAL).value()};
+    EXPECT_TRUE(decider.woken(1ms) == call());
+    for (int i = 0; i < 9; ++i) {
+        decider.took(25us);
+        EXPECT_TRUE(decider.returned(500us) == call());
+    }
+    decider.took(25us);
+    EXPECT_TRUE(run_out(decider, 1ms, 25us) == WAIT);
+    EXPECT_EQ(decider.record().blown, 0U);
+    EXPECT_EQ(decider.record().catch_up_episodes, 2U);
+    EXPECT_EQ(decider.record().longest_episode, 10);
+}
+
 TEST(late_decider, too_many_calls_are_not_a_hold_that_was_too_long)
 {
     LateDecider decider{check_contract(catching_up(), PUNCTUAL).value()};

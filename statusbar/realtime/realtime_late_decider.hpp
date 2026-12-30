@@ -78,12 +78,14 @@ class LateDecider
     {}
 
     /// The timer woke for a cycle and is @p lateness past its scheduled time.
+    /// This begins an episode, also where the thread left off in the middle of the last one.
     [[nodiscard]] constexpr auto woken(Nanoseconds const lateness) noexcept -> LateDecision
     {
         if (lateness < -contract_.early()) {
             ++record_.early;
             return {};
         }
+        count_episode();
         behind_ = lateness;
         came_up(lateness);
         return start(lateness);

@@ -3,10 +3,10 @@
 // Copyright 2026 Jeff Koftinoff <jeff.koftinoff@statusbar.com>
 // SPDX-License-Identifier: MIT
 
-#include "statusbar/itc/itc_seqlock_value.hpp"
 #include "statusbar/realtime/realtime_call_history.hpp"
 #include "statusbar/realtime/realtime_clock.hpp"
 #include "statusbar/realtime/realtime_clock_line.hpp"
+#include "statusbar/realtime/realtime_contract_keeper.hpp"
 #include "statusbar/realtime/realtime_contract_schedule.hpp"
 #include "statusbar/realtime/realtime_late_decider.hpp"
 #include "statusbar/realtime/realtime_timer_base.hpp"
@@ -101,10 +101,7 @@ class Timer : public TimerBase
         ClockAdapterT adapter = ClockAdapterT{})
         : Timer{under_contract(config, contract), std::move(calls.call.value), std::move(adapter)}
     {
-        kept_.emplace(LateDecider{contract}, std::move(calls.blown.value));
-        if (config.keep_call_history) {
-            history_.emplace();
-        }
+        keeper_.emplace(contract, std::move(calls.blown.value), config.keep_call_history);
     }
 
     ~Timer() noexcept override { stop(); }
@@ -118,11 +115,14 @@ class Timer : public TimerBase
     /// writes it; read it from another thread only while the timer is stopped.
     [[nodiscard]] auto schedule() const noexcept -> TimerSchedule<ClockAdapterT> const& { return schedule_; }
 
-    [[nodiscard]] auto late_record() const noexcept -> LateRecord override { return late_record_.load(); }
+    [[nodiscard]] auto late_record() const noexcept -> LateRecord override
+    {
+        return keeper_ ? keeper_->late_record() : LateRecord{};
+    }
 
     [[nodiscard]] auto take_evidence() noexcept -> std::optional<Evidence> override
     {
-        return history_ ? history_->take() : std::nullopt;
+        return keeper_ ? keeper_->take_evidence() : std::nullopt;
     }
 
   protected:
@@ -180,27 +180,12 @@ class Timer : public TimerBase
     }
 
   private:
-    /// What a timer with a contract holds beside one without.
-    struct Kept
-    {
-        LateDecider decider;
-        BlownCallback<clock_type> blown;
-    };
-
     /// The timer's thread, as serve_due() sees it.
     struct Port
     {
         Timer& timer;
 
-        auto call(WaitResult const& wait) -> Nanoseconds
-        {
-            int64_t const cycle = timer.schedule_.wake_count();
-            Nanoseconds const duration = timer.invoke_callback(wait);
-            if (timer.history_) {
-                timer.history_->note({.cycle = cycle, .lateness = wait.error, .duration = duration, .missed = wait.skipped_counts});
-            }
-            return duration;
-        }
+        auto call(WaitResult const& wait) -> Nanoseconds { return timer.invoke_callback(wait); }
         [[nodiscard]] auto raw_now() const -> MonotonicRawClock::time_point { return read_monotonic_raw(); }
         [[nodiscard]] auto keep_going() const -> bool { return timer.should_run(); }
     };
@@ -215,7 +200,7 @@ class Timer : public TimerBase
     /// Do what the wake that ended as @p wait is for, and move the schedule on.
     auto serve(WaitResult const& wait) -> void
     {
-        if (!kept_) {
+        if (!keeper_) {
             invoke_callback(wait);
             schedule_.advance(wait);
             return;
@@ -226,43 +211,8 @@ class Timer : public TimerBase
     /// The same for a timer with a contract, @p lateness past its deadline.
     auto serve_contract(Nanoseconds const lateness) -> void
     {
-        Port port = port_for_wake();
-        LateRecord const before = kept_->decider.record();
-        auto const decision = serve_due(schedule_, kept_->decider, lateness, port);
-        late_record_.store(kept_->decider.record());
-        keep_evidence(worth_keeping(decision, before, kept_->decider.record()), decision);
-        if (decision.action == LateAction::blown) {
-            tell_blown(decision.missed);
-        }
-    }
-
-    /// The port that makes the calls of one wake. The history keeps the first of them by itself.
-    [[nodiscard]] auto port_for_wake() noexcept -> Port
-    {
-        if (history_) {
-            history_->begin_wake();
-        }
-        return Port{*this};
-    }
-
-    /// Set the calls so far aside, where there is a @p reason to. The wake ended as @p ended.
-    auto keep_evidence(std::optional<EvidenceReason> const reason, LateDecision const& ended) noexcept -> void
-    {
-        if (history_ && reason) {
-            // Evidence that has to be given up is counted by the history.
-            (void)history_->set_aside(*reason, kept_->decider.record(), ended);
-        }
-    }
-
-    /// The contract was blown and the schedule moved on past the @p missed cycles.
-    auto tell_blown(int64_t const missed) -> void
-    {
-        if (kept_->blown) {
-            auto const next = schedule_.event(WaitResult{});
-            kept_->blown(
-                {.missed = missed, .next_cycle = next.wake_count, .next = next.scheduled, .record = kept_->decider.record()});
-        }
-        if (kept_->decider.contract().blown_action() == BlownAction::tripwire) {
+        Port port{*this};
+        if (keeper_->stops_after(keeper_->serve(schedule_, lateness, port))) {
             set_running(false);
         }
     }
@@ -281,9 +231,7 @@ class Timer : public TimerBase
 
     TimerSchedule<ClockAdapterT> schedule_;
     callback_type callback_;
-    std::optional<Kept> kept_{};  ///< empty for a timer without a contract
-    itc::SeqlockValue<LateRecord> late_record_{};
-    std::optional<CallHistory> history_{};  ///< empty unless asked for
+    std::optional<ContractKeeper<clock_type>> keeper_{};  ///< empty for a timer without a contract
 };
 
 /// Print timer statistics report to stdout
