@@ -44,6 +44,7 @@ statusbar_add_module(
   realtime_rate_reference_test.cpp
   realtime_retiring_forms_test.cpp
   realtime_scaled_rate_test.cpp
+  realtime_scatter_test.cpp
   realtime_stats_test.cpp
   realtime_call_history_test.cpp
   realtime_contract_options_test.cpp
@@ -70,6 +71,13 @@ set_target_properties(realtime_contract_tool
 set_property(GLOBAL APPEND PROPERTY STATUSBAR_INSTALL_TARGETS
                                     realtime_contract_tool)
 
+add_executable(realtime_scatter_tool realtime_scatter_tool.cpp)
+target_link_libraries(realtime_scatter_tool PRIVATE statusbar)
+set_target_properties(realtime_scatter_tool
+                      PROPERTIES OUTPUT_NAME statusbar-realtime-scatter)
+set_property(GLOBAL APPEND PROPERTY STATUSBAR_INSTALL_TARGETS
+                                    realtime_scatter_tool)
+
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   # -static-libstdc++ was historically passed here but the toolchain forces
   # -stdlib=libc++, so libstdc++ is never linked in the first place — the flag
@@ -78,4 +86,5 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   # libgcc_s).
   target_link_options(realtime_timer_example PRIVATE -static-libgcc)
   target_link_options(realtime_contract_tool PRIVATE -static-libgcc)
+  target_link_options(realtime_scatter_tool PRIVATE -static-libgcc)
 endif()

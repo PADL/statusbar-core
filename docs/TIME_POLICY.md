@@ -313,8 +313,8 @@ the memory bus, cache pressure and snoops from other cores, clock changes
 from heat or from wide vector instructions nearby, idle states, interrupts,
 the scheduler, page faults and TLB misses. So:
 
-1. **Give every realtime callback a budget**, and test it with the system
-   loaded on purpose.
+1. **Give every realtime callback a budget**, and measure it with
+   interference running on purpose (below).
 2. **Count every violation, in a shipping system too.** `LateRecord` counts
    calls that were late or over budget, stalls past the line above
    (`almost_blown`), contracts blown, those of them that held the core
@@ -371,6 +371,35 @@ the first user.
 - **Keys are never recorded.** Whoever replays a run supplies them again.
 - **A recording is private data.** It holds a real network's packets. It
   stays out of the repository.
+
+### Interference on purpose
+
+**A budget measured on a quiet system is wrong.** Measure it while
+something disturbs the realtime thread as badly as the hardware allows, and
+write down what that was beside the figure. The same goes for the platform's
+claim of how late it wakes.
+
+- **Scatter over memory.** `statusbar-realtime-scatter` writes to random
+  places of a large memory, then reads from other random places, as fast as
+  it can and at the lowest priority. Nearly every access misses the caches
+  and the TLB. Writes disturb more than reads: a line is read in before it is
+  changed, and written back later.
+- **Run it on the realtime thread's own core**, where it takes the time that
+  is left over and leaves cold caches at every wake. On a system with one
+  core that is the only place. **Run it on the other cores as well**, where
+  it competes for the memory.
+- **An example of how much it matters.** On a Raspberry Pi 5 a call that
+  works on 32 KB took 1.5 us on a quiet system. With scattering on its own
+  core it took 2.6 us, on all four cores 15 us, and with writes alone on all
+  four 25 us. Those are averages of short runs. The longest was 34 us.
+- **Different hardware has different weak places**, and needs other sources
+  beside this one: DMA and interrupts from network and disk traffic, cache
+  lines that several cores write, wide vector instructions that slow the
+  clock, page mapping and system calls. Choose those that the target has.
+- **It can run during development, and in a shipping system** where the
+  margin has to be shown to hold. There it costs power and heat, and slows
+  what the other cores do whatever its priority is, so somebody decides that
+  it runs.
 
 ## Measurements that cannot be right
 
