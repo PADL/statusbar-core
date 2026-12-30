@@ -42,7 +42,7 @@ TEST(call_history, a_few_calls_come_back_as_they_were_noted)
 {
     CallHistory history;
     note_from(history, 1, 5);
-    EXPECT_TRUE(history.set_aside(EvidenceReason::almost_blown, {.calls = 5, .almost_blown = 1}));
+    EXPECT_TRUE(history.set_aside(EvidenceReason::almost_blown, {.calls = 5, .almost_blown = 1}, {}));
     auto const evidence = history.take().value();
     EXPECT_TRUE(evidence.reason == EvidenceReason::almost_blown);
     EXPECT_EQ(evidence.record.calls, 5U);
@@ -57,7 +57,7 @@ TEST(call_history, only_the_last_calls_are_kept_and_the_oldest_comes_first)
 {
     CallHistory history;
     note_from(history, 1, 100);
-    EXPECT_TRUE(history.set_aside(EvidenceReason::blown, {}));
+    EXPECT_TRUE(history.set_aside(EvidenceReason::blown, {}, {}));
     auto const evidence = history.take().value();
     EXPECT_EQ(evidence.count, Evidence::MAX_CALLS);
     EXPECT_EQ(evidence.calls.front().cycle, 37);
@@ -71,7 +71,7 @@ TEST(call_history, the_call_a_wake_began_with_is_kept_however_many_followed)
     note_from(history, 1, 1);
     history.begin_wake();
     note_from(history, 2, 200);
-    EXPECT_TRUE(history.set_aside(EvidenceReason::blown, {}));
+    EXPECT_TRUE(history.set_aside(EvidenceReason::blown, {}, {}));
     auto const evidence = history.take().value();
     EXPECT_TRUE(evidence.began == call(2));
     EXPECT_EQ(evidence.calls.front().cycle, 138);
@@ -81,15 +81,15 @@ TEST(call_history, the_first_violation_is_kept_until_it_is_taken)
 {
     CallHistory history;
     note_from(history, 1, 3);
-    EXPECT_TRUE(history.set_aside(EvidenceReason::blown, {}));
+    EXPECT_TRUE(history.set_aside(EvidenceReason::blown, {}, {}));
     note_from(history, 10, 3);
-    EXPECT_FALSE(history.set_aside(EvidenceReason::blown, {}));
+    EXPECT_FALSE(history.set_aside(EvidenceReason::blown, {}, {}));
     EXPECT_EQ(history.lost(), 1U);
     auto const first = history.take().value();
     EXPECT_TRUE(first.reason == EvidenceReason::blown);
     EXPECT_EQ(first.calls.front().cycle, 1);
     // What came since is still noted, and is the next evidence's.
-    EXPECT_TRUE(history.set_aside(EvidenceReason::blown, {}));
+    EXPECT_TRUE(history.set_aside(EvidenceReason::blown, {}, {}));
     auto const second = history.take().value();
     EXPECT_EQ(second.count, 3U);
     EXPECT_EQ(second.calls.front().cycle, 10);
@@ -99,9 +99,9 @@ TEST(call_history, a_blown_contract_takes_the_place_of_an_almost_blown_one)
 {
     CallHistory history;
     note_from(history, 1, 3);
-    EXPECT_TRUE(history.set_aside(EvidenceReason::almost_blown, {.almost_blown = 1}));
+    EXPECT_TRUE(history.set_aside(EvidenceReason::almost_blown, {.almost_blown = 1}, {}));
     note_from(history, 10, 2);
-    EXPECT_TRUE(history.set_aside(EvidenceReason::blown, {.blown = 1}));
+    EXPECT_TRUE(history.set_aside(EvidenceReason::blown, {.blown = 1}, {}));
     EXPECT_EQ(history.lost(), 1U);
     auto const evidence = history.take().value();
     EXPECT_TRUE(evidence.reason == EvidenceReason::blown);
@@ -116,9 +116,9 @@ TEST(call_history, an_almost_blown_contract_takes_no_place)
     for (auto const there : {EvidenceReason::almost_blown, EvidenceReason::blown}) {
         CallHistory history;
         note_from(history, 1, 3);
-        EXPECT_TRUE(history.set_aside(there, {}));
+        EXPECT_TRUE(history.set_aside(there, {}, {}));
         note_from(history, 10, 3);
-        EXPECT_FALSE(history.set_aside(EvidenceReason::almost_blown, {}));
+        EXPECT_FALSE(history.set_aside(EvidenceReason::almost_blown, {}, {}));
         EXPECT_EQ(history.lost(), 1U);
         auto const evidence = history.take().value();
         EXPECT_TRUE(evidence.reason == there);
@@ -131,9 +131,9 @@ TEST(call_history, taking_turns_goes_on_after_a_place_was_taken)
     CallHistory history;
     for (int64_t round = 0; round < 5; ++round) {
         note_from(history, round * 10, 2);
-        EXPECT_TRUE(history.set_aside(EvidenceReason::almost_blown, {}));
+        EXPECT_TRUE(history.set_aside(EvidenceReason::almost_blown, {}, {}));
         note_from(history, (round * 10) + 5, 1);
-        EXPECT_TRUE(history.set_aside(EvidenceReason::blown, {}));
+        EXPECT_TRUE(history.set_aside(EvidenceReason::blown, {}, {}));
         auto const evidence = history.take().value();
         EXPECT_EQ(evidence.count, 1U);
         EXPECT_EQ(evidence.calls.front().cycle, (round * 10) + 5);
@@ -141,12 +141,41 @@ TEST(call_history, taking_turns_goes_on_after_a_place_was_taken)
     EXPECT_EQ(history.lost(), 5U);
 }
 
+TEST(call_history, a_wake_that_made_no_call_says_how_late_it_was)
+{
+    LateDecision const dropped{.action = LateAction::blown, .missed = 8, .lateness = Nanoseconds{7'500'000}};
+    CallHistory history;
+    history.begin_wake();
+    note_from(history, 1, 1);
+    history.begin_wake();
+    EXPECT_TRUE(history.set_aside(EvidenceReason::blown, {}, dropped));
+    auto const evidence = history.take().value();
+    // The call before it was on time and is no part of what went wrong.
+    EXPECT_FALSE(evidence.began.has_value());
+    EXPECT_TRUE(evidence.ended == dropped);
+    EXPECT_EQ(evidence.count, 1U);
+}
+
+TEST(call_history, what_a_wake_began_with_does_not_outlive_it)
+{
+    CallHistory history;
+    for (int64_t round = 0; round < 3; ++round) {
+        history.begin_wake();
+        note_from(history, round, 1);
+        EXPECT_TRUE(history.set_aside(EvidenceReason::blown, {}, {}));
+        EXPECT_EQ(history.take().value().began.value().cycle, round);
+        history.begin_wake();
+        EXPECT_TRUE(history.set_aside(EvidenceReason::blown, {}, {}));
+        EXPECT_FALSE(history.take().value().began.has_value());
+    }
+}
+
 TEST(call_history, each_evidence_begins_after_the_one_before)
 {
     CallHistory history;
     for (int64_t round = 0; round < 5; ++round) {
         note_from(history, round * 10, 2);
-        EXPECT_TRUE(history.set_aside(EvidenceReason::blown, {}));
+        EXPECT_TRUE(history.set_aside(EvidenceReason::blown, {}, {}));
         auto const evidence = history.take().value();
         EXPECT_EQ(evidence.count, 2U);
         EXPECT_EQ(evidence.calls.front().cycle, round * 10);

@@ -40,6 +40,9 @@ struct LateDecision
     /// call, the cycles dropped since the call before it, which the call is to be told.
     int64_t missed{0};
 
+    /// For pass_over and blown, how far past its scheduled time the first cycle to drop is.
+    Nanoseconds lateness{0};
+
     auto operator==(LateDecision const&) const noexcept -> bool = default;
 };
 
@@ -58,6 +61,8 @@ struct LateRecord
     uint64_t blown{0};
     uint64_t held_too_long{0};  ///< of those blown, episodes whose calls took too long and not too many
     uint64_t missed{0};         ///< cycles dropped
+    /// The furthest past its scheduled time that a cycle came up, whether it was called or dropped.
+    Nanoseconds latest{0};
 };
 
 /// Decides for one timer. Integers only, no allocation. Single-threaded: the timer's thread asks,
@@ -80,6 +85,7 @@ class LateDecider
             return {};
         }
         behind_ = lateness;
+        came_up(lateness);
         return start(lateness);
     }
 
@@ -89,6 +95,7 @@ class LateDecider
         // Behind by this much more than a call that began on time and took its budget.
         int64_t const slack = (contract_.period() - contract_.budget()).count();
         behind_ = std::max(behind_, Nanoseconds{add_or_max(std::max(lateness.count(), -slack), slack)});
+        came_up(lateness);
         if (lateness < Nanoseconds{0}) {
             end_episode();
             return {};
@@ -115,6 +122,9 @@ class LateDecider
     [[nodiscard]] constexpr auto record() const noexcept -> LateRecord const& { return record_; }
 
   private:
+    /// The next cycle is @p lateness past its scheduled time, or not due yet.
+    constexpr void came_up(Nanoseconds const lateness) noexcept { record_.latest = std::max(record_.latest, lateness); }
+
     constexpr auto start(Nanoseconds const lateness) noexcept -> LateDecision
     {
         if (lateness > contract_.latest_start()) {
@@ -167,7 +177,7 @@ class LateDecider
         int64_t const missed = add_or_max(lateness / contract_.period(), 1);
         untold_ = add_or_max(untold_, missed);
         record_.missed += static_cast<uint64_t>(missed);
-        return {.action = action, .missed = missed};
+        return {.action = action, .missed = missed, .lateness = lateness};
     }
 
     /// The schedule was reached: an episode that ends here was recovered from.

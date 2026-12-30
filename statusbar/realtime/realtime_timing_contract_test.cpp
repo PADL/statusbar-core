@@ -360,6 +360,28 @@ TEST(late_decider, slow_calls_that_take_long_to_catch_up_are_almost_blown)
     EXPECT_EQ(decider.record().almost_blown, 1U);
 }
 
+TEST(late_decider, the_latest_a_cycle_came_up_is_kept_whatever_became_of_it)
+{
+    LateDecider catches{check_contract(catching_up(), PUNCTUAL).value()};
+    (void)catches.woken(30us);
+    EXPECT_TRUE(catches.record().latest == 30us);
+    catches.took(25us);
+    (void)catches.returned(70us);
+    EXPECT_TRUE(catches.record().latest == 70us);
+    catches.took(25us);
+    (void)catches.returned(-1us);
+    (void)catches.woken(0ns);
+    EXPECT_TRUE(catches.record().latest == 70us);
+
+    auto terms = catching_up();
+    terms.late = SkipLate{.longest_stall = 1ms};
+    LateDecider skips{check_contract(terms, PUNCTUAL).value()};
+    EXPECT_TRUE(skips.woken(900us).lateness == 900us);
+    EXPECT_TRUE(skips.woken(3ms).lateness == 3ms);
+    EXPECT_TRUE(skips.record().latest == 3ms);
+    EXPECT_EQ(skips.record().calls, 0U);
+}
+
 TEST(late_decider, each_wake_is_measured_by_itself)
 {
     auto terms = catching_up();
@@ -397,7 +419,7 @@ TEST(late_decider, too_long_a_stall_blows_the_contract_and_the_next_call_is_told
     LateDecider decider{check_contract(catching_up(), PUNCTUAL).value()};
     // After the eleven calls the next cycle is 900 us late: it, and the seven due after it.
     auto const blown = run_out(decider, 2ms, 25us);
-    EXPECT_TRUE(blown == (LateDecision{.action = LateAction::blown, .missed = 8}));
+    EXPECT_TRUE(blown == (LateDecision{.action = LateAction::blown, .missed = 8, .lateness = 900us}));
     EXPECT_EQ(decider.record().calls, 11U);
     EXPECT_EQ(decider.record().blown, 1U);
     EXPECT_EQ(decider.record().almost_blown, 0U);
@@ -500,9 +522,10 @@ TEST(late_decider, a_contract_that_skips_drops_what_cannot_meet_its_deadline)
 {
     LateDecider decider{check_contract(skipping(), PUNCTUAL).value()};
     EXPECT_TRUE(decider.woken(75us) == call());
-    EXPECT_TRUE(decider.returned(75us + 1ns) == (LateDecision{.action = LateAction::pass_over, .missed = 1}));
+    EXPECT_TRUE(
+        decider.returned(75us + 1ns) == (LateDecision{.action = LateAction::pass_over, .missed = 1, .lateness = 75us + 1ns}));
     // A cycle due at this very instant is dropped too: the next one is ahead.
-    EXPECT_TRUE(decider.woken(250us) == (LateDecision{.action = LateAction::pass_over, .missed = 3}));
+    EXPECT_TRUE(decider.woken(250us) == (LateDecision{.action = LateAction::pass_over, .missed = 3, .lateness = 250us}));
     EXPECT_TRUE(decider.woken(0ns) == call(4));
     EXPECT_EQ(decider.record().skips, 2U);
     EXPECT_EQ(decider.record().late, 2U);
@@ -517,7 +540,7 @@ TEST(late_decider, a_contract_that_skips_is_blown_past_its_longest_stall)
     EXPECT_EQ(decider.record().almost_blown, 0U);
     EXPECT_TRUE(decider.woken(1ms).action == LateAction::pass_over);
     EXPECT_EQ(decider.record().almost_blown, 1U);
-    EXPECT_TRUE(decider.woken(1ms + 1ns) == (LateDecision{.action = LateAction::blown, .missed = 9}));
+    EXPECT_TRUE(decider.woken(1ms + 1ns) == (LateDecision{.action = LateAction::blown, .missed = 9, .lateness = 1ms + 1ns}));
     EXPECT_EQ(decider.record().blown, 1U);
     EXPECT_EQ(decider.record().skips, 2U);
 }

@@ -64,7 +64,8 @@ namespace statusbar::realtime {
         "stalls skipped {}\n"
         "almost blown {}\n"
         "blown {} ({} held the core too long)\n"
-        "cycles missed {}\n",
+        "cycles missed {}\n"
+        "latest a cycle came up {}\n",
         record.calls,
         record.late,
         record.over_budget,
@@ -76,7 +77,8 @@ namespace statusbar::realtime {
         record.almost_blown,
         record.blown,
         record.held_too_long,
-        record.missed);
+        record.missed,
+        microseconds_text(record.latest));
 }
 
 [[nodiscard]] inline auto call_text(CallRecord const& call) -> std::string
@@ -89,11 +91,25 @@ namespace statusbar::realtime {
         call.missed);
 }
 
-/// Why @p evidence was kept, the call it began with, and the last @p most calls.
+/// How the wake of @p evidence went: the call it began with and what it dropped.
+[[nodiscard]] inline auto wake_text(Evidence const& evidence) -> std::string
+{
+    std::string text = evidence.began ? "it began with " + call_text(*evidence.began) : std::string{"the wake made no call"};
+    if (evidence.ended.missed > 0) {
+        std::format_to(
+            std::back_inserter(text),
+            "; it dropped {}, the first {} late",
+            evidence.ended.missed,
+            microseconds_text(evidence.ended.lateness));
+    }
+    return text;
+}
+
+/// Why @p evidence was kept, how its wake went, and the last @p most calls.
 [[nodiscard]] inline auto evidence_text(Evidence const& evidence, size_t const most) -> std::string
 {
-    std::string text = std::format(
-        "{}: it began with {}\n", evidence.reason == EvidenceReason::blown ? "BLOWN" : "almost blown", call_text(evidence.began));
+    std::string text =
+        std::format("{}: {}\n", evidence.reason == EvidenceReason::blown ? "BLOWN" : "almost blown", wake_text(evidence));
     size_t const filled = std::min(evidence.count, evidence.calls.size());
     for (auto const& call : std::span{evidence.calls}.first(filled).last(std::min(filled, most))) {
         text += "    " + call_text(call) + "\n";

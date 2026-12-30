@@ -22,7 +22,8 @@ auto has(std::string const& text, std::string const& part) -> bool
 /// Evidence of @p count calls, cycles 1 and on.
 auto evidence_of(size_t const count) -> Evidence
 {
-    Evidence evidence{.reason = EvidenceReason::blown, .began = {.cycle = 1, .lateness = Nanoseconds{1500}}, .count = count};
+    Evidence evidence{
+        .reason = EvidenceReason::blown, .began = CallRecord{.cycle = 1, .lateness = Nanoseconds{1500}}, .count = count};
     for (size_t i = 0; i < count; ++i) {
         evidence.calls.at(i) = {.cycle = static_cast<int64_t>(i) + 1};
     }
@@ -61,7 +62,8 @@ TEST(contract_report, every_count_is_in_its_place)
          .almost_blown = 9,
          .blown = 10,
          .held_too_long = 11,
-         .missed = 12});
+         .missed = 12,
+         .latest = Nanoseconds{13}});
     EXPECT_EQ(
         text,
         std::string{"calls 1\n"
@@ -72,7 +74,8 @@ TEST(contract_report, every_count_is_in_its_place)
                     "stalls skipped 8\n"
                     "almost blown 9\n"
                     "blown 10 (11 held the core too long)\n"
-                    "cycles missed 12\n"});
+                    "cycles missed 12\n"
+                    "latest a cycle came up 0.013 us\n"});
 }
 
 TEST(contract_report, evidence_shows_how_it_began_and_the_last_calls)
@@ -82,6 +85,18 @@ TEST(contract_report, evidence_shows_how_it_began_and_the_last_calls)
     EXPECT_FALSE(has(text, "cycle 3 "));
     EXPECT_TRUE(has(text, "cycle 4 "));
     EXPECT_TRUE(has(text, "cycle 5 "));
+}
+
+TEST(contract_report, evidence_says_what_was_dropped)
+{
+    auto evidence = evidence_of(1);
+    EXPECT_FALSE(has(evidence_text(evidence, 1), "dropped"));
+    evidence.ended = {.action = LateAction::blown, .missed = 8, .lateness = Nanoseconds{7'500'000}};
+    EXPECT_TRUE(
+        has(evidence_text(evidence, 1),
+            "1.500 us late, took 0.000 us, 0 missed before it; it dropped 8, the first 7500.000 us late\n"));
+    evidence.began.reset();
+    EXPECT_TRUE(has(evidence_text(evidence, 1), "BLOWN: the wake made no call; it dropped 8, the first 7500.000 us late\n"));
 }
 
 TEST(contract_report, evidence_of_fewer_calls_shows_them_all)

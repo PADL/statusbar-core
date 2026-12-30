@@ -119,7 +119,8 @@ class Timer : public TimerBase
     [[nodiscard]] auto schedule() const noexcept -> TimerSchedule<ClockAdapterT> const& { return schedule_; }
 
     /// What this timer has been through under its contract, as of its last wait. Any thread may
-    /// ask. All zero for a timer without one, whose stats() say how its wakes went.
+    /// ask. All zero for a timer without one, whose stats() say how its wakes went. The stats() of a
+    /// timer with one are of the calls it made: a cycle that was dropped is only here.
     [[nodiscard]] auto late_record() const noexcept -> LateRecord { return late_record_.load(); }
 
     /// The calls that led up to a contract that was blown or nearly so, if any wait to be taken.
@@ -232,7 +233,7 @@ class Timer : public TimerBase
         LateRecord const before = kept_->decider.record();
         auto const decision = serve_due(schedule_, kept_->decider, lateness, port);
         late_record_.store(kept_->decider.record());
-        keep_evidence(worth_keeping(decision, before, kept_->decider.record()));
+        keep_evidence(worth_keeping(decision, before, kept_->decider.record()), decision);
         if (decision.action == LateAction::blown) {
             tell_blown(decision.missed);
         }
@@ -247,12 +248,12 @@ class Timer : public TimerBase
         return Port{*this};
     }
 
-    /// Set the calls so far aside, where there is a @p reason to.
-    auto keep_evidence(std::optional<EvidenceReason> const reason) noexcept -> void
+    /// Set the calls so far aside, where there is a @p reason to. The wake ended as @p ended.
+    auto keep_evidence(std::optional<EvidenceReason> const reason, LateDecision const& ended) noexcept -> void
     {
         if (history_ && reason) {
             // Evidence that has to be given up is counted by the history.
-            (void)history_->set_aside(*reason, kept_->decider.record());
+            (void)history_->set_aside(*reason, kept_->decider.record(), ended);
         }
     }
 

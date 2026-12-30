@@ -143,7 +143,7 @@ TEST(serve_due, a_blown_contract_goes_on_at_the_next_cycle_ahead)
 {
     Bench bench{CATCHING_UP};
     auto const decision = bench.wake(2ms);
-    EXPECT_TRUE(decision == (LateDecision{.action = LateAction::blown, .missed = 8}));
+    EXPECT_TRUE(decision == (LateDecision{.action = LateAction::blown, .missed = 8, .lateness = 900us}));
     EXPECT_EQ(bench.told.size(), 11U);
     // Cycles 12 to 22 were called and 23 to 30 dropped.
     EXPECT_EQ(bench.schedule.wake_count(), 31);
@@ -157,7 +157,7 @@ TEST(serve_due, a_blown_contract_goes_on_at_the_next_cycle_ahead)
 TEST(serve_due, skipping_drops_the_late_cycle_and_tells_the_next_call)
 {
     Bench bench{SKIPPING};
-    EXPECT_TRUE(bench.wake(300us) == (LateDecision{.action = LateAction::pass_over, .missed = 3}));
+    EXPECT_TRUE(bench.wake(300us) == (LateDecision{.action = LateAction::pass_over, .missed = 3, .lateness = 300us}));
     EXPECT_TRUE(bench.told.empty());
     EXPECT_EQ(bench.schedule.wake_count(), 15);
     EXPECT_TRUE(bench.schedule.deadline().raw_deadline > bench.now);
@@ -169,7 +169,7 @@ TEST(serve_due, skipping_drops_the_late_cycle_and_tells_the_next_call)
 TEST(serve_due, one_dropped_cycle_moves_the_schedule_one_on)
 {
     Bench bench{SKIPPING};
-    EXPECT_TRUE(bench.wake(100us) == (LateDecision{.action = LateAction::pass_over, .missed = 1}));
+    EXPECT_TRUE(bench.wake(100us) == (LateDecision{.action = LateAction::pass_over, .missed = 1, .lateness = 100us}));
     EXPECT_EQ(bench.schedule.wake_count(), 13);
 }
 

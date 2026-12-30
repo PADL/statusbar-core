@@ -439,7 +439,7 @@ TEST(call_history, evidence_taken_by_another_thread_is_whole)
             history.note({.cycle = cycle, .lateness = Nanoseconds{cycle}});
             if ((cycle % 7) == 0) {
                 // Refused while the other thread is still busy with the last.
-                (void)history.set_aside(EvidenceReason::blown, {.calls = static_cast<uint64_t>(cycle)});
+                (void)history.set_aside(EvidenceReason::blown, {.calls = static_cast<uint64_t>(cycle)}, {});
             }
         }
         done.store(true);
@@ -470,7 +470,7 @@ TEST(call_history, evidence_that_gives_way_while_another_thread_takes_it_is_whol
             history.note({.cycle = cycle, .lateness = Nanoseconds{cycle}});
             // Odd cycles are blown, and take the place of the even one before where they can.
             auto const reason = (cycle % 2) == 0 ? EvidenceReason::almost_blown : EvidenceReason::blown;
-            (void)history.set_aside(reason, {.calls = static_cast<uint64_t>(cycle)});  // lost ones are counted below
+            (void)history.set_aside(reason, {.calls = static_cast<uint64_t>(cycle)}, {});  // lost ones are counted below
         }
         done.store(true);
     }};

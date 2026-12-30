@@ -55,10 +55,13 @@ struct Evidence
 
     EvidenceReason reason{EvidenceReason::blown};
     LateRecord record{};  ///< the timer's counts when it happened
+    /// How that wake ended. Where it dropped cycles, how many and how late the first of them was.
+    LateDecision ended{};
     /// The first call of the wake that ended in the violation. It ran too long, or its lateness
     /// says the thread was woken too late. The calls made to catch up may have pushed it out of
-    /// `calls`.
-    CallRecord began{};
+    /// `calls`. Empty where the wake made no call: it came so late that its cycles were dropped,
+    /// and `ended` says how late.
+    std::optional<CallRecord> began{};
     size_t count{0};  ///< how many of `calls` are filled, the oldest first
     std::array<CallRecord, MAX_CALLS> calls{};
 };
@@ -75,8 +78,8 @@ class CallHistory
   public:
     CallHistory() noexcept = default;
 
-    /// The timer's thread: the next call noted is the first of a wake.
-    void begin_wake() noexcept { at_wake_ = true; }
+    /// The timer's thread: a wake begins, and has made no call yet.
+    void begin_wake() noexcept { buffers_[noting_].began.reset(); }
 
     /// The timer's thread: note a call.
     void note(CallRecord const& call) noexcept
@@ -84,15 +87,16 @@ class CallHistory
         Buffer& buffer = buffers_[noting_];
         buffer.calls[buffer.noted % Evidence::MAX_CALLS] = call;
         ++buffer.noted;
-        if (at_wake_) {
+        if (!buffer.began) {
             buffer.began = call;
-            at_wake_ = false;
         }
     }
 
     /// The timer's thread: set aside the calls noted since the last time, for @p reason.
+    /// @param record The timer's counts, this violation included
+    /// @param ended How the wake of the violation ended
     /// @return false when the evidence before it has not been taken and keeps its place: this is lost
-    auto set_aside(EvidenceReason const reason, LateRecord const& record) noexcept -> bool
+    auto set_aside(EvidenceReason const reason, LateRecord const& record, LateDecision const& ended) noexcept -> bool
     {
         if (!make_room(reason)) {
             lost_.add();
@@ -100,6 +104,7 @@ class CallHistory
         }
         buffers_[noting_].reason = reason;
         buffers_[noting_].record = record;
+        buffers_[noting_].ended = ended;
         change_over();
         return true;
     }
@@ -126,7 +131,8 @@ class CallHistory
         uint64_t noted{0};
         EvidenceReason reason{EvidenceReason::blown};
         LateRecord record{};
-        CallRecord began{};
+        LateDecision ended{};
+        std::optional<CallRecord> began{};
     };
 
     /// Where the evidence set aside is. The timer's thread fills an empty place, and empties one
@@ -174,7 +180,8 @@ class CallHistory
     [[nodiscard]] static auto in_order(Buffer const& buffer) noexcept -> Evidence
     {
         auto const count = static_cast<size_t>(std::min<uint64_t>(buffer.noted, Evidence::MAX_CALLS));
-        Evidence evidence{.reason = buffer.reason, .record = buffer.record, .began = buffer.began, .count = count};
+        Evidence evidence{
+            .reason = buffer.reason, .record = buffer.record, .ended = buffer.ended, .began = buffer.began, .count = count};
         uint64_t const first = buffer.noted - count;
         for (size_t i = 0; i < count; ++i) {
             evidence.calls[i] = buffer.calls[(first + i) % Evidence::MAX_CALLS];
@@ -183,7 +190,6 @@ class CallHistory
     }
 
     std::array<Buffer, 2> buffers_{};
-    bool at_wake_{false};  ///< the timer's thread's
     size_t noting_{0};     ///< the timer's thread's
     size_t set_aside_{1};  ///< written by the timer's thread, and only while the place is empty
     std::atomic<Place> place_{Place::empty};
