@@ -5,16 +5,21 @@
 
 #include "statusbar/itc/itc_stop_token.hpp"
 #include "statusbar/logging/logging.hpp"
+#include "statusbar/realtime/realtime_call_history.hpp"
 #include "statusbar/realtime/realtime_clock.hpp"
+#include "statusbar/realtime/realtime_contract_schedule.hpp"
+#include "statusbar/realtime/realtime_late_decider.hpp"
 #include "statusbar/realtime/realtime_timer.hpp"
 #include "statusbar/realtime/realtime_timer_base.hpp"
 #include "statusbar/realtime/realtime_timer_config.hpp"
 #include "statusbar/realtime/realtime_timer_event.hpp"
+#include "statusbar/realtime/realtime_timing_contract.hpp"
 #include "statusbar/stats/stats.hpp"
 #include "statusbar/status/throw_or_abort.hpp"
 
 #include <atomic>
 #include <memory>
+#include <optional>
 #include <print>
 #include <stdexcept>
 #include <vector>
@@ -60,6 +65,30 @@ class AnyTimer
         return AnyTimer{std::make_unique<Timer<ClockAdapterT>>(config, std::move(callback), std::move(adapter))};
     }
 
+    /// Create an AnyTimer that keeps @p contract, scheduled on the reference clock
+    /// (CLOCK_MONOTONIC_RAW)
+    /// @param config Timer configuration, whose period the contract's takes the place of
+    /// @param contract The terms, accepted by check_contract()
+    /// @param calls The functions to call for each cycle and when the contract is blown
+    static auto create(TimerConfig const& config, CheckedContract const& contract, ContractCalls<MonotonicRawClock> calls)
+        -> AnyTimer
+    {
+        return AnyTimer{std::make_unique<Timer<>>(config, contract, std::move(calls))};
+    }
+
+    /// Create an AnyTimer that keeps @p contract, on a clock adapter or on a clock known by a
+    /// published line. The other parameters are as above.
+    /// @param adapter The timer's clock (moved into timer)
+    template <TimerClockType ClockAdapterT>
+    static auto create(
+        TimerConfig const& config,
+        ClockAdapterT adapter,
+        CheckedContract const& contract,
+        ContractCalls<typename ClockAdapterT::clock_type> calls) -> AnyTimer
+    {
+        return AnyTimer{std::make_unique<Timer<ClockAdapterT>>(config, contract, std::move(calls), std::move(adapter))};
+    }
+
     ~AnyTimer() = default;
 
     // Move-only
@@ -99,6 +128,12 @@ class AnyTimer
         }
         return {};
     }
+
+    /// What the timer has been through under its contract (TimerBase::late_record())
+    [[nodiscard]] auto late_record() const noexcept -> LateRecord { return impl_ ? impl_->late_record() : LateRecord{}; }
+
+    /// The calls before a contract that was blown or nearly so (TimerBase::take_evidence())
+    [[nodiscard]] auto take_evidence() noexcept -> std::optional<Evidence> { return impl_ ? impl_->take_evidence() : std::nullopt; }
 
     /// Get timer configuration
     [[nodiscard]] auto config() const -> TimerConfig const&

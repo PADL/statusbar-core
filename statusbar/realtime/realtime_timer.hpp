@@ -118,15 +118,12 @@ class Timer : public TimerBase
     /// writes it; read it from another thread only while the timer is stopped.
     [[nodiscard]] auto schedule() const noexcept -> TimerSchedule<ClockAdapterT> const& { return schedule_; }
 
-    /// What this timer has been through under its contract, as of its last wait. Any thread may
-    /// ask. All zero for a timer without one, whose stats() say how its wakes went. The stats() of a
-    /// timer with one are of the calls it made: a cycle that was dropped is only here.
-    [[nodiscard]] auto late_record() const noexcept -> LateRecord { return late_record_.load(); }
+    [[nodiscard]] auto late_record() const noexcept -> LateRecord override { return late_record_.load(); }
 
-    /// The calls that led up to a contract that was blown or nearly so, if any wait to be taken.
-    /// One thread besides the timer's may ask. Always empty without a contract, or where
-    /// TimerConfig::keep_call_history is false.
-    [[nodiscard]] auto take_evidence() noexcept -> std::optional<Evidence> { return history_ ? history_->take() : std::nullopt; }
+    [[nodiscard]] auto take_evidence() noexcept -> std::optional<Evidence> override
+    {
+        return history_ ? history_->take() : std::nullopt;
+    }
 
   protected:
     /// Block until the adapter's clock is ready (for clocks like gPTP that

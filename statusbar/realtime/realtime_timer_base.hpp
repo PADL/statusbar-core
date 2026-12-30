@@ -4,6 +4,8 @@
 // SPDX-License-Identifier: MIT
 
 #include "statusbar/itc/itc_stop_token.hpp"
+#include "statusbar/realtime/realtime_call_history.hpp"
+#include "statusbar/realtime/realtime_late_decider.hpp"
 #include "statusbar/realtime/realtime_monotonic_line.hpp"
 #include "statusbar/realtime/realtime_monotonic_raw_line.hpp"
 #include "statusbar/realtime/realtime_timer_config.hpp"
@@ -46,6 +48,16 @@ class TimerBase
 
     [[nodiscard]] auto is_running() const noexcept -> bool { return is_running_atomic(); }
     [[nodiscard]] auto stats() const noexcept -> stats::AtomicWakeStats::Snapshot { return stats_.snapshot(); }
+    /// What the timer has been through under its contract, as of its last wait. Any thread may ask.
+    /// All zero for a timer without one, whose stats() say how its wakes went. The stats() of a
+    /// timer with one are of the calls it made: a cycle that was dropped is only here.
+    [[nodiscard]] virtual auto late_record() const noexcept -> LateRecord { return {}; }
+
+    /// The calls that led up to a contract that was blown or nearly so, if any wait to be taken.
+    /// One thread besides the timer's may ask. Always empty without a contract, or where
+    /// TimerConfig::keep_call_history is false.
+    [[nodiscard]] virtual auto take_evidence() noexcept -> std::optional<Evidence> { return std::nullopt; }
+
     [[nodiscard]] auto config() const noexcept -> TimerConfig const& { return config_; }
     [[nodiscard]] auto period_ns() const noexcept -> int64_t { return config_.period_ns; }
     [[nodiscard]] auto compensation_ns() const noexcept -> int64_t { return config_.compensation_ns; }

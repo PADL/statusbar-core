@@ -1876,4 +1876,56 @@ TEST(realtime_timer_stop, a_timer_whose_thread_left_on_its_own_starts_again)
     EXPECT_FALSE(timer.thread_joinable());
 }
 
+// Tests: AnyTimer with a contract
+//
+
+namespace {
+
+/// A 1 ms contract that skips late work.
+auto a_skipping_millisecond() -> CheckedContract
+{
+    using namespace std::chrono_literals;
+    return check_contract(
+               {.period = 1ms,
+                .deadline = 1ms,
+                .budget = 100us,
+                .late = SkipLate{.longest_stall = 10ms},
+                .blown = BlownAction::tell_application},
+               {.earliest = 0ns, .latest = 0ns})
+        .value();
+}
+
+}  // namespace
+
+TEST(any_timer_contract, the_contract_sets_the_period_on_any_clock)
+{
+    TimerConfig config;
+    config.period_ns = 7;
+    auto const on_raw = AnyTimer::create(
+        config,
+        a_skipping_millisecond(),
+        {.call = [](TimerEvent<MonotonicRawClock> const&, AtomicWakeStats::Snapshot const&) {},
+         .blown = [](ContractBlown<MonotonicRawClock> const&) {}});
+    EXPECT_EQ(on_raw.config().period_ns, 1'000'000);
+
+    PublishedLine<RawClockToClock<GptpClock0>> published;
+    auto const on_line = AnyTimer::create(
+        config,
+        GptpLineClock{published},
+        a_skipping_millisecond(),
+        {.call = [](TimerEvent<GptpClock0> const&, AtomicWakeStats::Snapshot const&) {},
+         .blown = [](ContractBlown<GptpClock0> const&) {}});
+    EXPECT_EQ(on_line.config().period_ns, 1'000'000);
+}
+
+TEST(any_timer_contract, without_a_contract_there_is_nothing_to_tell)
+{
+    AnyTimer empty;
+    EXPECT_EQ(empty.late_record().calls, 0U);
+    EXPECT_FALSE(empty.take_evidence().has_value());
+    auto plain = AnyTimer::create(TimerConfig{}, [](TimerEvent<MonotonicRawClock> const&, AtomicWakeStats::Snapshot const&) {});
+    EXPECT_EQ(plain.late_record().calls, 0U);
+    EXPECT_FALSE(plain.take_evidence().has_value());
+}
+
 TEST_MAIN(statusbar_realtime, realtime_timer_test)

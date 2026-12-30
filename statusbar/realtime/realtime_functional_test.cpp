@@ -430,6 +430,26 @@ TEST(contract_timer, the_calls_before_a_tripwire_are_kept_when_asked_for)
     }
 }
 
+TEST(contract_timer, an_any_timer_tells_of_its_contract)
+{
+    TimerConfig config;
+    config.cpu = -1;
+    auto timer = AnyTimer::create(
+        config,
+        one_millisecond(BlownAction::tripwire),
+        {.call = [](TimerEvent<MonotonicRawClock> const&,
+                    AtomicWakeStats::Snapshot const&) { std::this_thread::sleep_for(std::chrono::milliseconds(2)); },
+         .blown = [](ContractBlown<MonotonicRawClock> const&) {}});
+    timer.start();
+    // Every call takes longer than its period, so the contract is blown and the thread leaves by itself.
+    while (timer.is_running()) {
+        std::this_thread::yield();
+    }
+    timer.stop();
+    EXPECT_EQ(timer.late_record().blown, 1U);
+    EXPECT_TRUE(timer.take_evidence().value().reason == EvidenceReason::blown);
+}
+
 TEST(call_history, evidence_taken_by_another_thread_is_whole)
 {
     CallHistory history;
