@@ -2221,6 +2221,7 @@ TEST(net_message_reactor, the_told_time_is_read_from_the_reactors_default_clock)
 {
     auto const as_ns = [](auto const at) { return std::chrono::nanoseconds{at.time_since_epoch()}.count(); };
     int64_t const before = monotonic_ns();
+    static_assert(std::is_same_v<decltype(read_told_time()), ReactorClock::time_point>);
     int64_t const told = as_ns(read_told_time());
     int64_t const after = monotonic_ns();
     EXPECT_TRUE((before <= told) && (told <= after));

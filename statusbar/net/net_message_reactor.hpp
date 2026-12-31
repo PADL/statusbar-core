@@ -11,6 +11,7 @@
 
 #include "statusbar/itc/itc_stop_token.hpp"
 #include "statusbar/sg14/inplace_function.h"
+#include "statusbar/timeline/timeline.hpp"
 
 #include <poll.h>
 
@@ -71,10 +72,10 @@ using ClockFn = statusbar::sg14::inplace_function<int64_t(), 64>;
 /// The time now, for what a program tells its state machines where it starts and stops them: the clock
 /// of a reactor that runs on monotonic_ns(). Inside a callback, use the time the callback was given.
 ///
-/// This is an sm::TimePoint, in 4.x and in 5.0.0, where that becomes a timeline::ToldClock time point.
-[[nodiscard]] inline auto read_told_time() -> std::chrono::steady_clock::time_point
+/// This is an sm::TimePoint and a ReactorClock time point: all three are timeline::ToldClock's.
+[[nodiscard]] inline auto read_told_time() -> timeline::ToldClock::time_point
 {
-    return std::chrono::steady_clock::time_point{std::chrono::nanoseconds{monotonic_ns()}};
+    return timeline::ToldClock::from_ns(monotonic_ns());
 }
 
 /// Message-oriented reactor with injected clock.

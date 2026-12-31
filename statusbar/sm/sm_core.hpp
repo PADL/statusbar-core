@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "statusbar/sm/sm_base.hpp"
+#include "statusbar/timeline/timeline.hpp"
 
 #include <array>
 #include <chrono>
@@ -17,14 +18,14 @@ namespace statusbar::sm {
 // Time Types
 //
 
-/// The control plane's clock: std::chrono::steady_clock (CLOCK_MONOTONIC on
-/// Linux), deliberately. The protocol state machines run timers of hundreds of
-/// milliseconds and the reactor polls on this clock, so NTP/phc2sys slew is
-/// harmless here. Timing, stamps and deadlines live on CLOCK_MONOTONIC_RAW
-/// (realtime::MonotonicRawClock) instead; do not "fix" this one to match. A
-/// state machine is told its time (the TimePoint parameters); it never reads
-/// this clock itself.
-using Clock = std::chrono::steady_clock;
+/// The control plane's clock: the time the program's logic is told. A state
+/// machine is told its time (the TimePoint parameters) and cannot read it: the
+/// clock has no now(). The program chooses the source where it makes its
+/// reactor or its timer, and that source never jumps and never goes backwards:
+/// CLOCK_MONOTONIC in most programs, a board's uptime, a capture's stamps or a
+/// test's numbers in others. Stamps and deadlines of the real-time path are on
+/// realtime::MonotonicRawClock instead, a different type.
+using Clock = timeline::ToldClock;
 using TimePoint = Clock::time_point;
 
 //

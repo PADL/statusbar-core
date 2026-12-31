@@ -40,9 +40,9 @@ types below are grouped to match.
   `enum_count` traits; `enum_name<V>` / `type_name<T>` /
   `function_name<F>` constexpr reflections on `std::source_location`;
   `EnumNamesFor<E, Count>`; `FixedString<Capacity>`.
-- **:core** — `Clock` / `TimePoint` (`std::chrono::steady_clock`, the
-  control-plane clock, deliberately not `CLOCK_MONOTONIC_RAW`: a machine
-  is told its `TimePoint` and never reads the clock itself); `Transition<Context, StateEnum>`
+- **:core** — `Clock` / `TimePoint` (`timeline::ToldClock`, the
+  control-plane clock: a machine is told its `TimePoint` and cannot read
+  the clock, which has no `now()`); `Transition<Context, StateEnum>`
   (next state + action pointer + reflected name + valid flag);
   `Transitions<Def>` helper exposing `action<Fn>()` and `transition()`;
   `TransitionTable<Def>` indexed by `[state][event]`, with optional

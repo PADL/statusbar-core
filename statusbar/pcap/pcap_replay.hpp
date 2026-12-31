@@ -9,6 +9,7 @@
 #include "statusbar/pcap/pcap_error.hpp"
 #include "statusbar/pcap/pcapng_reader.hpp"
 #include "statusbar/status/status.hpp"
+#include "statusbar/timeline/timeline.hpp"
 
 #include <chrono>
 #include <concepts>
@@ -22,10 +23,10 @@
 
 namespace statusbar::pcap {
 
-/// Steady-clock time point used to express synthetic replay time.
-/// Matches statusbar::sm::TimePoint so state machines can consume it directly
-/// without depending on the sm module from here.
-using ReplayTime = std::chrono::steady_clock::time_point;
+/// The synthetic time of a replay: a time point of the clock a program's logic
+/// is told. It is the type of statusbar::sm::TimePoint, so a state machine
+/// takes it as it is, and this module does not depend on sm.
+using ReplayTime = timeline::ToldClock::time_point;
 
 /// The synthetic time of a packet @p ts_us microseconds after the first, or
 /// nothing when that is more than ReplayTime's own count holds: the

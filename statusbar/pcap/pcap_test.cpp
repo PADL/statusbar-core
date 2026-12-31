@@ -9,6 +9,7 @@
 #include "statusbar/ieee/ieee.hpp"
 #include "statusbar/test/test.hpp"
 #include "statusbar/test/test_temp_dir.hpp"
+#include "statusbar/timeline/timeline.hpp"
 
 #include <unistd.h>
 
@@ -20,6 +21,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -3414,6 +3416,7 @@ TEST(pcap_replay, the_time_of_a_packet_is_given_only_when_it_fits)
     using std::chrono::duration_cast;
     using std::chrono::microseconds;
     auto const farthest = static_cast<uint64_t>(duration_cast<microseconds>(ReplayTime::duration::max()).count());
+    static_assert(std::is_same_v<ReplayTime, statusbar::timeline::ToldClock::time_point>);
     EXPECT_TRUE(replay_time_at(0) == ReplayTime{});
     EXPECT_TRUE(replay_time_at(2'500'000) == (ReplayTime{} + microseconds{2'500'000}));
     auto const last = replay_time_at(farthest);

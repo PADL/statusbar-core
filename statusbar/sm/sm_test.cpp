@@ -416,6 +416,14 @@ static_assert(generate_markdown_table<without_uct::Machine>().size() > 50, "Mark
 // Base Partition Tests - Reflection
 //
 
+// A state machine is told its time and cannot read it: its clock is the told clock, which has no now().
+template <typename C>
+concept ClockThatCanBeRead = requires { C::now(); };
+static_assert(std::is_same_v<statusbar::sm::Clock, statusbar::timeline::ToldClock>);
+static_assert(!ClockThatCanBeRead<statusbar::sm::Clock>);
+static_assert(ClockThatCanBeRead<std::chrono::steady_clock>);
+static_assert(!std::is_constructible_v<statusbar::sm::TimePoint, std::chrono::steady_clock::time_point>);
+
 TEST(sm_base, enum_name_reflection)
 {
     // Test enum name reflection

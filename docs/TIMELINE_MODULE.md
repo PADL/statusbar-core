@@ -23,8 +23,10 @@ from, so there should be few of these calls, at the edge of the program.
 
 - `net::ReactorClock` is this clock. A `net::TimedPollable` is told its time
   points.
-- `sm::Clock` is `std::chrono::steady_clock` in 4.x and becomes this clock in
-  5.0.0.
+- `sm::Clock` is this clock since 5.0.0. In 4.x it was
+  `std::chrono::steady_clock`.
+- `pcap::ReplayTime` is a time point of this clock, so a state machine takes
+  a replay's time as it is.
 
 ## Code that builds before and after 5.0.0
 

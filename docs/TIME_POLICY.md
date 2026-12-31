@@ -47,7 +47,7 @@ How statusbar code reads, carries and compares time, in every repository
 |---|---|---|
 | Raw monotonic | `realtime::MonotonicRawClock` | The timing reference: every stamp, deadline, interval and measurement. |
 | Monotonic | `realtime::MonotonicClock` | Sleeping only. A sleep to a raw deadline goes through `realtime::MonotonicLine`, the line from raw to monotonic. Never time anything with it. |
-| Control plane | `sm::Clock` / `sm::TimePoint` (`std::chrono::steady_clock`) | ADP, ACMP, AECP, MRP, gPTP port state and the `net::MessageReactor` that drives them. Do not switch it to raw. In 5.0.0 it becomes `timeline::ToldClock`; see [Told time has its own type](#told-time-has-its-own-type). |
+| Control plane | `sm::Clock` / `sm::TimePoint` (`timeline::ToldClock`) | ADP, ACMP, AECP, MRP, gPTP port state and the `net::MessageReactor` that drives them. A state machine is told this time and cannot read it. Do not switch its source to raw. See [Told time has its own type](#told-time-has-its-own-type). |
 | Told time | `timeline::ToldClock` (`net::ReactorClock` is the same type) | The time a program's logic is told, whichever clock the program took it from. It has no `now()`. |
 | gPTP / PHC | `realtime::GptpClock<N>`, PHC nanoseconds | The time a network shares, for whatever has to happen together on it. It can jump when the grandmaster changes. In AVB it is the reference that media clocks are described against: AVTP presentation times, CRF timestamps and launch times are gPTP instants, and a media clock's rate is measured against gPTP. gPTP is not itself a media clock, and one network can carry many of those. Reached through a bridge (`gptp::GptpTimeBridge`, `ptpclient::PtpTimeBridge`). |
 | UTC, TAI | `realtime::UtcClock`, `realtime::TaiClock` | The system clock's timescale and TAI, a fixed 37 s apart (`realtime::to_tai()`); see [The wall clock](#the-wall-clock). Wall-clock output, and media clocks tied to a timescale instead of gPTP, such as two sites joined over a WAN, each disciplined by local GPS. How well it is known is a `realtime::ClockQuality`, whatever disciplines it (local GPS, distant NTP). |
@@ -65,7 +65,7 @@ that reads the clocks; the header is the same for both.
 | Raw monotonic | `CLOCK_MONOTONIC_RAW` | `CLOCK_MONOTONIC_RAW` | the 64-bit cycle counter, or kernel uptime ticks without one |
 | Monotonic | `CLOCK_MONOTONIC`, slewed by NTP and phc2sys | `CLOCK_MONOTONIC`, slewed | the same reading as raw: Zephyr keeps one local count |
 | Sleep to a deadline | `clock_nanosleep(TIMER_ABSTIME)` | relative `mach_wait_until` | `k_sleep` |
-| Control plane (`steady_clock`) | `CLOCK_MONOTONIC` | `CLOCK_MONOTONIC_RAW` (libc++) | the kernel's monotonic count |
+| Control plane (`net::monotonic_ns()`, which reads `steady_clock`) | `CLOCK_MONOTONIC` | `CLOCK_MONOTONIC_RAW` (libc++) | the kernel's monotonic count |
 | UTC | `CLOCK_REALTIME` | `CLOCK_REALTIME` | the kernel's realtime clock, which counts from boot until something sets it |
 | Through a system sleep | raw and monotonic both stop (`CLOCK_BOOTTIME` does not) | raw and monotonic both keep counting | our boards do not sleep |
 
@@ -187,8 +187,11 @@ code below cannot tell which it is, and cannot ask, because the type has no
 - Told time never jumps and never goes backwards, for the reasons under
   [The control-plane clock never jumps](#the-control-plane-clock-never-jumps).
 - Where a program starts and stops its state machines it calls
-  `net::read_told_time()`. Code written with that and with `sm::TimePoint`
-  builds before and after `sm::Clock` changes in 5.0.0.
+  `net::read_told_time()`.
+- `sm::Clock` is this type since 5.0.0, and so is `pcap::ReplayTime`'s
+  clock. In 4.x `sm::Clock` was `std::chrono::steady_clock` and had a
+  `now()`. Code written with `net::read_told_time()` and `sm::TimePoint`
+  builds on both.
 
 ## Scheduled time
 
@@ -569,8 +572,6 @@ Agreed, and not in the code yet:
 
 - **Every realtime timer has a contract** in 5.0.0. In 4.x a timer without
   one behaves as before, and no program uses one yet.
-- **`sm::Clock` becomes `timeline::ToldClock`** in 5.0.0, and loses its
-  `now()`.
 - **A reactor can run on a grid**, so that its ports are told scheduled time.
   A program will turn that on.
 - **Messages can be dropped under overload**, as if they had been lost on
