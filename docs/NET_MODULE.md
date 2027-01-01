@@ -93,6 +93,7 @@ int main() {
 - `statusbar/net/net_linux_mmap.hpp`, `net_linux_xdp.hpp` — Linux `PACKET_MMAP` and AF_XDP contexts (Linux-only). `XdpConfig` chooses the bind mode (`auto_` / `zero_copy` / `copy`) and attach mode (`native` / `generic`, native first with a fall back to generic unless zero-copy was demanded; under `auto_` the program is attached before the socket binds and a generic attach, fresh or adopted, binds copy, since a zero-copy queue is driven only by a native program; under an explicit `copy` or `zero_copy` the bind goes first, so a bind the driver refuses costs no attach and detach), retries a bind refused with EBUSY while the previous socket's queue is still being released, and with a `pin_path` pins the program and its maps under `/sys/fs/bpf/statusbar/<interface>` so a restart adopts the running program instead of re-attaching (`XdpProgram::pin_path_for`, `query`, `owner`, `detach`); the identity that decides adoption is a hash of the embedded object, which is compiled with its directories mapped to fixed names so that the same source and compiler give the same identity in every tree, and an upgrade built elsewhere adopts rather than resets the adapter. When the program did change, the new one is put in place of the pinned one in a single request (`XDP_FLAGS_REPLACE`, the old program named by its pin's descriptor): igb and ice swap programs without the reset that a detach and an attach each cost, the kernel refuses the swap if anything else was attached in between, and `program().swapped()` says it happened. `socket_stats()` counts the user-space side of the rings; `kernel_stats()` reads the kernel's `XDP_STATISTICS`. `set_napi_busy_poll(true)` tells a zero-copy context that its queue's NAPI thread busy polls: once a kick has scheduled the thread, `tx_flush()` skips the kick and leaves the pending flag set, so a kick is still owed if busy poll stops. A busy-polled queue with frames pending and no progress since the last flush is kicked anyway, counted in `tx_flush_stalled`.
 - `statusbar/net/net_xdp_avtp_rules.hpp` — the TCAM rules that steer an AVTP stream ID into AF_XDP, tagged and untagged, and `avtp_payload_offset`.
 - `statusbar/net/net_launch_order.hpp` — `LaunchOrder`, `LaunchKickCheck`, `tai_now_ns()`, `phc_now_ns()` (see "Launch time" below).
+- `statusbar/net/net_launch_stamper.hpp` — `launch::Order`, `launch::KickCheck`, `launch::Window`, `launch::Stamper`: launch times on a typed clock (see "Launch time" below).
 - `statusbar/net/net_tc_launch_time.hpp`, `net_tc_qdisc.hpp` — the launch-time queue (`settle_launch_time_queue`) and the rtnetlink qdisc client under it (`TcControl`, `TcClient`; mqprio, cbs and etf). Linux only.
 - `statusbar/net/net_vlan_link.hpp` — `VlanControl` / `VlanLinkClient`: create and delete an 802.1Q VLAN link over rtnetlink. Linux only.
 - `statusbar/net/net_netlink.hpp` — the netlink framing (`netlink::put_header`, `put_attribute`, `walk_messages`, `walk_attributes`, `find_attribute`, `ack_status`, `end_status`) and, on Linux, `netlink::Socket`, the blocking request/reply socket the netlink clients share.
@@ -310,6 +311,30 @@ and last are kept, and `overflowed()` counts the extra frames. The
 after-kick reading is a lower bound of when a zero-copy NIC has the
 frames, since its driver posts them later from NAPI, so the check can
 miss a late frame there.
+
+**On a typed clock.** `net_launch_stamper.hpp` holds the same rule and
+the same check in namespace `net::launch`. Every time is a time point of
+the launch clock, which is a template parameter (`realtime::TaiClock`, or
+the gPTP domain of the NIC's PHC), and every "none" is an empty
+`std::optional` where the classes above use a count of zero. A commit is
+a `launch::Commit{.wanted, .now}`. `launch::Order` and
+`launch::KickCheck` answer as `LaunchOrder` and `LaunchKickCheck` do,
+commit for commit, and a unit test holds them to that.
+
+`launch::Stamper` is the two for one socket, with the NIC's
+`launch::Window` beside them: a horizon past which a time is refused
+(`out_of_window()`), a NIC that sends an untimed frame at once
+(`send_untimed`), a lead for a frame with no departure (`untimed_lead`),
+and what becomes of a frame whose clock read failed
+(`restart_unclocked`, with the commit's `phc` reading). `stamp()`
+answers a `launch::Stamp`: the time, whether it is in the order, and
+whether the window refused it. `set_window()` refuses a horizon that is
+not more than zero and a negative lead. The caller is told the time:
+`wants_kick_time(kick)` says whether a kick needs the launch clock read
+after it, and `kicked(kick, now)` takes that reading.
+
+New code uses these. The count-based classes stay for the code that has
+them.
 
 To know whether a kick went through, compare
 `XdpContext::socket_stats().tx_kicks()` across one `tx_flush()`:

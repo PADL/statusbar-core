@@ -68,6 +68,7 @@ statusbar_add_module(
   statusbar-ip
   statusbar-logging
   statusbar-pcap
+  statusbar-params
   statusbar-realtime
   statusbar-safe_arith
   statusbar-status
@@ -96,6 +97,7 @@ statusbar_add_module(
   net_tc_launch_time_test.cpp
   net_tc_qdisc_test.cpp
   net_rss_test.cpp
+  net_launch_stamper_test.cpp
   net_rx_flow_test.cpp
   net_tcam_classifier_test.cpp
   net_tcp_server_test.cpp
